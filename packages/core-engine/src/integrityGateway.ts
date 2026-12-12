@@ -1,6 +1,6 @@
 import type { FourFieldSeatOutput } from '@arkhe/shared-contracts';
 
-const JARGON_REPLACEMENTS: Array<[RegExp, string]> = [
+export const JARGON_REPLACEMENTS: Array<[RegExp, string]> = [
   [/赋能/g, '直接帮到'],
   [/抓手/g, '具体切入动作'],
   [/生态闭环/g, '自己能赚回钱的完整流程'],
