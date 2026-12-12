@@ -1,0 +1,21 @@
+{
+  "name": "arkhe-os",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "description": "ArkheOS (源策) — Multiplayer Human-AI Strategic Decision & Execution OS (Executive & Spark Youth Editions | zh-CN / zh-TW / en-US)",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "npm --workspace apps/workbench run dev",
+    "build": "npm --workspace packages/shared-contracts run build && npm --workspace packages/i18n-locales run build && npm --workspace packages/core-engine run build && npm --workspace apps/workbench run build",
+    "test": "npm --workspace packages/core-engine run test",
+    "typecheck": "npm --workspace packages/shared-contracts run typecheck && npm --workspace packages/i18n-locales run typecheck && npm --workspace packages/core-engine run typecheck && npm --workspace apps/workbench run typecheck",
+    "check:licenses": "node scripts/check-licenses.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
