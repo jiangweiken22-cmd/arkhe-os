@@ -8,7 +8,7 @@ import type {
 import { maskFounderProposal } from './integrityGateway.js';
 
 const INVALID_OWNER_PATTERNS =
-  /^(我兼管|老板兼管|创始人兼任|待定|大家一起|老闆兼管|創辦人兼任|myself part-time|founder part-time|tbd|everyone)$/i;
+  /(我\s*兼管|老板\s*兼管|创始人\s*兼任|老闆\s*兼管|創辦人\s*兼任|^待定$|^大家一起$|myself\s*part[-\s]?time|founder[\s()]*part[-\s]?time|^tbd$|^everyone$)/i;
 
 function tr(locale: LocaleCode, zhCN: string, zhTW: string, enUS: string): string {
   if (locale === 'en-US') return enUS;

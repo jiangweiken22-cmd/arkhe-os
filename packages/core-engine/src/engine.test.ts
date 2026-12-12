@@ -60,7 +60,7 @@ test('Echo-chamber gate rejects >60% Jaccard similarity rubber-stamping', () => 
   assert.ok(echo.maxSimilarity >= 0.6);
 });
 
-test('Stage 0 Heavyweight Grill Me blocks part-time boss owner and <85% clarity in all locales', () => {
+test('Stage 0 Heavyweight Grill Me blocks part-time boss owner variants and <85% clarity in all locales', () => {
   const emptyPrompt = { executive: { 'zh-CN': '', 'zh-TW': '', 'en-US': '' }, spark: { 'zh-CN': '', 'zh-TW': '', 'en-US': '' } };
   const blocked = evaluateProblemCharter(
     'New SaaS',
@@ -69,11 +69,23 @@ test('Stage 0 Heavyweight Grill Me blocks part-time boss owner and <85% clarity 
       { id: 'q2', layer: 2, weight: 50, prompt: emptyPrompt, answer: '已核查进销项专票链条与边际推理成本上限' },
     ],
     150000,
-    '老板兼管',
+    'founder (part-time)',
     'en-US'
   );
   assert.equal(blocked.unlocked, false);
   assert.ok(blocked.redlineAssumptions.every((s) => !/[\u4e00-\u9fff]/.test(s)));
+
+  const blockedSpaced = evaluateProblemCharter(
+    'New SaaS',
+    [
+      { id: 'q1', layer: 1, weight: 50, prompt: emptyPrompt, answer: '因为真实客户已经催着付定金了，不做会丢掉核心阵地' },
+      { id: 'q2', layer: 2, weight: 50, prompt: emptyPrompt, answer: '已核查进销项专票链条与边际推理成本上限' },
+    ],
+    150000,
+    '老板 兼管',
+    'zh-CN'
+  );
+  assert.equal(blockedSpaced.unlocked, false);
 
   const unlocked = evaluateProblemCharter(
     'New SaaS',
@@ -88,7 +100,7 @@ test('Stage 0 Heavyweight Grill Me blocks part-time boss owner and <85% clarity 
   assert.ok(unlocked.clarityScore >= 85);
 });
 
-test('Multi-regime quant scorer flips verdict, reaches 0.85 winProbability ceiling, and enforces Hard Veto', () => {
+test('Multi-regime quant scorer enforces Verdict-Position 0% invariant on fallback HARD_VETO_GRAVEYARD & NaN inputs', () => {
   const baseFactors = {
     pmfPainScore: 86,
     asymmetricOddsRatio: 8.0,
@@ -109,13 +121,60 @@ test('Multi-regime quant scorer flips verdict, reaches 0.85 winProbability ceili
   );
   assert.equal(maxConviction.winProbability, 0.85);
 
-  const vetoedEn = scoreStrategicIdea({ ...baseFactors, maxCashDrawdownPct: 32 }, 'powerlaw', 'en-US');
-  assert.equal(vetoedEn.verdict, 'HARD_VETO_GRAVEYARD');
-  assert.equal(vetoedEn.quarterKellyPositionPct, 0);
-  assert.ok(vetoedEn.vetoReasons.every((r) => !/[\u4e00-\u9fff]/.test(r)));
+  // Regression test for Final Review Committee counterexample (low composite score falling into fallback HARD_VETO_GRAVEYARD)
+  const lowScoreGraveyard = scoreStrategicIdea(
+    {
+      pmfPainScore: 70,
+      asymmetricOddsRatio: 5,
+      cashPaybackSafety: 40,
+      antiCrushMoat: 70,
+      orgBandwidthFit: 70,
+      maxCashDrawdownPct: 10,
+      hardProfessionalVeto: false,
+    },
+    'cashcow',
+    'en-US'
+  );
+  assert.equal(lowScoreGraveyard.verdict, 'HARD_VETO_GRAVEYARD');
+  assert.equal(lowScoreGraveyard.quarterKellyPositionPct, 0);
+  assert.ok(lowScoreGraveyard.vetoReasons.length >= 1);
+  assert.ok(lowScoreGraveyard.vetoReasons.every((r) => !/[\u4e00-\u9fff]/.test(r)));
+
+  // Watchlist limit-order also holds 0% active capital until triggered
+  const watchOnly = scoreStrategicIdea(
+    {
+      pmfPainScore: 76,
+      asymmetricOddsRatio: 4,
+      cashPaybackSafety: 45,
+      antiCrushMoat: 55,
+      orgBandwidthFit: 55,
+      maxCashDrawdownPct: 12,
+      hardProfessionalVeto: false,
+    },
+    'cashcow'
+  );
+  assert.equal(watchOnly.verdict, 'LIMIT_ORDER_WATCH');
+  assert.equal(watchOnly.quarterKellyPositionPct, 0);
+
+  // NaN input safety guard
+  const nanSafe = scoreStrategicIdea(
+    {
+      pmfPainScore: Number.NaN,
+      asymmetricOddsRatio: Number.NaN,
+      cashPaybackSafety: Number.NaN,
+      antiCrushMoat: Number.NaN,
+      orgBandwidthFit: Number.NaN,
+      maxCashDrawdownPct: Number.NaN,
+      hardProfessionalVeto: false,
+    },
+    'powerlaw'
+  );
+  assert.ok(Number.isFinite(nanSafe.compositeScore));
+  assert.equal(nanSafe.verdict, 'HARD_VETO_GRAVEYARD');
+  assert.equal(nanSafe.quarterKellyPositionPct, 0);
 });
 
-test('Whiteboard funnel detects M1 breakeven, and Hard Gates + WBS enforce full zh-CN / zh-TW / en-US parity', () => {
+test('Whiteboard funnel detects M1 breakeven, guards NaN lag, and Hard Gates + WBS enforce full zh-CN / zh-TW / en-US parity', () => {
   const fastPnl = compileWhiteboardToTaxPnL(
     [{ id: 'n1', label: 'High-ticket B2B pre-sale', conversionPct: 20, unitPrice: 2000, unitVariableCost: 200 }],
     10000,
@@ -127,6 +186,17 @@ test('Whiteboard funnel detects M1 breakeven, and Hard Gates + WBS enforce full 
   );
   assert.equal(fastPnl.breakevenMonth, 1);
   assert.equal(fastPnl.monthlyNetCashCurve.baseline.length, 12);
+
+  const nanLagPnl = compileWhiteboardToTaxPnL(
+    [{ id: 'n1', label: 'NaN lag test', conversionPct: 10, unitPrice: 500, unitVariableCost: 50 }],
+    10000,
+    2000,
+    10,
+    Number.NaN,
+    100000,
+    500
+  );
+  assert.ok(nanLagPnl.monthlyNetCashCurve.baseline.every((v) => Number.isFinite(v)));
 
   const sparkCuaEn = buildCuaGuidance('spark', 'en-US');
   assert.equal(sparkCuaEn.mode, 'spark_socratic_anti_ghostwriting');

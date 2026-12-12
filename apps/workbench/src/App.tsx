@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -70,6 +70,12 @@ export function App() {
 
   const ui = UI_COPY[locale];
   const dict = ARKHE_LOCALES[edition][locale];
+
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.lang = locale;
+    }
+  }, [locale]);
 
   // Stage 0 Heavyweight Grill Me State
   const [ideaTitle, setIdeaTitle] = useState<string>(UI_COPY['zh-CN'].defaults.ideaTitle);
