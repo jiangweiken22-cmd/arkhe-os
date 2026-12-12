@@ -145,3 +145,5 @@ export interface RsiEvolutionRecord {
   antiSycophancyDelta: number;
   summary: string;
 }
+
+export * from './runtime.js';
