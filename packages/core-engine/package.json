@@ -12,7 +12,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node --test dist/**/*.test.js"
+    "pretest": "npm run build",
+    "test": "node --test dist/engine.test.js"
   },
   "dependencies": {
     "@arkhe/shared-contracts": "*"

@@ -19,12 +19,20 @@ test('Blind proposal masking strips founder bias and assigns ANON-PROP ID', () =
   assert.ok(!res.neutralizedProposal.includes('老板非常看好'));
 });
 
-test('Plain-spoken de-slop gateway strips corporate jargon cleanly', () => {
+test('Plain-spoken de-slop gateway strips corporate jargon cleanly across zh-CN, zh-TW, and en-US', () => {
   const res = enforcePlainSpoken('总而言之，我们要以私域为抓手赋能生态闭环，这是一把双刃剑');
   assert.ok(res.rewriteCount >= 4);
   assert.ok(!res.cleanedText.includes('赋能'));
   assert.ok(!res.cleanedText.includes('抓手'));
   assert.ok(!res.cleanedText.includes('生态闭环'));
+
+  const resTw = enforcePlainSpoken('綜上所述，我們要賦能生態閉環，這是一把雙刃劍');
+  assert.ok(resTw.rewriteCount >= 3);
+  assert.ok(!resTw.cleanedText.includes('賦能'));
+
+  const resEn = enforcePlainSpoken('We leverage a holistic paradigm shift to move the needle.');
+  assert.ok(resEn.rewriteCount >= 3);
+  assert.ok(!/leverage|holistic|paradigm shift/i.test(resEn.cleanedText));
 });
 
 test('Echo-chamber gate rejects >60% Jaccard similarity rubber-stamping', () => {
@@ -52,23 +60,26 @@ test('Echo-chamber gate rejects >60% Jaccard similarity rubber-stamping', () => 
   assert.ok(echo.maxSimilarity >= 0.6);
 });
 
-test('Stage 0 Heavyweight Grill Me blocks part-time boss owner and <85% clarity', () => {
+test('Stage 0 Heavyweight Grill Me blocks part-time boss owner and <85% clarity in all locales', () => {
+  const emptyPrompt = { executive: { 'zh-CN': '', 'zh-TW': '', 'en-US': '' }, spark: { 'zh-CN': '', 'zh-TW': '', 'en-US': '' } };
   const blocked = evaluateProblemCharter(
     'New SaaS',
     [
-      { id: 'q1', layer: 1, weight: 50, prompt: { executive: { 'zh-CN': '', 'zh-TW': '', 'en-US': '' }, spark: { 'zh-CN': '', 'zh-TW': '', 'en-US': '' } }, answer: '因为真实客户已经催着付定金了，不做会丢掉核心阵地' },
-      { id: 'q2', layer: 2, weight: 50, prompt: { executive: { 'zh-CN': '', 'zh-TW': '', 'en-US': '' }, spark: { 'zh-CN': '', 'zh-TW': '', 'en-US': '' } }, answer: '已核查进销项专票链条与边际推理成本上限' },
+      { id: 'q1', layer: 1, weight: 50, prompt: emptyPrompt, answer: '因为真实客户已经催着付定金了，不做会丢掉核心阵地' },
+      { id: 'q2', layer: 2, weight: 50, prompt: emptyPrompt, answer: '已核查进销项专票链条与边际推理成本上限' },
     ],
     150000,
-    '老板兼管'
+    '老板兼管',
+    'en-US'
   );
   assert.equal(blocked.unlocked, false);
+  assert.ok(blocked.redlineAssumptions.every((s) => !/[\u4e00-\u9fff]/.test(s)));
 
   const unlocked = evaluateProblemCharter(
     'New SaaS',
     [
-      { id: 'q1', layer: 1, weight: 50, prompt: { executive: { 'zh-CN': '', 'zh-TW': '', 'en-US': '' }, spark: { 'zh-CN': '', 'zh-TW': '', 'en-US': '' } }, answer: '因为真实客户已经催着付定金了，不做会丢掉核心阵地' },
-      { id: 'q2', layer: 2, weight: 50, prompt: { executive: { 'zh-CN': '', 'zh-TW': '', 'en-US': '' }, spark: { 'zh-CN': '', 'zh-TW': '', 'en-US': '' } }, answer: '已核查进销项专票链条与边际推理成本上限' },
+      { id: 'q1', layer: 1, weight: 50, prompt: emptyPrompt, answer: '因为真实客户已经催着付定金了，不做会丢掉核心阵地' },
+      { id: 'q2', layer: 2, weight: 50, prompt: emptyPrompt, answer: '已核查进销项专票链条与边际推理成本上限' },
     ],
     150000,
     '李总监（全职脱产一号位）'
@@ -77,7 +88,7 @@ test('Stage 0 Heavyweight Grill Me blocks part-time boss owner and <85% clarity'
   assert.ok(unlocked.clarityScore >= 85);
 });
 
-test('Multi-regime quant scorer flips verdict between Cash-Cow and Power-Law and enforces Hard Veto', () => {
+test('Multi-regime quant scorer flips verdict, reaches 0.85 winProbability ceiling, and enforces Hard Veto', () => {
   const baseFactors = {
     pmfPainScore: 86,
     asymmetricOddsRatio: 8.0,
@@ -92,30 +103,36 @@ test('Multi-regime quant scorer flips verdict between Cash-Cow and Power-Law and
   assert.equal(cashCow.verdict, 'CALL_OPTION_MVP');
   assert.equal(powerLaw.verdict, 'CORE_CONVICTION');
 
-  const vetoed = scoreStrategicIdea({ ...baseFactors, maxCashDrawdownPct: 32 }, 'powerlaw');
-  assert.equal(vetoed.verdict, 'HARD_VETO_GRAVEYARD');
-  assert.equal(vetoed.quarterKellyPositionPct, 0);
+  const maxConviction = scoreStrategicIdea(
+    { ...baseFactors, pmfPainScore: 98, antiCrushMoat: 98, orgBandwidthFit: 96 },
+    'powerlaw'
+  );
+  assert.equal(maxConviction.winProbability, 0.85);
+
+  const vetoedEn = scoreStrategicIdea({ ...baseFactors, maxCashDrawdownPct: 32 }, 'powerlaw', 'en-US');
+  assert.equal(vetoedEn.verdict, 'HARD_VETO_GRAVEYARD');
+  assert.equal(vetoedEn.quarterKellyPositionPct, 0);
+  assert.ok(vetoedEn.vetoReasons.every((r) => !/[\u4e00-\u9fff]/.test(r)));
 });
 
-test('Whiteboard funnel compiles to post-tax P&L and Youth CUA enforces anti-ghostwriting', () => {
-  const pnl = compileWhiteboardToTaxPnL(
-    [
-      { id: 'n1', label: '短视频触达转体验', conversionPct: 5, unitPrice: 99, unitVariableCost: 15 },
-      { id: 'n2', label: '体验转年度正价', conversionPct: 18, unitPrice: 2980, unitVariableCost: 420 },
-    ],
-    120000,
-    65000,
-    12,
-    30,
-    600000
+test('Whiteboard funnel detects M1 breakeven, and Hard Gates + WBS enforce full zh-CN / zh-TW / en-US parity', () => {
+  const fastPnl = compileWhiteboardToTaxPnL(
+    [{ id: 'n1', label: 'High-ticket B2B pre-sale', conversionPct: 20, unitPrice: 2000, unitVariableCost: 200 }],
+    10000,
+    5000,
+    10,
+    0,
+    200000,
+    500
   );
-  assert.equal(pnl.monthlyNetCashCurve.baseline.length, 12);
+  assert.equal(fastPnl.breakevenMonth, 1);
+  assert.equal(fastPnl.monthlyNetCashCurve.baseline.length, 12);
 
-  const sparkCua = buildCuaGuidance('spark', 'zh-CN');
-  assert.equal(sparkCua.mode, 'spark_socratic_anti_ghostwriting');
-  assert.ok(sparkCua.spotlightRegion);
+  const sparkCuaEn = buildCuaGuidance('spark', 'en-US');
+  assert.equal(sparkCuaEn.mode, 'spark_socratic_anti_ghostwriting');
+  assert.ok(!/[\u4e00-\u9fff]/.test(sparkCuaEn.coachPrompt));
 
-  const gates = auditFiveHardGates({
+  const gatesCn = auditFiveHardGates({
     edition: 'executive',
     locale: 'zh-CN',
     hasMissingInputInvoices: true,
@@ -123,26 +140,66 @@ test('Whiteboard funnel compiles to post-tax P&L and Youth CUA enforces anti-gho
     involvesMinorsDataWithoutConsent: false,
     unrealisticTwoWeekAiBuild: false,
   });
-  assert.equal(gates.find((g) => g.vetoDomain === 'cpa_tax')?.vetoTriggered, true);
-
-  const plan = compileDualTrackExecutionPlan('AI 实训营', scoreStrategicIdea({
-    pmfPainScore: 86,
-    asymmetricOddsRatio: 8,
-    cashPaybackSafety: 76,
-    antiCrushMoat: 80,
-    orgBandwidthFit: 78,
-    maxCashDrawdownPct: 8,
-    hardProfessionalVeto: false,
-  }, 'powerlaw'), 'executive', 'zh-CN');
-  assert.ok(plan.some((p) => p.executorType === 'orca_local_agent'));
-  assert.ok(plan.some((p) => p.executorType === 'human_teammate'));
-
-  const rsi = validateRsiCandidatePatch({
-    antiSycophancyScore: 92,
-    plainSpokenScore: 95,
-    baselineAntiSycophancy: 90,
-    baselinePlainSpoken: 94,
-    historicalBrierImprovement: 0.08,
+  const gatesTw = auditFiveHardGates({
+    edition: 'executive',
+    locale: 'zh-TW',
+    hasMissingInputInvoices: true,
+    crossBorderDataOrTrade: true,
+    involvesMinorsDataWithoutConsent: false,
+    unrealisticTwoWeekAiBuild: false,
   });
-  assert.equal(rsi.approvedForMerge, true);
+  const gatesEn = auditFiveHardGates({
+    edition: 'executive',
+    locale: 'en-US',
+    hasMissingInputInvoices: true,
+    crossBorderDataOrTrade: true,
+    involvesMinorsDataWithoutConsent: false,
+    unrealisticTwoWeekAiBuild: false,
+  });
+
+  assert.equal(gatesCn.find((g) => g.vetoDomain === 'cpa_tax')?.vetoTriggered, true);
+  assert.notEqual(gatesCn[0].plainVerdict, gatesTw[0].plainVerdict);
+  assert.notEqual(gatesCn[1].flipThreshold, gatesTw[1].flipThreshold);
+  for (const g of gatesEn) {
+    assert.ok(!/[\u4e00-\u9fff]/.test(g.plainVerdict), `CJK leaked in en-US plainVerdict: ${g.plainVerdict}`);
+    assert.ok(!/[\u4e00-\u9fff]/.test(g.lethalFlaw), `CJK leaked in en-US lethalFlaw: ${g.lethalFlaw}`);
+    assert.ok(!/[\u4e00-\u9fff]/.test(g.flipThreshold), `CJK leaked in en-US flipThreshold: ${g.flipThreshold}`);
+  }
+
+  const verdict = scoreStrategicIdea(
+    {
+      pmfPainScore: 86,
+      asymmetricOddsRatio: 8,
+      cashPaybackSafety: 76,
+      antiCrushMoat: 80,
+      orgBandwidthFit: 78,
+      maxCashDrawdownPct: 8,
+      hardProfessionalVeto: false,
+    },
+    'powerlaw',
+    'en-US'
+  );
+  const planEn = compileDualTrackExecutionPlan('AI Builder Camp', verdict, 'executive', 'en-US');
+  const planTw = compileDualTrackExecutionPlan('AI 實訓營', verdict, 'executive', 'zh-TW');
+  assert.ok(planEn.some((p) => p.executorType === 'orca_local_agent'));
+  assert.ok(planEn.some((p) => p.executorType === 'human_teammate'));
+  for (const item of planEn) {
+    assert.ok(!/[\u4e00-\u9fff]/.test(item.title), `CJK leaked in en-US WBS title: ${item.title}`);
+    assert.ok(!/[\u4e00-\u9fff]/.test(item.dodMetric), `CJK leaked in en-US WBS dodMetric: ${item.dodMetric}`);
+    assert.ok(!/[\u4e00-\u9fff]/.test(item.killGateThreshold), `CJK leaked in en-US WBS killGate: ${item.killGateThreshold}`);
+  }
+  assert.notEqual(planTw[0].dodMetric, compileDualTrackExecutionPlan('AI 实训营', verdict, 'executive', 'zh-CN')[0].dodMetric);
+
+  const rsiEn = validateRsiCandidatePatch(
+    {
+      antiSycophancyScore: 92,
+      plainSpokenScore: 95,
+      baselineAntiSycophancy: 90,
+      baselinePlainSpoken: 94,
+      historicalBrierImprovement: 0.08,
+    },
+    'en-US'
+  );
+  assert.equal(rsiEn.approvedForMerge, true);
+  assert.ok(!/[\u4e00-\u9fff]/.test(rsiEn.reason));
 });

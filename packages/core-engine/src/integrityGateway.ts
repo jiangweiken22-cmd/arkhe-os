@@ -12,9 +12,23 @@ const JARGON_REPLACEMENTS: Array<[RegExp, string]> = [
   [/值得注意的是[，,]?/g, '重点盯死：'],
   [/是一把双刃剑/g, '既有收益也有明确亏损风险'],
   [/双刃剑/g, '利弊对赌'],
+  [/賦能/g, '直接幫到'],
+  [/生態閉環/g, '自己能賺回錢的完整流程'],
+  [/閉環/g, '跑通收錢'],
+  [/顆粒度/g, '具體細節'],
+  [/組合拳/g, '連貫動作'],
+  [/總而言之[，,]?/g, '直說結論：'],
+  [/綜上所述[，,]?/g, '看實測帳本：'],
+  [/值得注意的是[，,]?/g, '重點盯死：'],
+  [/是一把雙刃劍/g, '既有收益也有明確虧損風險'],
+  [/雙刃劍/g, '利弊對賭'],
   [/\bsynergistic\b/gi, 'combined'],
   [/\bleverage\b/gi, 'use'],
   [/\bholistic\b/gi, 'complete'],
+  [/\bparadigm shift\b/gi, 'practical shift'],
+  [/\bmove the needle\b/gi, 'raise measurable revenue'],
+  [/\bboil the ocean\b/gi, 'overbuild everything at once'],
+  [/\bdouble-edged sword\b/gi, 'clear upside-versus-loss trade-off'],
 ];
 
 /**
@@ -33,7 +47,8 @@ export function maskFounderProposal(rawTitle: string): {
   const hex = (hash >>> 0).toString(16).toUpperCase().padStart(8, '0').slice(0, 6);
   const stripped = rawTitle
     .replace(/(我|老板|创始人|董事长)(觉得|非常看好|决定|想做|认为)/g, '待审提案主张')
-    .replace(/\b(I really love|as founder I want|my pet idea)\b/gi, 'Candidate proposal:');
+    .replace(/(我|老闆|創辦人|董事長)(覺得|非常看好|決定|想做|認為)/g, '待審提案主張')
+    .replace(/\b(I really love|as founder I want|my pet idea|the CEO strongly favors)\b/gi, 'Candidate proposal:');
   return {
     anonymousMaskId: `ANON-PROP-${hex}`,
     neutralizedProposal: stripped.trim(),

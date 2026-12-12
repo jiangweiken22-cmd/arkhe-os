@@ -44,6 +44,7 @@ import {
   scoreStrategicIdea,
   validateRsiCandidatePatch,
 } from '@arkhe/core-engine';
+import { UI_COPY } from './uiCopy';
 
 const HAT_META: Array<{ id: ThinkingHatColor; color: string; label: Record<LocaleCode, string>; focus: Record<LocaleCode, string> }> = [
   { id: 'white', color: '#e2e8f0', label: { 'zh-CN': '白帽 · 纯事实底账', 'zh-TW': '白帽 · 純事實底帳', 'en-US': 'White · Pure Facts' }, focus: { 'zh-CN': '仅允许引用联网实测报价、社媒原帖与公司现金余额，严禁主观看法。', 'zh-TW': '僅允許引用聯網實測報價、社群原帖與公司現金餘額，嚴禁主觀看法。', 'en-US': 'Strictly verified quotes, scraped user posts, and cash ledger balances only.' } },
@@ -55,18 +56,27 @@ const HAT_META: Array<{ id: ThinkingHatColor; color: string; label: Record<Local
   { id: 'blue', color: '#3b82f6', label: { 'zh-CN': '蓝帽 · 总管控场收敛', 'zh-TW': '藍帽 · 總管控場收斂', 'en-US': 'Blue · Chief-of-Staff Control' }, focus: { 'zh-CN': '大内总管控制换帽节拍、拦截 60% 同质化马屁回音室并汇总白盒述职单。', 'zh-TW': '大內總管控制換帽節拍、攔截 60% 同質化馬屁回音室並彙總白盒述職單。', 'en-US': 'Chief-of-Staff governs turn cadence, blocks echo chambers, and compiles glass-box telemetry.' } },
 ];
 
+const ALL_DEFAULT_TITLES = new Set(Object.values(UI_COPY).map((c) => c.defaults.ideaTitle));
+const ALL_DEFAULT_Q1 = new Set(Object.values(UI_COPY).map((c) => c.defaults.q1Motivation));
+const ALL_DEFAULT_Q2 = new Set(Object.values(UI_COPY).map((c) => c.defaults.q2TaxTech));
+const ALL_DEFAULT_OWNERS = new Set(Object.values(UI_COPY).map((c) => c.defaults.dedicatedOwner));
+const ALL_DEFAULT_JARGON = new Set(Object.values(UI_COPY).map((c) => c.defaults.rawJargonSample));
+
 export function App() {
   const [edition, setEdition] = useState<EditionMode>('executive');
   const [locale, setLocale] = useState<LocaleCode>('zh-CN');
   const [viewMode, setViewMode] = useState<WorkspaceViewMode>('studio');
   const [showCua, setShowCua] = useState<boolean>(false);
 
+  const ui = UI_COPY[locale];
+  const dict = ARKHE_LOCALES[edition][locale];
+
   // Stage 0 Heavyweight Grill Me State
-  const [ideaTitle, setIdeaTitle] = useState<string>('老板非常看好的 AI 软硬件创客实训营与订阅平台');
-  const [q1Motivation, setQ1Motivation] = useState<string>('现有咨询业务靠人力交付难扩规模，3 家合作校与 40 位家长已明确询问暑期付费名额');
-  const [q2TaxTech, setQ2TaxTech] = useState<string>('硬件走成熟开源件直采拿 13% 专票，软件复用本地订阅模型把单客边际算力压在客单价 8% 内');
+  const [ideaTitle, setIdeaTitle] = useState<string>(UI_COPY['zh-CN'].defaults.ideaTitle);
+  const [q1Motivation, setQ1Motivation] = useState<string>(UI_COPY['zh-CN'].defaults.q1Motivation);
+  const [q2TaxTech, setQ2TaxTech] = useState<string>(UI_COPY['zh-CN'].defaults.q2TaxTech);
   const [maxLoss, setMaxLoss] = useState<number>(120000);
-  const [dedicatedOwner, setDedicatedOwner] = useState<string>('小李（全职脱产一号位）');
+  const [dedicatedOwner, setDedicatedOwner] = useState<string>(UI_COPY['zh-CN'].defaults.dedicatedOwner);
 
   // Orchestration, Hats & Dimensional Strike State
   const [pattern, setPattern] = useState<OrchestrationPattern>('directed_chain');
@@ -81,36 +91,51 @@ export function App() {
   const [twoWeekFantasy, setTwoWeekFantasy] = useState<boolean>(false);
 
   // Plain-spoken De-Slop Live Tester
-  const [rawJargonSample, setRawJargonSample] = useState<string>(
-    '综上所述，建议以社群私域为抓手赋能商业生态闭环，颗粒度对齐是一把双刃剑。'
-  );
+  const [rawJargonSample, setRawJargonSample] = useState<string>(UI_COPY['zh-CN'].defaults.rawJargonSample);
 
   // Stock-Style Quant Factor State
   const [regime, setRegime] = useState<ScoringRegimeId>('powerlaw');
   const [pmfPain, setPmfPain] = useState<number>(86);
   const [oddsRatio, setOddsRatio] = useState<number>(8.5);
   const [cashSafety, setCashSafety] = useState<number>(74);
-  const [moatScore, setMoatScore] = useState<number>(79);
-  const [orgFit, setOrgFit] = useState<number>(76);
+  const [moatScore] = useState<number>(79);
+  const [orgFit] = useState<number>(76);
   const [maxDrawdownPct, setMaxDrawdownPct] = useState<number>(9);
 
   // Multiplayer Whiteboard Funnel -> Tax-Adjusted P&L State
-  const [funnelNodes, setFunnelNodes] = useState<WhiteboardFunnelNode[]>([
-    { id: 'f1', label: '短视频/社媒实测触达 → 体验营', conversionPct: 4.5, unitPrice: 99, unitVariableCost: 18 },
-    { id: 'f2', label: '体验营 → 核心季度项目包', conversionPct: 22, unitPrice: 2980, unitVariableCost: 480 },
-    { id: 'f3', label: '季度包 → 年度进阶赛事订阅', conversionPct: 35, unitPrice: 6800, unitVariableCost: 950 },
+  const [funnelRates, setFunnelRates] = useState<Array<{ id: string; conversionPct: number; unitPrice: number; unitVariableCost: number }>>([
+    { id: 'f1', conversionPct: 4.5, unitPrice: 99, unitVariableCost: 18 },
+    { id: 'f2', conversionPct: 22, unitPrice: 2980, unitVariableCost: 480 },
+    { id: 'f3', conversionPct: 35, unitPrice: 6800, unitVariableCost: 950 },
   ]);
   const [capex, setCapex] = useState<number>(95000);
   const [fixedOpex, setFixedOpex] = useState<number>(58000);
-  const [taxPct, setTaxPct] = useState<number>(11);
-  const [lagDays, setLagDays] = useState<number>(30);
+  const [taxPct] = useState<number>(11);
+  const [lagDays] = useState<number>(30);
   const availableMasterCash = edition === 'spark' ? 5000 : 800000;
 
   // Negotiation Sparring & RSI State
   const [sparringStep, setSparringStep] = useState<number>(2);
   const [rsiRating, setRsiRating] = useState<number>(5);
 
-  const dict = ARKHE_LOCALES[edition][locale];
+  const handleLocaleSwitch = (nextLoc: LocaleCode) => {
+    const nextDefaults = UI_COPY[nextLoc].defaults;
+    if (ALL_DEFAULT_TITLES.has(ideaTitle)) setIdeaTitle(nextDefaults.ideaTitle);
+    if (ALL_DEFAULT_Q1.has(q1Motivation)) setQ1Motivation(nextDefaults.q1Motivation);
+    if (ALL_DEFAULT_Q2.has(q2TaxTech)) setQ2TaxTech(nextDefaults.q2TaxTech);
+    if (ALL_DEFAULT_OWNERS.has(dedicatedOwner)) setDedicatedOwner(nextDefaults.dedicatedOwner);
+    if (ALL_DEFAULT_JARGON.has(rawJargonSample)) setRawJargonSample(nextDefaults.rawJargonSample);
+    setLocale(nextLoc);
+  };
+
+  const funnelNodes: WhiteboardFunnelNode[] = useMemo(
+    () =>
+      funnelRates.map((item, idx) => ({
+        ...item,
+        label: ui.defaults.funnelLabels[idx] || `Stage ${idx + 1}`,
+      })),
+    [funnelRates, ui.defaults.funnelLabels]
+  );
 
   const charter = useMemo(() => {
     const emptyPrompt = { executive: { 'zh-CN': '', 'zh-TW': '', 'en-US': '' }, spark: { 'zh-CN': '', 'zh-TW': '', 'en-US': '' } };
@@ -121,9 +146,10 @@ export function App() {
         { id: 'g2', layer: 3, weight: 50, prompt: emptyPrompt, answer: q2TaxTech },
       ],
       maxLoss,
-      dedicatedOwner
+      dedicatedOwner,
+      locale
     );
-  }, [ideaTitle, q1Motivation, q2TaxTech, maxLoss, dedicatedOwner]);
+  }, [ideaTitle, q1Motivation, q2TaxTech, maxLoss, dedicatedOwner, locale]);
 
   const hardGates = useMemo(
     () =>
@@ -152,9 +178,10 @@ export function App() {
           maxCashDrawdownPct: maxDrawdownPct,
           hardProfessionalVeto: anyHardVeto,
         },
-        regime
+        regime,
+        locale
       ),
-    [pmfPain, oddsRatio, cashSafety, moatScore, orgFit, maxDrawdownPct, anyHardVeto, regime]
+    [pmfPain, oddsRatio, cashSafety, moatScore, orgFit, maxDrawdownPct, anyHardVeto, regime, locale]
   );
 
   const pnl = useMemo(
@@ -179,14 +206,17 @@ export function App() {
   const cuaGuide = useMemo(() => buildCuaGuidance(edition, locale), [edition, locale]);
   const rsiGate = useMemo(
     () =>
-      validateRsiCandidatePatch({
-        antiSycophancyScore: 94,
-        plainSpokenScore: 96,
-        baselineAntiSycophancy: 91,
-        baselinePlainSpoken: 93,
-        historicalBrierImprovement: rsiRating >= 4 ? 0.092 : -0.02,
-      }),
-    [rsiRating]
+      validateRsiCandidatePatch(
+        {
+          antiSycophancyScore: 94,
+          plainSpokenScore: 96,
+          baselineAntiSycophancy: 91,
+          baselinePlainSpoken: 93,
+          historicalBrierImprovement: rsiRating >= 4 ? 0.092 : -0.02,
+        },
+        locale
+      ),
+    [rsiRating, locale]
   );
 
   const applyThoughtBranch = (b: 'heavy' | 'light_mvp' | 'hybrid') => {
@@ -234,7 +264,6 @@ export function App() {
   const activeHatObj = HAT_META.find((h) => h.id === activeHat) || HAT_META[5];
   const benchmarkScores = REGIME_WEIGHTS[regime].benchmark;
 
-  // Render SVG polyline helper for 12-month Post-Tax Cash Flow
   const renderCashSvg = () => {
     const allPts = [
       ...pnl.monthlyNetCashCurve.optimistic,
@@ -255,18 +284,18 @@ export function App() {
     const redlineY = 132 - ((availableMasterCash * 0.2 - minV) / span) * 108;
 
     return (
-      <svg viewBox="0 0 336 156" style={{ width: '100%', height: '156px', display: 'block' }}>
+      <svg viewBox="0 0 336 156" style={{ width: '100%', height: '156px', display: 'block' }} role="img" aria-label={dict.metaphors.runway}>
         <line x1="32" y1={redlineY} x2="322" y2={redlineY} stroke="#ef4444" strokeDasharray="4 4" strokeWidth="1.2" />
         <text x="36" y={Math.max(14, redlineY - 4)} fill="#ef4444" fontSize="10">
-          20% 现金安全熔断红线
+          {ui.cashSvg.redlineLabel}
         </text>
         <path d={toPath(pnl.monthlyNetCashCurve.optimistic)} fill="none" stroke="#10b981" strokeWidth="1.8" />
         <path d={toPath(pnl.monthlyNetCashCurve.baseline)} fill="none" stroke="#3b82f6" strokeWidth="2.5" />
         <path d={toPath(pnl.monthlyNetCashCurve.pessimistic)} fill="none" stroke="#f59e0b" strokeWidth="1.8" strokeDasharray="3 3" />
         <text x="32" y="149" fill="currentColor" opacity="0.65" fontSize="10">
-          M1 (乐观/基准/悲观税后净现金流)
+          {ui.cashSvg.axisStartLabel}
         </text>
-        <text x="275" y="149" fill="currentColor" opacity="0.65" fontSize="10">
+        <text x="295" y="149" fill="currentColor" opacity="0.65" fontSize="10">
           M12
         </text>
       </svg>
@@ -299,22 +328,28 @@ export function App() {
 
           <div className="seg-group" role="group" aria-label="Edition Switcher">
             <button type="button" className={`seg-btn ${edition === 'executive' ? 'active' : ''}`} onClick={() => setEdition('executive')}>
-              Executive 成人版
+              {ui.editionExecBtn}
             </button>
             <button type="button" className={`seg-btn ${edition === 'spark' ? 'active' : ''}`} onClick={() => setEdition('spark')}>
-              <Sparkles size={13} /> Spark 少年版 (9–12)
+              <Sparkles size={13} /> {ui.editionSparkBtn}
             </button>
           </div>
 
           <div className="seg-group" role="group" aria-label="Locale Switcher">
             {(['zh-CN', 'zh-TW', 'en-US'] as LocaleCode[]).map((loc) => (
-              <button key={loc} type="button" className={`seg-btn ${locale === loc ? 'active' : ''}`} onClick={() => setLocale(loc)}>
+              <button
+                key={loc}
+                type="button"
+                className={`seg-btn ${locale === loc ? 'active' : ''}`}
+                aria-label={`Switch locale to ${loc}`}
+                onClick={() => handleLocaleSwitch(loc)}
+              >
                 <Globe size={12} /> {loc === 'zh-CN' ? '简' : loc === 'zh-TW' ? '繁' : 'EN'}
               </button>
             ))}
           </div>
 
-          <button type="button" className="btn-accent" onClick={() => setShowCua((v) => !v)}>
+          <button type="button" className="btn-accent" aria-label={dict.cuaHelperName} onClick={() => setShowCua((v) => !v)}>
             <Eye size={14} /> {dict.cuaHelperName}
           </button>
         </div>
@@ -323,13 +358,12 @@ export function App() {
       <div className="jurisdiction-banner">
         <span>{dict.jurisdictionPackNote}</span>
         <span>
-          盲审反讨好去老板标签 ID: <strong>{charter.anonymousMaskId}</strong> · 开源净室协议: <strong>100% MIT + Apache-2.0</strong>
+          {ui.blindMaskBanner}: <strong>{charter.anonymousMaskId}</strong> · {ui.cleanRoomBanner}: <strong>100% MIT + Apache-2.0</strong>
         </span>
       </div>
 
       {viewMode === 'studio' && (
         <main className="studio-grid">
-          {/* LEFT COLUMN: Stage 0 Heavyweight Grill Me + Thought Git Fork + Orca Quota Router */}
           <div className="col-stack">
             <section className="panel">
               <div className="panel-head">
@@ -337,7 +371,7 @@ export function App() {
                   <ShieldAlert size={15} /> {dict.sections.grillGate}
                 </div>
                 <span className={`tag ${charter.unlocked ? 'tag-ok' : 'tag-danger'}`}>
-                  {charter.clarityScore}% {charter.unlocked ? '已放行' : '拦截中'}
+                  {charter.clarityScore}% {charter.unlocked ? ui.unlockedBadge : ui.lockedBadge}
                 </span>
               </div>
 
@@ -351,18 +385,18 @@ export function App() {
                 />
               </div>
 
-              <label className="field-label">待审商业命题（自动剥离老板倾向匿名送审）</label>
+              <label className="field-label">{ui.grill.ideaLabel}</label>
               <input className="text-input" value={ideaTitle} onChange={(e) => setIdeaTitle(e.target.value)} />
 
-              <label className="field-label">第 1 层拷问：不做会死在哪？真客户付定金了吗？</label>
+              <label className="field-label">{ui.grill.q1Label}</label>
               <textarea className="text-area" value={q1Motivation} onChange={(e) => setQ1Motivation(e.target.value)} />
 
-              <label className="field-label">第 3 层拷问：进项专票/合规牌照/边际算力摸清了吗？</label>
+              <label className="field-label">{ui.grill.q2Label}</label>
               <textarea className="text-area" value={q2TaxTech} onChange={(e) => setQ2TaxTech(e.target.value)} />
 
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
                 <div>
-                  <label className="field-label">最大认输止损额</label>
+                  <label className="field-label">{ui.grill.maxLossLabel}</label>
                   <input
                     className="text-input"
                     type="number"
@@ -371,7 +405,7 @@ export function App() {
                   />
                 </div>
                 <div>
-                  <label className="field-label">脱产一号位（填“老板兼管”即拦截）</label>
+                  <label className="field-label">{ui.grill.ownerLabel}</label>
                   <input
                     className="text-input"
                     value={dedicatedOwner}
@@ -390,7 +424,7 @@ export function App() {
             <section className="panel">
               <div className="panel-head">
                 <div className="panel-title">
-                  <GitBranch size={15} /> 思考分支树 (Thought Git Fork) & 基因杂交
+                  <GitBranch size={15} /> {ui.fork.title}
                 </div>
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
@@ -400,8 +434,8 @@ export function App() {
                   style={{ justifyContent: 'space-between', border: '1px solid var(--border-line)' }}
                   onClick={() => applyThoughtBranch('heavy')}
                 >
-                  <span>main · 全自建重资产团队</span>
-                  <span className="tag tag-danger">回撤 28% 熔断</span>
+                  <span>{ui.fork.heavyName}</span>
+                  <span className="tag tag-danger">{ui.fork.heavyTag}</span>
                 </button>
                 <button
                   type="button"
@@ -409,8 +443,8 @@ export function App() {
                   style={{ justifyContent: 'space-between', border: '1px solid var(--border-line)' }}
                   onClick={() => applyThoughtBranch('light_mvp')}
                 >
-                  <span>fork/mvp · 预售定金轻资产试水</span>
-                  <span className="tag tag-ok">夏普 2.1+</span>
+                  <span>{ui.fork.lightName}</span>
+                  <span className="tag tag-ok">{ui.fork.lightTag}</span>
                 </button>
                 <button
                   type="button"
@@ -418,8 +452,8 @@ export function App() {
                   style={{ justifyContent: 'space-between', border: '1px solid var(--border-line)' }}
                   onClick={() => applyThoughtBranch('hybrid')}
                 >
-                  <span>crossover · 赛事引流+工具订阅杂交种</span>
-                  <span className="tag tag-purple">赔率 11.5×</span>
+                  <span>{ui.fork.hybridName}</span>
+                  <span className="tag tag-purple">{ui.fork.hybridTag}</span>
                 </button>
               </div>
             </section>
@@ -427,16 +461,16 @@ export function App() {
             <section className="panel">
               <div className="panel-head">
                 <div className="panel-title">
-                  <Cpu size={15} /> Orca 异构 CLI 订阅额度按角绑模
+                  <Cpu size={15} /> {ui.quota.title}
                 </div>
-                <span className="tag tag-ok">Max 思考档</span>
+                <span className="tag tag-ok">{ui.quota.maxBadge}</span>
               </div>
               {DEFAULT_ROLE_QUOTA_BINDINGS.map((b) => (
                 <div key={b.seatId} className="mini-card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <div>
                     <div style={{ fontSize: '12px', fontWeight: 600 }}>{b.seatLabel[locale]}</div>
                     <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                      主: {b.primaryModel} · 备: {b.fallbackModel}
+                      {ui.quota.primaryPrefix}: {b.primaryModel} · {ui.quota.fallbackPrefix}: {b.fallbackModel}
                     </div>
                   </div>
                   <span className="tag tag-accent">{b.effort.toUpperCase()}</span>
@@ -445,7 +479,6 @@ export function App() {
             </section>
           </div>
 
-          {/* CENTER COLUMN: Chief-of-Staff Telemetry + 6+1 Hats + 5 Hard-Gate Seats + Consumer Swarm & Dimensional Strike */}
           <div className="col-stack">
             <section className="panel">
               <div className="panel-head">
@@ -453,50 +486,51 @@ export function App() {
                   <Bot size={15} /> {dict.sections.chiefTelemetry}
                 </div>
                 <div className="seg-group">
-                  <button type="button" className={`seg-btn ${pattern === 'directed_chain' ? 'active' : ''}`} onClick={() => setPattern('directed_chain')}>
-                    科层指挥链
-                  </button>
-                  <button type="button" className={`seg-btn ${pattern === 'dual_arena_swarm' ? 'active' : ''}`} onClick={() => setPattern('dual_arena_swarm')}>
-                    双场域自由涌现
-                  </button>
-                  <button type="button" className={`seg-btn ${pattern === 'red_blue_premortem' ? 'active' : ''}`} onClick={() => setPattern('red_blue_premortem')}>
-                    红蓝事前验尸
-                  </button>
+                  {(['directed_chain', 'dual_arena_swarm', 'red_blue_premortem'] as OrchestrationPattern[]).map((pat) => (
+                    <button
+                      key={pat}
+                      type="button"
+                      className={`seg-btn ${pattern === pat ? 'active' : ''}`}
+                      onClick={() => setPattern(pat)}
+                    >
+                      {ui.telemetry.patterns[pat]}
+                    </button>
+                  ))}
                 </div>
               </div>
 
               <div className="kpi-row">
                 <div className="kpi-box">
-                  <div className="kpi-label">推演链路与轮次</div>
+                  <div className="kpi-label">{ui.telemetry.kpiChainLabel}</div>
                   <div className="kpi-num" style={{ fontSize: '14px' }}>
-                    {pattern === 'directed_chain' ? 'CEO→HRD/采购→CPA→定案' : pattern === 'dual_arena_swarm' ? '4轮圆桌 + 11条走廊私聊' : '18个月后暴死倒推验尸'}
+                    {ui.telemetry.kpiChainValues[pattern]}
                   </div>
                 </div>
                 <div className="kpi-box">
-                  <div className="kpi-label">反讨好回音室拦截</div>
-                  <div className="kpi-num" style={{ fontSize: '14px' }}>拦截 2 次 (&lt;60% 门禁)</div>
+                  <div className="kpi-label">{ui.telemetry.kpiEchoLabel}</div>
+                  <div className="kpi-num" style={{ fontSize: '14px' }}>{ui.telemetry.kpiEchoValue}</div>
                 </div>
                 <div className="kpi-box">
-                  <div className="kpi-label">社媒与核价联网取证</div>
-                  <div className="kpi-num" style={{ fontSize: '14px' }}>31 条原帖与实测报价</div>
+                  <div className="kpi-label">{ui.telemetry.kpiSocialLabel}</div>
+                  <div className="kpi-num" style={{ fontSize: '14px' }}>{ui.telemetry.kpiSocialValue}</div>
                 </div>
               </div>
 
               <div className="mini-card">
                 <div style={{ fontSize: '12px', fontWeight: 700, marginBottom: '4px' }}>
-                  少数派保留反对意见（禁止总管报喜不报忧）：
+                  {ui.telemetry.dissentTitle}
                 </div>
                 <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-                  • <strong>毒舌一线主程 (走廊私聊)</strong>：“如果既要做硬件套件又要自己写多人白板，现有 2 个工程师必崩，首期必须直接复用开源组件，只做核心业务卡片。”
-                  <br />• <strong>挑剔消费者黑粉代表 #047 (小红书抓取克隆)</strong>：“市面上打着 AI 旗号卖 3980 的夏令营太多了，除非孩子两天真能做出自己能玩的作品带走，否则我绝不掏钱。”
+                  • <strong>{ui.telemetry.dissentLeadEngName}</strong>: {ui.telemetry.dissentLeadEngQuote}
+                  <br />• <strong>{ui.telemetry.dissentConsumerName}</strong>: {ui.telemetry.dissentConsumerQuote}
                 </div>
               </div>
 
               <div className="mini-card" style={{ marginTop: '8px' }}>
-                <label className="field-label">电车站 (tramstop-skill) 强制“说人话”黑话清洗网关实时实测：</label>
+                <label className="field-label">{ui.telemetry.deSlopLabel}</label>
                 <input className="text-input" value={rawJargonSample} onChange={(e) => setRawJargonSample(e.target.value)} />
                 <div style={{ fontSize: '12px' }}>
-                  <span className="tag tag-ok">已清洗 {deSlopDemo.rewriteCount} 处黑话</span>{' '}
+                  <span className="tag tag-ok">{ui.telemetry.deSlopBadge(deSlopDemo.rewriteCount)}</span>{' '}
                   <span>{deSlopDemo.cleanedText}</span>
                 </div>
               </div>
@@ -522,36 +556,38 @@ export function App() {
                 ))}
               </div>
               <div className="mini-card" style={{ marginBottom: '10px' }}>
-                <div style={{ fontSize: '12px', fontWeight: 600 }}>{activeHatObj.label[locale]} 当前纪律：</div>
+                <div style={{ fontSize: '12px', fontWeight: 600 }}>
+                  {activeHatObj.label[locale]} · {ui.hatsAndStrike.disciplineSuffix}
+                </div>
                 <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>{activeHatObj.focus[locale]}</div>
               </div>
 
               <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginBottom: '8px' }}>
                 <button type="button" className={`seg-btn ${strikeMode === 'elevate' ? 'active' : ''}`} style={{ border: '1px solid var(--border-line)' }} onClick={() => setStrikeMode('elevate')}>
-                  <Zap size={13} /> 四棱镜升维破局
+                  <Zap size={13} /> {ui.hatsAndStrike.btnElevate}
                 </button>
                 <button type="button" className={`seg-btn ${strikeMode === 'crush_peers' ? 'active' : ''}`} style={{ border: '1px solid var(--border-line)' }} onClick={() => setStrikeMode('crush_peers')}>
-                  我方高维 → 降维清场传统同行
+                  {ui.hatsAndStrike.btnCrushPeers}
                 </button>
                 <button type="button" className={`seg-btn ${strikeMode === 'giant_stress' ? 'active' : ''}`} style={{ border: '1px solid var(--border-line)' }} onClick={() => setStrikeMode('giant_stress')}>
-                  假想巨头进场 → 降维暴击我方方案
+                  {ui.hatsAndStrike.btnGiantStress}
                 </button>
               </div>
 
               <div className="mini-card">
                 {strikeMode === 'elevate' && (
                   <div style={{ fontSize: '12px' }}>
-                    <strong>交易结构升维提案：</strong>别自己先掏 30 万囤硬件租场地！先拿概念解说短片与合作校签“最低 25 人成班预收款协议”，用客户预付款覆盖 100% 启动 BOM，把重资产风险直接折叠为零。
+                    <strong>{ui.hatsAndStrike.elevateTitle}</strong> {ui.hatsAndStrike.elevateBody}
                   </div>
                 )}
                 {strikeMode === 'crush_peers' && (
                   <div style={{ fontSize: '12px' }}>
-                    <strong>对外降维清场剧本：</strong>传统教培机构靠全职讲师备课，人力成本占 55%；我们用多智能体工作台把课程研发与作品脚手架成本压降 80%，直接把传统机构卖 1980 元的基础导学课做成 99 元引流标配，击穿对手获客底线。
+                    <strong>{ui.hatsAndStrike.crushTitle}</strong> {ui.hatsAndStrike.crushBody}
                   </div>
                 )}
                 {strikeMode === 'giant_stress' && (
                   <div style={{ fontSize: '12px' }}>
-                    <strong>高维巨擘暴击预警：</strong>假设字节/大厂明天免费开放同类少儿 AI 创作网页工具，纯线上工具订阅壁垒会在 60 天内归零！<strong>唯一抗暴击护城河</strong>必须建立在“线下高密度真实同伴路演场 + 真人导师反代劳作品集认证 + 本地校企赛事生态位”。
+                    <strong>{ui.hatsAndStrike.giantTitle}</strong> {ui.hatsAndStrike.giantBody}
                   </div>
                 )}
               </div>
@@ -563,22 +599,22 @@ export function App() {
                   <Scale size={15} /> {dict.sections.hardGateSeats}
                 </div>
                 <span className={`tag ${anyHardVeto ? 'tag-danger' : 'tag-ok'}`}>
-                  {anyHardVeto ? '已触发专业一票否决！' : '五专席绿灯'}
+                  {anyHardVeto ? ui.hardGates.vetoActiveBadge : ui.hardGates.allGreenBadge}
                 </span>
               </div>
 
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '10px', fontSize: '12px' }}>
                 <label style={{ cursor: 'pointer' }}>
-                  <input type="checkbox" checked={missingInvoices} onChange={(e) => setMissingInvoices(e.target.checked)} /> 模拟缺少渠道进项专票
+                  <input type="checkbox" checked={missingInvoices} onChange={(e) => setMissingInvoices(e.target.checked)} /> {ui.hardGates.chkMissingInvoices}
                 </label>
                 <label style={{ cursor: 'pointer' }}>
-                  <input type="checkbox" checked={twoWeekFantasy} onChange={(e) => setTwoWeekFantasy(e.target.checked)} /> 模拟“两周全量上线”排期幻觉
+                  <input type="checkbox" checked={twoWeekFantasy} onChange={(e) => setTwoWeekFantasy(e.target.checked)} /> {ui.hardGates.chkTwoWeekFantasy}
                 </label>
                 <label style={{ cursor: 'pointer' }}>
-                  <input type="checkbox" checked={minorPrivacyGap} onChange={(e) => setMinorPrivacyGap(e.target.checked)} /> 模拟未成年人隐私未脱敏
+                  <input type="checkbox" checked={minorPrivacyGap} onChange={(e) => setMinorPrivacyGap(e.target.checked)} /> {ui.hardGates.chkMinorPrivacy}
                 </label>
                 <label style={{ cursor: 'pointer' }}>
-                  <input type="checkbox" checked={crossBorder} onChange={(e) => setCrossBorder(e.target.checked)} /> 开启跨境贸易/出海合规审查
+                  <input type="checkbox" checked={crossBorder} onChange={(e) => setCrossBorder(e.target.checked)} /> {ui.hardGates.chkCrossBorder}
                 </label>
               </div>
 
@@ -593,19 +629,18 @@ export function App() {
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', fontWeight: 700 }}>
                     <span>{g.seatId.toUpperCase()} · {g.modelSignature}</span>
                     <span className={`tag ${g.vetoTriggered ? 'tag-danger' : 'tag-ok'}`}>
-                      {g.vetoTriggered ? '一票否决 VETO' : 'PASS'}
+                      {g.vetoTriggered ? ui.hardGates.vetoTag : ui.hardGates.passTag}
                     </span>
                   </div>
                   <div style={{ fontSize: '12px', marginTop: '4px' }}>{g.plainVerdict}</div>
                   <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '3px' }}>
-                    翻转条件 (FLIP): {g.flipThreshold}
+                    {ui.hardGates.flipPrefix}: {g.flipThreshold}
                   </div>
                 </div>
               ))}
             </section>
           </div>
 
-          {/* RIGHT COLUMN: Stock-Style Multi-Factor Quant Scorer & Post-Tax P&L Curve */}
           <div className="col-stack">
             <section className="panel">
               <div className="panel-head">
@@ -616,34 +651,29 @@ export function App() {
               </div>
 
               <div className="seg-group" style={{ width: '100%', justifyContent: 'space-between', marginBottom: '12px', flexWrap: 'wrap' }}>
-                {([
-                  ['cashcow', '现金牛稳健'],
-                  ['powerlaw', '高赔率幂律'],
-                  ['blitz', '闪电战窗口'],
-                  ['efficiency', '内部提效'],
-                ] as Array<[ScoringRegimeId, string]>).map(([id, name]) => (
+                {(['cashcow', 'powerlaw', 'blitz', 'efficiency'] as ScoringRegimeId[]).map((id) => (
                   <button
                     key={id}
                     type="button"
                     className={`seg-btn ${regime === id ? 'active' : ''}`}
                     onClick={() => setRegime(id)}
                   >
-                    {name}
+                    {ui.quant.regimes[id]}
                   </button>
                 ))}
               </div>
 
               <div className="kpi-row">
                 <div className="kpi-box">
-                  <div className="kpi-label">综合量化分</div>
+                  <div className="kpi-label">{ui.quant.compositeLabel}</div>
                   <div className="kpi-num">{quantVerdict.compositeScore}</div>
                 </div>
                 <div className="kpi-box">
-                  <div className="kpi-label">商业夏普比率</div>
+                  <div className="kpi-label">{ui.quant.sharpeLabel}</div>
                   <div className="kpi-num">{quantVerdict.strategicSharpe}</div>
                 </div>
                 <div className="kpi-box">
-                  <div className="kpi-label">1/4 凯利仓位</div>
+                  <div className="kpi-label">{ui.quant.kellyLabel}</div>
                   <div className="kpi-num">{quantVerdict.quarterKellyPositionPct}%</div>
                 </div>
               </div>
@@ -654,9 +684,8 @@ export function App() {
                 </div>
               ))}
 
-              {/* Factor vs Benchmark Comparison Bars */}
               <div className="mini-card" style={{ marginBottom: '12px' }}>
-                {['社媒真需求', '非对称赔率', '税后安全垫', '降维抗揍度', '组织顺滑度'].map((lbl, idx) => {
+                {ui.quant.factorLabels.map((lbl, idx) => {
                   const val = quantVerdict.normalizedFactors[idx];
                   const bench = benchmarkScores[idx];
                   return (
@@ -664,7 +693,7 @@ export function App() {
                       <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px' }}>
                         <span>{lbl}</span>
                         <span>
-                          <strong>{val}</strong> / 基准 {bench}
+                          <strong>{val}</strong> / {ui.quant.benchmarkPrefix} {bench}
                         </span>
                       </div>
                       <div style={{ position: 'relative', height: '7px', background: 'var(--bg-subtle)', borderRadius: '99px' }}>
@@ -684,34 +713,34 @@ export function App() {
 
               <div className="slider-row">
                 <div className="slider-top">
-                  <span>社媒真需求烈度 (BettaFish 实测)</span>
-                  <strong>{pmfPain} 分</strong>
+                  <span>{ui.quant.sliderPmf}</span>
+                  <strong>{pmfPain} {ui.quant.pointsSuffix}</strong>
                 </div>
-                <input type="range" min={15} max={100} value={pmfPain} onChange={(e) => setPmfPain(Number(e.target.value))} />
+                <input type="range" min={15} max={100} value={pmfPain} aria-label={ui.quant.sliderPmf} onChange={(e) => setPmfPain(Number(e.target.value))} />
               </div>
 
               <div className="slider-row">
                 <div className="slider-top">
-                  <span>非对称盈亏赔率倍数</span>
+                  <span>{ui.quant.sliderOdds}</span>
                   <strong>{oddsRatio.toFixed(1)}×</strong>
                 </div>
-                <input type="range" min={1} max={15} step={0.5} value={oddsRatio} onChange={(e) => setOddsRatio(Number(e.target.value))} />
+                <input type="range" min={1} max={15} step={0.5} value={oddsRatio} aria-label={ui.quant.sliderOdds} onChange={(e) => setOddsRatio(Number(e.target.value))} />
               </div>
 
               <div className="slider-row">
                 <div className="slider-top">
-                  <span>税后现金回本安全垫 (&lt;35 熔断)</span>
-                  <strong>{cashSafety} 分</strong>
+                  <span>{ui.quant.sliderSafety}</span>
+                  <strong>{cashSafety} {ui.quant.pointsSuffix}</strong>
                 </div>
-                <input type="range" min={15} max={100} value={cashSafety} onChange={(e) => setCashSafety(Number(e.target.value))} />
+                <input type="range" min={15} max={100} value={cashSafety} aria-label={ui.quant.sliderSafety} onChange={(e) => setCashSafety(Number(e.target.value))} />
               </div>
 
               <div className="slider-row">
                 <div className="slider-top">
-                  <span>悲观最大资金回撤 (&gt;25% 一票否决)</span>
+                  <span>{ui.quant.sliderDrawdown}</span>
                   <strong>{maxDrawdownPct}%</strong>
                 </div>
-                <input type="range" min={2} max={40} value={maxDrawdownPct} onChange={(e) => setMaxDrawdownPct(Number(e.target.value))} />
+                <input type="range" min={2} max={40} value={maxDrawdownPct} aria-label={ui.quant.sliderDrawdown} onChange={(e) => setMaxDrawdownPct(Number(e.target.value))} />
               </div>
             </section>
 
@@ -721,13 +750,17 @@ export function App() {
                   <Activity size={15} /> {dict.metaphors.runway}
                 </div>
                 <span className={`tag ${pnl.circuitBreakerTriggered ? 'tag-danger' : 'tag-ok'}`}>
-                  {pnl.circuitBreakerTriggered ? '击穿现金红线！' : pnl.breakevenMonth ? `M${pnl.breakevenMonth} 回正` : '12个月内爬坡'}
+                  {pnl.circuitBreakerTriggered
+                    ? ui.cashSvg.breachedBadge
+                    : pnl.breakevenMonth
+                      ? ui.cashSvg.breakevenBadge(pnl.breakevenMonth)
+                      : ui.cashSvg.rampingBadge}
                 </span>
               </div>
               {renderCashSvg()}
               <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '6px', display: 'flex', justifyContent: 'space-between' }}>
-                <span>{dict.metaphors.capex}: ¥{pnl.capexStartup.toLocaleString()}</span>
-                <span>综合税率 {taxPct}% · 账期 {lagDays} 天</span>
+                <span>{dict.metaphors.capex}: {ui.currencySymbol}{pnl.capexStartup.toLocaleString()}</span>
+                <span>{ui.cashSvg.taxAndLagSummary(taxPct, lagDays)}</span>
               </div>
             </section>
           </div>
@@ -742,50 +775,46 @@ export function App() {
                 <Users size={16} /> {dict.sections.whiteboardAndMeeting}
               </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-                <span className="cursor-pill" style={{ borderColor: '#3b82f6' }}>● Ken (创始人 · 在线编辑)</span>
-                <span className="cursor-pill" style={{ borderColor: '#10b981' }}>● Jennifer (联合决策人 · 在线)</span>
-                <span className="cursor-pill" style={{ borderColor: '#a855f7' }}>◆ CEO · Opus 5.5 光标跟随</span>
-                <span className="cursor-pill" style={{ borderColor: '#f59e0b' }}>◆ CPA 财税官 · 实时审账中</span>
+                <span className="cursor-pill" style={{ borderColor: '#3b82f6' }}>{ui.collab.cursors[0]}</span>
+                <span className="cursor-pill" style={{ borderColor: '#10b981' }}>{ui.collab.cursors[1]}</span>
+                <span className="cursor-pill" style={{ borderColor: '#a855f7' }}>{ui.collab.cursors[2]}</span>
+                <span className="cursor-pill" style={{ borderColor: '#f59e0b' }}>{ui.collab.cursors[3]}</span>
               </div>
             </div>
 
             <div className="whiteboard-stage">
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-                <strong style={{ fontSize: '13px' }}>
-                  Excalidraw + Yjs “画图即算账”活算子交互白板（直接修改任一白板节点转化率/单价，右侧税后现金流同步重算！）
-                </strong>
-                <span className="tag tag-warn">
-                  CPA 智能体便签：已自动扣除 {taxPct}% 税负与 {lagDays} 天回款账期延迟
-                </span>
+                <strong style={{ fontSize: '13px' }}>{ui.collab.whiteboardBanner}</strong>
+                <span className="tag tag-warn">{ui.collab.cpaNote(taxPct, lagDays)}</span>
               </div>
 
               <div className="funnel-chain">
                 {funnelNodes.map((node, idx) => (
                   <div key={node.id} className="panel" style={{ background: 'var(--bg-panel)' }}>
                     <div style={{ fontSize: '12px', fontWeight: 700, marginBottom: '8px' }}>
-                      节点 {idx + 1}: {node.label}
+                      {ui.collab.nodePrefix} {idx + 1}: {node.label}
                     </div>
-                    <label className="field-label">环节转化率 (%)</label>
+                    <label className="field-label">{ui.collab.convLabel}</label>
                     <input
                       className="text-input"
                       type="number"
                       step="0.5"
                       value={node.conversionPct}
                       onChange={(e) => {
-                        const next = [...funnelNodes];
-                        next[idx] = { ...node, conversionPct: Number(e.target.value) };
-                        setFunnelNodes(next);
+                        const next = [...funnelRates];
+                        next[idx] = { ...next[idx], conversionPct: Number(e.target.value) };
+                        setFunnelRates(next);
                       }}
                     />
-                    <label className="field-label">客单价 (¥)</label>
+                    <label className="field-label">{ui.collab.priceLabel}</label>
                     <input
                       className="text-input"
                       type="number"
                       value={node.unitPrice}
                       onChange={(e) => {
-                        const next = [...funnelNodes];
-                        next[idx] = { ...node, unitPrice: Number(e.target.value) };
-                        setFunnelNodes(next);
+                        const next = [...funnelRates];
+                        next[idx] = { ...next[idx], unitPrice: Number(e.target.value) };
+                        setFunnelRates(next);
                       }}
                     />
                   </div>
@@ -798,25 +827,25 @@ export function App() {
             <section className="panel">
               <div className="panel-head">
                 <div className="panel-title">
-                  <Video size={15} /> LiveKit 人机混合实时音视频会议室 & 真人匿名底牌共振
+                  <Video size={15} /> {ui.collab.livekitTitle}
                 </div>
-                <span className="tag tag-ok">WebRTC 低延迟连线中</span>
+                <span className="tag tag-ok">{ui.collab.livekitBadge}</span>
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '10px', marginBottom: '12px' }}>
                 <div className="mini-card">
                   <div style={{ fontSize: '12px', fontWeight: 700 }}>
-                    <Mic size={13} /> 人类团队席位 (Ken & 合伙人)
+                    <Mic size={13} /> {ui.collab.humanSeatTitle}
                   </div>
                   <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '4px' }}>
-                    共享屏幕白板中 · 已开启“匿名底牌盲投”（3 位真人合伙人心理止损线共识区间：10–15 万）
+                    {ui.collab.humanSeatDesc}
                   </div>
                 </div>
                 <div className="mini-card">
                   <div style={{ fontSize: '12px', fontWeight: 700 }}>
-                    <Bot size={13} /> AI 语音参会席 (大内总管 + CPA + 少年导师)
+                    <Bot size={13} /> {ui.collab.aiSeatTitle}
                   </div>
                   <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '4px' }}>
-                    支持随时语音点名插话算账 · {edition === 'spark' ? '已开启跨版本爸妈虚拟投委会路演连线桥！' : '替真人团队唱黑脸挑破预算泡沫'}
+                    {edition === 'spark' ? ui.collab.aiSeatDescSpark : ui.collab.aiSeatDescExec}
                   </div>
                 </div>
               </div>
@@ -825,17 +854,15 @@ export function App() {
 
             <section className="panel">
               <div className="panel-head">
-                <div className="panel-title">双链纯净思考笔记 (BlockSuite / TipTap 协同同步)</div>
-                <span className="tag tag-accent">零 AI 腔</span>
+                <div className="panel-title">{ui.collab.notesTitle}</div>
+                <span className="tag tag-accent">{ui.collab.notesBadge}</span>
               </div>
               <div className="mini-card" style={{ fontSize: '12px', lineHeight: 1.65 }}>
                 <p style={{ margin: '0 0 8px' }}>
-                  <strong>[[2026-12 战略纪要]] 核心反转阈值：</strong>
-                  只要首期体验营到正价包的转化率守住 <strong>18%</strong> 且走合作校预收款模式，账面最低现金点不会跌破安全垫。
+                  <strong>{ui.collab.note1Lead}</strong> {ui.collab.note1Body}
                 </p>
                 <p style={{ margin: 0 }}>
-                  <strong>[[7×24 条件挂单哨兵]]：</strong>
-                  已挂单监控“上游多模态 API 推理单价再降 40%”与“同城竞品夏令营差评率异动”，触发即自动重算选股得分并弹窗唤醒。
+                  <strong>{ui.collab.note2Lead}</strong> {ui.collab.note2Body}
                 </p>
               </div>
             </section>
@@ -851,22 +878,22 @@ export function App() {
                 <div className="panel-title">
                   <CheckCircle2 size={16} /> {dict.sections.executionAndFilm}
                 </div>
-                <span className={`tag ${verdictTagClass}`}>终局指令：{verdictLabel}</span>
+                <span className={`tag ${verdictTagClass}`}>{ui.roadshow.finalDirectivePrefix}{verdictLabel}</span>
               </div>
 
               <div className="mini-card" style={{ marginBottom: '12px' }}>
-                <div style={{ fontSize: '12px', fontWeight: 700 }}>30 秒“组织传话筒失真”四级 KPI 变形预演已通过：</div>
+                <div style={{ fontSize: '12px', fontWeight: 700 }}>{ui.roadshow.kpiAuditTitle}</div>
                 <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '3px' }}>
-                  拦截原方案“按拉新进群人数发奖金”（一线会塞羊毛党假粉）→ 已修正为“按完课且产出真实原创作品的净推荐人数结算激励”。
+                  {ui.roadshow.kpiAuditBody}
                 </div>
               </div>
 
               <table className="wbs-table">
                 <thead>
                   <tr>
-                    <th>执行轨道</th>
-                    <th>具体推进动作与交付标准 (DoD)</th>
-                    <th>硬停损撤退红线 (Kill-Gate)</th>
+                    <th>{ui.roadshow.thTrack}</th>
+                    <th>{ui.roadshow.thActionAndDod}</th>
+                    <th>{ui.roadshow.thKillGate}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -874,13 +901,15 @@ export function App() {
                     <tr key={item.id}>
                       <td>
                         <span className={`tag ${item.executorType === 'orca_local_agent' ? 'tag-purple' : 'tag-accent'}`}>
-                          {item.executorType === 'orca_local_agent' ? 'Orca Agent 自动代工' : '真人一号位执行'}
+                          {item.executorType === 'orca_local_agent' ? ui.roadshow.trackOrca : ui.roadshow.trackHuman}
                         </span>
                         <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '4px' }}>{item.assignee}</div>
                       </td>
                       <td>
                         <strong>{item.title}</strong>
-                        <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '3px' }}>验收: {item.dodMetric}</div>
+                        <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '3px' }}>
+                          {ui.roadshow.dodPrefix}: {item.dodMetric}
+                        </div>
                       </td>
                       <td style={{ color: 'var(--danger)', fontWeight: 600 }}>{item.killGateThreshold}</td>
                     </tr>
@@ -893,47 +922,37 @@ export function App() {
               <section className="panel">
                 <div className="panel-head">
                   <div className="panel-title">
-                    <Film size={15} /> 花叔 (huashu-art-motion) 9 语法概念解说短片工坊
+                    <Film size={15} /> {ui.roadshow.filmTitle}
                   </div>
-                  <span className="tag tag-ok">反 PPT 动态门禁已通过</span>
+                  <span className="tag tag-ok">{ui.roadshow.filmBadge}</span>
                 </div>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', fontSize: '12px' }}>
-                  <div className="mini-card">
-                    <strong>00:00–00:18 · Vox 剪报语法</strong>
-                    <div style={{ color: 'var(--text-muted)', fontSize: '11px' }}>高亮红线标出小红书家长对传统代写培训班的真实吐槽证据</div>
-                  </div>
-                  <div className="mini-card">
-                    <strong>00:18–00:42 · Whiteboard 手绘语法</strong>
-                    <div style={{ color: 'var(--text-muted)', fontSize: '11px' }}>笔尖实时画出“苏格拉底防代劳引导 + 真作品验证”飞轮</div>
-                  </div>
-                  <div className="mini-card">
-                    <strong>00:42–01:05 · Finance Charts 语法</strong>
-                    <div style={{ color: 'var(--text-muted)', fontSize: '11px' }}>先出坐标轴再生长三态税后现金流曲线，聚光打亮回本拐点</div>
-                  </div>
-                  <div className="mini-card">
-                    <strong>01:05–01:20 · Kinetic 大字重锤</strong>
-                    <div style={{ color: 'var(--text-muted)', fontSize: '11px' }}>打出 48 小时最小证伪行动令与核心里程碑</div>
-                  </div>
+                  {ui.roadshow.filmCards.map((fc) => (
+                    <div key={fc.title} className="mini-card">
+                      <strong>{fc.title}</strong>
+                      <div style={{ color: 'var(--text-muted)', fontSize: '11px' }}>{fc.desc}</div>
+                    </div>
+                  ))}
                 </div>
               </section>
 
               <section className="panel">
                 <div className="panel-head">
-                  <div className="panel-title">1v1 高压谈判实战陪练舱（支持存档回档重谈）</div>
+                  <div className="panel-title">{ui.roadshow.sparringTitle}</div>
                   <button
                     type="button"
                     className="seg-btn active"
                     onClick={() => setSparringStep((s) => (s > 1 ? s - 1 : 3))}
                   >
-                    ⏪ 回档至 3 句话前换话术重测 (Turn {sparringStep}/3)
+                    {ui.roadshow.sparringRewindBtn(sparringStep)}
                   </button>
                 </div>
                 <div className="mini-card" style={{ fontSize: '12px' }}>
                   <div>
-                    <strong>挑剔合作方 / 投资人席：</strong>“你们这套系统和市面上普通大模型套壳到底有什么本质壁垒？”
+                    <strong>{ui.roadshow.sparringInvestorLead}</strong> {ui.roadshow.sparringInvestorQuote}
                   </div>
                   <div style={{ color: 'var(--warn)', fontSize: '11px', marginTop: '4px' }}>
-                    [潜台词弹幕 HUD · 心理防御值 {sparringStep * 22}%]：别讲技术名词！直接拿“客户预付定金转化率 + 税后单客净现金流”砸他！
+                    {ui.roadshow.sparringHud(sparringStep * 22)}
                   </div>
                 </div>
               </section>
@@ -944,17 +963,18 @@ export function App() {
                     <RefreshCw size={15} /> {dict.sections.rsiEvolution}
                   </div>
                   <span className={`tag ${rsiGate.approvedForMerge ? 'tag-ok' : 'tag-warn'}`}>
-                    {rsiGate.approvedForMerge ? 'Git 沙盒回归通过' : '拦截退化补丁'}
+                    {rsiGate.approvedForMerge ? ui.roadshow.rsiMergedBadge : ui.roadshow.rsiBlockedBadge}
                   </span>
                 </div>
                 <div style={{ fontSize: '12px', marginBottom: '8px' }}>
-                  给本次推演精准度打分（直接驱动后台 `RSI Meta-Agent` 进化题库与权重）：
+                  {ui.roadshow.rsiRatePrompt}
                   {[1, 2, 3, 4, 5].map((star) => (
                     <button
                       key={star}
                       type="button"
                       className={`seg-btn ${rsiRating === star ? 'active' : ''}`}
                       style={{ marginLeft: '4px', border: '1px solid var(--border-line)' }}
+                      aria-label={`Rate ${star} stars`}
                       onClick={() => setRsiRating(star)}
                     >
                       {star} ★
@@ -969,12 +989,12 @@ export function App() {
       )}
 
       {showCua && (
-        <aside className="cua-drawer" aria-label="CUA Screen Assistant & Socratic Youth Mentor">
+        <aside className="cua-drawer" aria-label={dict.cuaHelperName}>
           <div className="panel-head">
             <div className="panel-title">
               <Eye size={15} /> {dict.cuaHelperName}
             </div>
-            <button type="button" className="seg-btn" onClick={() => setShowCua(false)}>
+            <button type="button" className="seg-btn" aria-label={ui.cua.closeAria} onClick={() => setShowCua(false)}>
               ✕
             </button>
           </div>
@@ -982,7 +1002,7 @@ export function App() {
             {dict.cuaActionBadge}
           </div>
           <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-            实时视觉焦点窗口：{cuaGuide.activeWindowTitle}
+            {ui.cua.focusWindowPrefix}{cuaGuide.activeWindowTitle}
           </div>
           <div className="spotlight-demo">{cuaGuide.coachPrompt}</div>
           <div style={{ fontSize: '12px', fontWeight: 600 }}>{cuaGuide.suggestedNextStep}</div>

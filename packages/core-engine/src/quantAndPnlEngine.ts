@@ -1,4 +1,5 @@
 import type {
+  LocaleCode,
   QuantFactorInput,
   QuantVerdictResult,
   ScoringRegimeId,
@@ -17,12 +18,22 @@ export const REGIME_WEIGHTS: Record<
   efficiency: { weights: [0.15, 0.15, 0.30, 0.10, 0.30], benchmark: [70, 65, 85, 60, 85] },
 };
 
+function tr(locale: LocaleCode, zhCN: string, zhTW: string, enUS: string): string {
+  if (locale === 'en-US') return enUS;
+  if (locale === 'zh-TW') return zhTW;
+  return zhCN;
+}
+
 /**
  * Stock-Selection-Style Multi-Regime Strategic Quant Scorer.
  * Computes weighted composite score, Strategic Sharpe ratio, 1/4-Kelly capital position %,
  * and enforces Hard Veto circuit breakers.
  */
-export function scoreStrategicIdea(input: QuantFactorInput, regime: ScoringRegimeId): QuantVerdictResult {
+export function scoreStrategicIdea(
+  input: QuantFactorInput,
+  regime: ScoringRegimeId,
+  locale: LocaleCode = 'zh-CN'
+): QuantVerdictResult {
   const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
   const demand = clamp(input.pmfPainScore, 0, 100);
   const odds = clamp(input.asymmetricOddsRatio, 0.5, 25);
@@ -39,7 +50,8 @@ export function scoreStrategicIdea(input: QuantFactorInput, regime: ScoringRegim
     normalizedFactors.reduce((acc, score, idx) => acc + score * weights[idx], 0).toFixed(1)
   );
 
-  const winProbability = Number(clamp((demand * 0.4 + moat * 0.35 + org * 0.25) / 150, 0.12, 0.85).toFixed(3));
+  // Normalized by 112 so high-conviction scores (95-100) genuinely reach the 0.85 probability ceiling
+  const winProbability = Number(clamp((demand * 0.4 + moat * 0.35 + org * 0.25) / 112, 0.12, 0.85).toFixed(3));
   const rawKelly = odds > 0 ? Math.max(0, winProbability - (1 - winProbability) / odds) : 0;
   const quarterKellyPositionPct = Math.min(30, Math.round(rawKelly * 25));
   const strategicSharpe = Number(
@@ -47,10 +59,46 @@ export function scoreStrategicIdea(input: QuantFactorInput, regime: ScoringRegim
   );
 
   const vetoReasons: string[] = [];
-  if (input.hardProfessionalVeto) vetoReasons.push('法务/CPA财税/合规/技术专席触发红线一票否决');
-  if (dd > 25) vetoReasons.push(`悲观最大资金回撤 ${dd}% 击穿公司自由现金 25% 铁律红线`);
-  if (safety < 35) vetoReasons.push(`税后现金回本安全垫仅 ${safety} 分（低于 35 分生死线）`);
-  if (org < 25) vetoReasons.push(`核心骨干严重过载（组织顺滑度 ${org} 分），强推将拖垮主业`);
+  if (input.hardProfessionalVeto) {
+    vetoReasons.push(
+      tr(
+        locale,
+        '法务/CPA财税/合规/技术专席触发红线一票否决',
+        '法務/會計稅務/法遵/技術專席觸發紅線一票否決',
+        'Hard Veto triggered by Legal / CPA-Tax / Compliance / CTO specialist gate'
+      )
+    );
+  }
+  if (dd > 25) {
+    vetoReasons.push(
+      tr(
+        locale,
+        `悲观最大资金回撤 ${dd}% 击穿公司自由现金 25% 铁律红线`,
+        `悲觀最大資金回撤 ${dd}% 擊穿公司自由現金 25% 鐵律紅線`,
+        `Pessimistic max cash drawdown ${dd}% breaches the 25% free-cash hard limit`
+      )
+    );
+  }
+  if (safety < 35) {
+    vetoReasons.push(
+      tr(
+        locale,
+        `税后现金回本安全垫仅 ${safety} 分（低于 35 分生死线）`,
+        `稅後現金回本安全墊僅 ${safety} 分（低於 35 分生死線）`,
+        `Post-tax payback safety score is ${safety} (below the 35-point survival floor)`
+      )
+    );
+  }
+  if (org < 25) {
+    vetoReasons.push(
+      tr(
+        locale,
+        `核心骨干严重过载（组织顺滑度 ${org} 分），强推将拖垮主业`,
+        `核心骨幹嚴重過載（組織順滑度 ${org} 分），強推將拖垮主業`,
+        `Core team severely overloaded (org bandwidth ${org}/100); forcing launch endangers core business`
+      )
+    );
+  }
 
   let verdict: VerdictSignal;
   if (vetoReasons.length > 0) {
@@ -92,10 +140,11 @@ export function compileWhiteboardToTaxPnL(
 ): TaxAdjustedPnLSnapshot {
   const lagMonths = Math.min(4, Math.max(0, Math.round(receivableDaysLag / 30)));
   const taxRate = Math.min(0.55, Math.max(0, effectiveVatAndCorpTaxPct / 100));
+  const initialPostCapexCash = availableMasterCash - capexStartup;
 
   const simulateScenario = (multiplier: number): number[] => {
     const curve: number[] = [];
-    let cumulativeCash = availableMasterCash - capexStartup;
+    let cumulativeCash = initialPostCapexCash;
     const accruedGrossInflows: number[] = [];
 
     for (let m = 0; m < 12; m++) {
@@ -127,8 +176,9 @@ export function compileWhiteboardToTaxPnL(
   const pessimistic = simulateScenario(0.65);
 
   let breakevenMonth: number | null = null;
-  for (let m = 1; m < baseline.length; m++) {
-    if (baseline[m] > baseline[m - 1] && baseline[m] >= availableMasterCash) {
+  for (let m = 0; m < baseline.length; m++) {
+    const prev = m === 0 ? initialPostCapexCash : baseline[m - 1];
+    if (baseline[m] > prev && baseline[m] >= availableMasterCash) {
       breakevenMonth = m + 1;
       break;
     }
