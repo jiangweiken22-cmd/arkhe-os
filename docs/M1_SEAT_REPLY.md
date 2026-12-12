@@ -49,3 +49,7 @@ interface CaseFixture {
 ```
 
 cassette 回放通道按 key 取 `replies`，缺 key 视为通道错误（非零退出）。`fixtures/cassettes/<id>.events.json` 是服务端用该 fixture 跑出的 `ServerEvent[]`，供前端 mock。
+
+## 4. 发言 id
+
+`SeatUtterance.id = \`${seat}@${round}\``（每席每轮只记一条发言，重写不产生新 id），steward 的 `conclusion[].utteranceIds` 和 fixture 都按这个格式引用。
