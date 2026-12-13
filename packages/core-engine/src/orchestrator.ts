@@ -1,0 +1,347 @@
+// 科层指挥链编排器：纯函数 reducer，I/O 由 server 执行。时间只来自 input.now。
+import { createHash } from 'node:crypto';
+import type {
+  AuditReport, ChannelId, Edition, Factor, Locale, Prediction, QuantResult, Regime, SeatCallRequest,
+  SeatCallResult, SeatRole, SeatUtterance, ServerEvent, SessionState, Verdict, VerdictOrder,
+} from '@arkhe/shared-contracts';
+import { CHAIN_ORDER, FACTOR_KEYS, PARALLEL_SEATS, VETO_SEATS, extractJson, runGates, type SeatReply } from './gates.js';
+import { maskFounderProposal } from './integrityGateway.js';
+import { ECHO_MAX, quantScore, quarterKelly, strategicSharpe, toVerdict } from './kernel.js';
+import { seatPrompt, systemPrompt } from './prompts.js';
+import { REGIME_WEIGHTS } from './quantAndPnlEngine.js';
+import { redact } from './redact.js';
+
+export type Effect = { kind: 'call_seat'; req: SeatCallRequest } | { kind: 'emit'; event: ServerEvent };
+
+export type OrchestrationInput =
+  | { type: 'start'; now: number }
+  | { type: 'seat_result'; seat: SeatRole; round: 1 | 2; attempt: 0 | 1 | 2; result: SeatCallResult; degradedFrom?: ChannelId; now: number }
+  | { type: 'seat_failed'; seat: SeatRole; round: 1 | 2; attempt: 0 | 1 | 2; reason: string; allChannelsOpen: boolean; now: number }
+  | { type: 'resume'; now: number };
+
+type PromptArgs = Parameters<typeof seatPrompt>[0];
+interface Pending { attempt: 0 | 1 | 2; args: PromptArgs; req: SeatCallRequest }
+
+/** 可序列化 JSON；step 不原地修改。 */
+export interface Orchestration {
+  sessionId: string; edition: Edition; locale: Locale;
+  state: SessionState; path: SessionState[];
+  idea: string; context: string[]; anonId: `ANON-PROP-${string}` | null; proposal: string;
+  stopLossCny: number; owner: string;
+  round: 1 | 2; seq: number;
+  /** 本轮进度：0..3 = CHAIN_ORDER 下标，4 = 四专席并行 */
+  phase: number;
+  subQuestions: string[];
+  utterances: SeatUtterance[];
+  /** 门禁通过发言的完整回复（因子、凯利、预测来源），key = utterance id */
+  replies: Record<string, SeatReply>;
+  pending: Partial<Record<SeatRole, Pending>>;
+  suspended: { from: SessionState; reissue: SeatRole[] } | null;
+  counters: { rewrites: number; failedGates: number; echoBlocks: number };
+  channels: AuditReport['channels'];
+  verdict: Verdict | null; quant: QuantResult | null; notes: string[];
+  predictions: Prediction[];
+  order: VerdictOrder | null; audit: AuditReport | null;
+}
+
+export function initOrchestration(p: {
+  sessionId: string; edition: Edition; locale: Locale; idea: string;
+  stopLossCny: number; owner: string; grillAnswers?: readonly string[];
+}): Orchestration {
+  return {
+    sessionId: p.sessionId, edition: p.edition, locale: p.locale, state: 'grilling', path: ['grilling'],
+    idea: p.idea, context: [...(p.grillAnswers ?? [])], anonId: null, proposal: '',
+    stopLossCny: p.stopLossCny, owner: p.owner, round: 1, seq: 0, phase: 0, subQuestions: [],
+    utterances: [], replies: {}, pending: {}, suspended: null,
+    counters: { rewrites: 0, failedGates: 0, echoBlocks: 0 }, channels: [],
+    verdict: null, quant: null, notes: [], predictions: [], order: null, audit: null,
+  };
+}
+
+const DAY = 86_400_000;
+const REGIME_KEY = { cash_cow: 'cashcow', power_law: 'powerlaw', blitz: 'blitz', internal_efficiency: 'efficiency' } as const;
+/** M1_SEAT_REPLY §1 因子来源约定 */
+const SOURCE: Record<string, SeatRole> = {
+  demand: 'ceo', moat: 'ceo', regime: 'ceo', org_fit: 'hrd',
+  cash_safety: 'cost_analyst', odds: 'cost_analyst', kelly: 'cost_analyst', cash: 'cost_analyst',
+};
+
+class Ctx {
+  effects: Effect[] = [];
+  constructor(public s: Orchestration, public now: number) {}
+  emit(event: ServerEvent) { this.effects.push({ kind: 'emit', event }); }
+  go(to: SessionState) {
+    this.emit({ type: 'state', from: this.s.state, to, at: this.now });
+    this.s.state = to; this.s.path.push(to);
+  }
+  /** 发出（或挂起时排队）某席位的调用 */
+  send(seat: SeatRole) {
+    if (this.s.suspended) { if (!this.s.suspended.reissue.includes(seat)) this.s.suspended.reissue.push(seat); return; }
+    this.effects.push({ kind: 'call_seat', req: this.s.pending[seat]!.req });
+  }
+  call(seat: SeatRole, attempt: 0 | 1 | 2, args: PromptArgs) {
+    const s = this.s;
+    const req: SeatCallRequest = {
+      sessionId: s.sessionId, seat, anonProposalId: s.anonId!, round: s.round, attempt,
+      system: systemPrompt(seat, s.locale, s.edition), // 静态模板，不含用户数据
+      prompt: redact(seatPrompt(args)).text,
+    };
+    s.pending[seat] = { attempt, args, req };
+    this.send(seat);
+  }
+  callFresh(seat: SeatRole, extra?: string) {
+    const s = this.s;
+    const prior = s.utterances.filter(u => u.gate.passed)
+      .map(({ id, seat, stance, claim, flipCondition }) => ({ id, seat, stance, claim, flipCondition }));
+    this.call(seat, 0, { anonId: s.anonId!, proposal: s.proposal, subQuestions: s.subQuestions, prior, round: s.round, ...(extra ? { extra } : {}) });
+  }
+}
+
+export function step(s0: Orchestration, input: OrchestrationInput): { next: Orchestration; effects: Effect[] } {
+  const c = new Ctx(structuredClone(s0), input.now);
+  const s = c.s;
+  const reject = (code: string, message: string) => { c.emit({ type: 'error', code, message }); return { next: s0, effects: c.effects }; };
+
+  if (input.type === 'start') {
+    if (s.state !== 'grilling') return reject('bad_input', `start 只能在 grilling 状态调用，当前 ${s.state}`);
+    c.go('anonymizing');
+    const m = maskFounderProposal(s.idea);
+    s.anonId = m.anonymousMaskId as `ANON-PROP-${string}`;
+    s.proposal = [m.neutralizedProposal, ...s.context.map(a => `补充：${a}`)].join('\n');
+    c.go('decomposing');
+    c.callFresh('ceo', '请先把提案拆成 3–5 个子问题，填入 subQuestions。');
+    return { next: s, effects: c.effects };
+  }
+
+  if (input.type === 'resume') {
+    if (s.state !== 'suspended' || !s.suspended) return reject('bad_input', `resume 只能在 suspended 状态调用，当前 ${s.state}`);
+    const { from, reissue } = s.suspended;
+    s.suspended = null;
+    c.go(from);
+    for (const seat of reissue) c.send(seat);
+    advance(c);
+    return { next: s, effects: c.effects };
+  }
+
+  const p = s.pending[input.seat];
+  if (!p || p.req.round !== input.round || p.attempt !== input.attempt)
+    return reject('stale_input', `没有待处理的调用 ${input.seat}:${input.round}:${input.attempt}`);
+
+  if (input.type === 'seat_failed') {
+    if (input.allChannelsOpen) {
+      // 全部通道熔断：挂起，保留已完成发言，resume 时按断点重发
+      if (!s.suspended) { const from = s.state; c.go('suspended'); s.suspended = { from, reissue: [] }; }
+      if (!s.suspended!.reissue.includes(input.seat)) s.suspended!.reissue.push(input.seat);
+      return { next: s, effects: c.effects };
+    }
+    // ponytail: 非全熔断的单次故障（router 已试过 fallback）按“该席缺席”处理，不重试；需要重试策略时放在 server。
+    c.emit({ type: 'error', code: 'seat_failed', message: `${input.seat} 调用失败：${input.reason}` });
+    s.notes.push(`${input.seat}@${input.round} 通道故障缺席：${input.reason}`);
+    delete s.pending[input.seat];
+    if (input.seat === 'steward') finish(c, null);
+    else advance(c);
+    return { next: s, effects: c.effects };
+  }
+
+  // seat_result
+  const r = input.result;
+  s.channels.push({
+    seat: input.seat, channel: r.channel, model: r.model, latencyMs: r.latencyMs,
+    ...(input.degradedFrom ? { degradedFrom: input.degradedFrom } : {}),
+    ...(r.usage ? { tokens: r.usage.inputTokens + r.usage.outputTokens } : {}),
+  });
+  if (input.seat === 'steward') {
+    delete s.pending.steward;
+    finish(c, r.text);
+    return { next: s, effects: c.effects };
+  }
+
+  const seq = s.seq + 1;
+  const prior = s.utterances.filter(u => u.gate.passed && u.seat !== input.seat);
+  const { reply, report } = runGates(r.text, input.seat, seq, prior);
+  if (!report.passed && report.echo.max >= ECHO_MAX) s.counters.echoBlocks++;
+  if (!report.passed && input.attempt < 2) {
+    c.emit({ type: 'gate.reject', seat: input.seat, attempt: input.attempt, reasons: report.reasons });
+    s.counters.rewrites++;
+    c.call(input.seat, (input.attempt + 1) as 1 | 2, { ...p.args, reasons: report.reasons });
+    return { next: s, effects: c.effects };
+  }
+  if (!report.passed) s.counters.failedGates++;
+
+  const raw = extractJson(r.text) as Partial<SeatReply> | undefined;
+  const pick = reply ?? (raw && typeof raw === 'object' ? raw : {});
+  const u: SeatUtterance = {
+    id: `${input.seat}@${input.round}`, sessionId: s.sessionId, seq, round: input.round, seat: input.seat, attempt: input.attempt,
+    stance: (['support', 'oppose', 'conditional'] as const).find(x => x === pick.stance) ?? 'conditional',
+    // 标红发言保留原文：schema 都不过时 claim 用原始输出
+    claim: typeof pick.claim === 'string' && pick.claim ? pick.claim : r.text,
+    evidence: Array.isArray(pick.evidence) ? pick.evidence.filter((x): x is string => typeof x === 'string') : [],
+    flipCondition: typeof pick.flipCondition === 'string' ? pick.flipCondition : '',
+    confidence: typeof pick.confidence === 'number' && Number.isFinite(pick.confidence) ? pick.confidence : 0,
+    ...(reply?.veto && report.passed ? { veto: reply.veto } : {}),
+    gate: report, channel: r.channel, model: r.model, createdAt: input.now,
+  };
+  s.seq = seq;
+  s.utterances.push(u);
+  if (report.passed && reply) {
+    s.replies[u.id] = reply;
+    if (input.seat === 'ceo' && input.round === 1 && reply.subQuestions) s.subQuestions = [...reply.subQuestions];
+  }
+  c.emit({ type: 'seat.done', utterance: u });
+  delete s.pending[input.seat];
+  advance(c);
+  return { next: s, effects: c.effects };
+}
+
+/** 当前批次全部完成后推进状态机 */
+function advance(c: Ctx) {
+  const s = c.s;
+  if (s.suspended || Object.keys(s.pending).length > 0) return;
+  if (s.state !== 'decomposing' && s.state !== 'deliberating') return;
+  if (s.state === 'decomposing') c.go('deliberating');
+  s.phase++;
+  if (s.phase < CHAIN_ORDER.length) return c.callFresh(CHAIN_ORDER[s.phase]);
+  if (s.phase === CHAIN_ORDER.length) { for (const seat of PARALLEL_SEATS) c.callFresh(seat); return; }
+  vetoReview(c);
+}
+
+function vetoReview(c: Ctx) {
+  const s = c.s;
+  c.go('veto_review');
+  const cur = s.utterances.filter(u => u.round === s.round && u.gate.passed);
+  if (cur.some(u => u.veto && (VETO_SEATS as readonly string[]).includes(u.seat))) {
+    s.verdict = 'blocked';
+    return summarize(c);
+  }
+  if (s.round === 1 && cur.some(u => u.stance === 'support') && cur.some(u => u.stance === 'oppose')) {
+    s.round = 2; s.phase = 0;
+    c.go('deliberating');
+    return c.callFresh('ceo');
+  }
+  scoring(c);
+}
+
+function scoring(c: Ctx) {
+  const s = c.s;
+  c.go('scoring');
+  const passed = s.utterances.filter(u => u.gate.passed);
+  /** 来源席位上最后一条门禁通过、且带该字段的发言 */
+  const latest = <T>(key: string, get: (r: SeatReply) => T | undefined) => {
+    for (let i = passed.length - 1; i >= 0; i--) {
+      const u = passed[i];
+      const v = u.seat === SOURCE[key] ? get(s.replies[u.id]) : undefined;
+      if (v !== undefined) return { u, v };
+    }
+    return undefined;
+  };
+  const factors: Factor[] = [];
+  const missing: string[] = [];
+  for (const k of FACTOR_KEYS) {
+    const hit = latest(k, r => r.factors?.[k]);
+    if (hit) factors.push({ key: k, value: hit.v, asOfSeq: hit.u.seq, sourceUtteranceIds: [hit.u.id] });
+    else missing.push(k);
+  }
+  const regime = latest('regime', r => r.regime);
+  const kelly = latest('kelly', r => r.kelly);
+  const cash = latest('cash', r => r.cash);
+  if (!regime) missing.push('regime');
+  if (!kelly) missing.push('kelly');
+
+  if (missing.length || !regime || !kelly) {
+    // M1_SEAT_REPLY §5：数据不足观望，不用 0 分判 graveyard
+    s.verdict = 'watch'; s.quant = null;
+    s.notes.push(`缺少因子：${missing.join('、')}，裁决降为 watch，仓位 0%`);
+    c.emit({ type: 'error', code: 'missing_factors', message: `缺少：${missing.join(', ')}` });
+    return summarize(c);
+  }
+  const wv = REGIME_WEIGHTS[REGIME_KEY[regime.v as Regime]].weights;
+  const w = Object.fromEntries(FACTOR_KEYS.map((k, i) => [k, wv[i]]));
+  const score = quantScore(factors, w, s.seq);
+  const verdict = toVerdict(score, false);
+  const sharpe = cash
+    ? strategicSharpe([
+      { label: 'optimistic', monthlyNetAfterTax: cash.v.optimistic },
+      { label: 'base', monthlyNetAfterTax: cash.v.base },
+      { label: 'pessimistic', monthlyNetAfterTax: cash.v.pessimistic },
+    ])
+    : null;
+  if (!cash) s.notes.push('cost_analyst 未给出三态现金，strategicSharpe 记为 null');
+  s.verdict = verdict;
+  s.quant = {
+    regime: regime.v, score, factors, strategicSharpe: sharpe,
+    kelly: { ...kelly.v, fraction: quarterKelly(kelly.v.pLow, kelly.v.pHigh, kelly.v.b, verdict) },
+    disclaimer: 'not_investment_advice',
+  };
+  summarize(c);
+}
+
+function summarize(c: Ctx) {
+  const s = c.s;
+  c.go('summarizing');
+  const prior = s.utterances.map(({ id, seat, stance, claim, flipCondition }) => ({ id, seat, stance, claim, flipCondition }));
+  c.call('steward', 0, {
+    anonId: s.anonId!, proposal: s.proposal, subQuestions: s.subQuestions, prior, round: s.round,
+    extra: [
+      `裁决：${s.verdict}${s.quant ? `，量化分 ${s.quant.score.toFixed(1)}` : ''}`,
+      `可引用的发言 id：${s.utterances.map(u => u.id).join(', ')}`,
+    ].join('\n'),
+  });
+}
+
+/** 过滤 steward 结论、兜底、出审计单与裁决令，state → issued */
+function finish(c: Ctx, stewardText: string | null) {
+  const s = c.s;
+  const ids = new Set(s.utterances.map(u => u.id));
+  const parsed = stewardText === null ? undefined : extractJson(stewardText) as { conclusion?: unknown } | undefined;
+  let conclusion: AuditReport['conclusion'] = [];
+  if (parsed && Array.isArray(parsed.conclusion)) {
+    for (const x of parsed.conclusion as { sentence?: unknown; utteranceIds?: unknown }[]) {
+      if (!x || typeof x.sentence !== 'string' || !x.sentence.trim() || !Array.isArray(x.utteranceIds)) continue;
+      const refs = x.utteranceIds as unknown[];
+      if (refs.length === 0 || !refs.every(id => typeof id === 'string' && ids.has(id))) continue;
+      conclusion.push({ sentence: x.sentence, utteranceIds: [...refs as string[]] });
+    }
+  }
+  if (conclusion.length === 0) {
+    const bySeat = new Map<SeatRole, SeatUtterance>();
+    for (const u of s.utterances) bySeat.set(u.seat, u);
+    conclusion = [...bySeat.values()].map(u => ({ sentence: `${u.seat}：${u.claim}`, utteranceIds: [u.id] }));
+  }
+
+  const verdict = s.verdict!;
+  const passed = s.utterances.filter(u => u.gate.passed);
+  const positive = verdict === 'go' || verdict === 'pilot';
+  const dissents = passed.filter(u => u.stance === (positive ? 'oppose' : 'support'))
+    .map(u => ({ seat: u.seat, claim: u.claim, utteranceId: u.id }));
+  s.predictions = passed.flatMap(u => (s.replies[u.id]?.predictions ?? []).map((p, i): Prediction => ({
+    id: `${s.sessionId}:${u.id}:${i}`, sessionId: s.sessionId, seat: u.seat, statement: p.statement, prob: p.prob,
+    lockedAt: c.now, dueAt: c.now + p.dueDays * DAY,
+  })));
+
+  c.go('issued');
+  const audit: AuditReport = {
+    sessionId: s.sessionId, path: [...s.path], rounds: s.round, ...s.counters,
+    vetoes: passed.filter(u => u.veto).map(u => ({ seat: u.seat, ...u.veto!, utteranceId: u.id })),
+    flipThresholds: passed.map(u => ({ seat: u.seat, condition: u.flipCondition, utteranceId: u.id })),
+    dissents, conclusion, channels: s.channels,
+  };
+  const iso = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+  const order: VerdictOrder = {
+    sessionId: s.sessionId, verdict, quant: s.quant, stopLossCny: s.stopLossCny, owner: s.owner,
+    reviewDates: { t30: iso(c.now + 30 * DAY), t90: iso(c.now + 90 * DAY) },
+    dissents, predictions: s.predictions,
+    snapshotHash: createHash('sha256').update(canon({ verdict, quant: s.quant, utterances: s.utterances, predictions: s.predictions })).digest('hex'),
+  };
+  s.audit = audit; s.order = order;
+  c.emit({ type: 'verdict', order, audit });
+}
+
+/** 规范化 JSON：键排序，丢弃 undefined */
+function canon(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(canon).join(',')}]`;
+  if (v && typeof v === 'object') {
+    const o = v as Record<string, unknown>;
+    return `{${Object.keys(o).sort().filter(k => o[k] !== undefined).map(k => `${JSON.stringify(k)}:${canon(o[k])}`).join(',')}}`;
+  }
+  return JSON.stringify(v) ?? 'null';
+}
