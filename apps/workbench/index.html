@@ -7,6 +7,17 @@
   </head>
   <body>
     <div id="root"></div>
+    <script>
+      (() => {
+        const params = new URLSearchParams(location.hash.slice(1));
+        const token = params.get('t');
+        if (!token) return;
+        sessionStorage.setItem('arkhe.server.token', token);
+        params.delete('t');
+        const rest = params.toString();
+        history.replaceState(null, '', location.pathname + location.search + (rest ? '#' + rest : ''));
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

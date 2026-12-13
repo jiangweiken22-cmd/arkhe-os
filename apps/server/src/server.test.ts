@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 import type { AddressInfo } from 'node:net';
 import type { ChannelId, SeatCallRequest, SeatChannel, ServerEvent } from '@arkhe/shared-contracts';
 import { CassetteChannel, ChannelError, Router, type CaseFixture } from '@arkhe/seat-runtime';
@@ -252,6 +253,31 @@ test('静态托管 /：托管 workbench 产物、SPA 回退、防路径穿越且
     await s.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('workbench index.html 入口脚本：收走 #t 写 sessionStorage 并保留其余 hash 参数', () => {
+  const html = readFileSync(fileURLToPath(new URL('../../workbench/index.html', import.meta.url)), 'utf8');
+  const scriptMatch = /<script>([\s\S]*?)<\/script>/.exec(html);
+  assert.ok(scriptMatch, 'index.html 应包含内联入口脚本');
+  assert.ok(scriptMatch.index < html.indexOf('src="/src/main.tsx"'), '内联脚本必须在 main.tsx 之前');
+  const code = scriptMatch[1];
+
+  const run = (hash: string, initStore: Record<string, string> = {}) => {
+    const store = new Map(Object.entries(initStore));
+    const replaced: string[] = [];
+    vm.runInNewContext(code, {
+      URLSearchParams,
+      location: { pathname: '/', search: '', hash },
+      sessionStorage: { setItem: (k: string, v: string) => store.set(k, v), getItem: (k: string) => store.get(k) ?? null },
+      history: { replaceState: (_s: unknown, _t: string, url: string) => replaced.push(url) },
+    });
+    return { token: store.get('arkhe.server.token') ?? null, replaced };
+  };
+
+  assert.deepEqual(run('#t=abc&s=x'), { token: 'abc', replaced: ['/#s=x'] });
+  assert.deepEqual(run('#t=onlytok'), { token: 'onlytok', replaced: ['/'] });
+  assert.deepEqual(run('#s=keep', { 'arkhe.server.token': 'existing' }), { token: 'existing', replaced: [] });
+  assert.deepEqual(run('', { 'arkhe.server.token': 'existing' }), { token: 'existing', replaced: [] });
 });
 
 test('安全：token / Host / Origin / grill 闸门 / 输入校验', async () => {
