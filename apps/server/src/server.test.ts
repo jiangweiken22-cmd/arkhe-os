@@ -136,6 +136,25 @@ test('安全：token / Host / Origin / grill 闸门 / 输入校验', async () =>
   } finally { await s.close(); }
 });
 
+test('并发 grill：慢请求体不会用过期快照覆盖别的答案', async () => {
+  const f = fixtures[0];
+  const s = await boot(new CassetteChannel(f));
+  try {
+    const { body: { id } } = await s.api('POST', '/api/sessions', { edition: 'executive', locale: 'zh-CN', idea: f.idea });
+    const { request } = await import('node:http');
+    const slow = new Promise<number>(r => {
+      const req = request({ port: (s.app.address() as AddressInfo).port, host: '127.0.0.1', method: 'POST', path: `/api/sessions/${id}/grill`,
+        headers: { 'x-arkhe-token': TOKEN, 'content-type': 'application/json' } }, res => { res.resume(); res.on('end', () => r(res.statusCode!)); });
+      req.write('{"answer":"慢');
+      setTimeout(() => req.end('答案"}'), 150);
+    });
+    await new Promise(r => setTimeout(r, 50));
+    assert.equal((await s.api('POST', `/api/sessions/${id}/grill`, { answer: '快答案' })).status, 200);
+    assert.equal(await slow, 200);
+    assert.deepEqual(s.store.get(id)!.answers, ['快答案', '慢答案'], '两次提交都应保留');
+  } finally { await s.close(); }
+});
+
 test('服务重启：运行中会话自动重发 pending 调用并出裁决', async () => {
   const f = fixtures.find(x => x.id === 'golden-01-go')!;
   const tape = new CassetteChannel(f);

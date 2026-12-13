@@ -119,9 +119,9 @@ export function createApp(o: AppOptions): Server {
       return json(201, { id, state: 'grilling' });
     }
     if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/grill$/))) {
+      const b = await body(req); // 先读完请求体，再同步读库-校验-写回，中间不让出事件循环
       const r = session(g[1]);
       if (r.orch) throw new HttpError(409, 'grill closed: session already running');
-      const b = await body(req);
       if (b.answer !== undefined) r.answers = [...r.answers, text(b.answer, 'answer')].slice(0, GRILL.length);
       if (b.stopLossCny !== undefined) {
         if (typeof b.stopLossCny !== 'number' || !Number.isFinite(b.stopLossCny) || b.stopLossCny < 0) throw new HttpError(400, 'stopLossCny invalid');
