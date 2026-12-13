@@ -6,4 +6,3 @@ export * from './kernel.js';
 export * from './gates.js';
 export * from './prompts.js';
 export * from './redact.js';
-export * from './orchestrator.js';
