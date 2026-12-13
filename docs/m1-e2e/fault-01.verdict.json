@@ -1,0 +1,263 @@
+{
+  "sessionId": "4e5877e0-bc2d-4dd7-9ef8-fd5e67e6f01e",
+  "verdict": "watch",
+  "quant": {
+    "regime": "cash_cow",
+    "score": 51.99999999999999,
+    "factors": [
+      {
+        "key": "demand",
+        "value": 48,
+        "asOfSeq": 1,
+        "sourceUtteranceIds": [
+          "ceo@1"
+        ]
+      },
+      {
+        "key": "odds",
+        "value": 38,
+        "asOfSeq": 3,
+        "sourceUtteranceIds": [
+          "cost_analyst@1"
+        ]
+      },
+      {
+        "key": "cash_safety",
+        "value": 70,
+        "asOfSeq": 3,
+        "sourceUtteranceIds": [
+          "cost_analyst@1"
+        ]
+      },
+      {
+        "key": "moat",
+        "value": 22,
+        "asOfSeq": 1,
+        "sourceUtteranceIds": [
+          "ceo@1"
+        ]
+      },
+      {
+        "key": "org_fit",
+        "value": 72,
+        "asOfSeq": 2,
+        "sourceUtteranceIds": [
+          "hrd@1"
+        ]
+      }
+    ],
+    "strategicSharpe": 0.10895484525621511,
+    "kelly": {
+      "pLow": 0.25,
+      "pHigh": 0.4,
+      "b": 2.4,
+      "fraction": 0
+    },
+    "disclaimer": "not_investment_advice"
+  },
+  "stopLossCny": 20000,
+  "owner": "林舟，自习室店长",
+  "reviewDates": {
+    "t30": "2027-01-12",
+    "t90": "2027-03-13"
+  },
+  "dissents": [
+    {
+      "seat": "intl_trade_legal",
+      "claim": "这是面向 2 公里内本地客户的到店服务，没有跨境交易、进出口货物或境外收付款，不触碰出口管制、制裁或关税红线，本席不行使否决。",
+      "utteranceId": "intl_trade_legal@1"
+    }
+  ],
+  "predictions": [
+    {
+      "id": "4e5877e0-bc2d-4dd7-9ef8-fd5e67e6f01e:ceo@1:0",
+      "sessionId": "4e5877e0-bc2d-4dd7-9ef8-fd5e67e6f01e",
+      "seat": "ceo",
+      "statement": "开售 30 天内月卡售出不少于 4 张，且基本来自现有 6 位老客。",
+      "prob": 0.65,
+      "lockedAt": 1797158131036,
+      "dueAt": 1799750131036
+    },
+    {
+      "id": "4e5877e0-bc2d-4dd7-9ef8-fd5e67e6f01e:ceo@1:1",
+      "sessionId": "4e5877e0-bc2d-4dd7-9ef8-fd5e67e6f01e",
+      "seat": "ceo",
+      "statement": "90 天内月卡累计达到 15 张。",
+      "prob": 0.3,
+      "lockedAt": 1797158131036,
+      "dueAt": 1804934131036
+    },
+    {
+      "id": "4e5877e0-bc2d-4dd7-9ef8-fd5e67e6f01e:ceo@1:2",
+      "sessionId": "4e5877e0-bc2d-4dd7-9ef8-fd5e67e6f01e",
+      "seat": "ceo",
+      "statement": "90 天内工作日 9–17 点平均上座率达到 40% 以上。",
+      "prob": 0.45,
+      "lockedAt": 1797158131036,
+      "dueAt": 1804934131036
+    },
+    {
+      "id": "4e5877e0-bc2d-4dd7-9ef8-fd5e67e6f01e:hrd@1:0",
+      "sessionId": "4e5877e0-bc2d-4dd7-9ef8-fd5e67e6f01e",
+      "seat": "hrd",
+      "statement": "试点首月，按每天 3 个固定时点登记白天上座人数的工作日占比达到 90% 以上",
+      "prob": 0.6,
+      "lockedAt": 1797158131036,
+      "dueAt": 1799750131036
+    },
+    {
+      "id": "4e5877e0-bc2d-4dd7-9ef8-fd5e67e6f01e:hrd@1:1",
+      "sessionId": "4e5877e0-bc2d-4dd7-9ef8-fd5e67e6f01e",
+      "seat": "hrd",
+      "statement": "试点 90 天内，因独立工位被占或选座发生的顾客投诉或退卡累计不少于 2 起",
+      "prob": 0.35,
+      "lockedAt": 1797158131036,
+      "dueAt": 1804934131036
+    },
+    {
+      "id": "4e5877e0-bc2d-4dd7-9ef8-fd5e67e6f01e:hrd@1:2",
+      "sessionId": "4e5877e0-bc2d-4dd7-9ef8-fd5e67e6f01e",
+      "seat": "hrd",
+      "statement": "试点 90 天内，两名店员都不需要延长工时或加班，就能完成售卡、开票和每日计数",
+      "prob": 0.8,
+      "lockedAt": 1797158131036,
+      "dueAt": 1804934131036
+    },
+    {
+      "id": "4e5877e0-bc2d-4dd7-9ef8-fd5e67e6f01e:cost_analyst@1:0",
+      "sessionId": "4e5877e0-bc2d-4dd7-9ef8-fd5e67e6f01e",
+      "seat": "cost_analyst",
+      "statement": "开售 30 天内，6 位老客以外的新客购卡少于 3 张",
+      "prob": 0.55,
+      "lockedAt": 1797158131036,
+      "dueAt": 1799750131036
+    },
+    {
+      "id": "4e5877e0-bc2d-4dd7-9ef8-fd5e67e6f01e:cost_analyst@1:1",
+      "sessionId": "4e5877e0-bc2d-4dd7-9ef8-fd5e67e6f01e",
+      "seat": "cost_analyst",
+      "statement": "开售 90 天内，在售月卡达到 15 张",
+      "prob": 0.3,
+      "lockedAt": 1797158131036,
+      "dueAt": 1804934131036
+    },
+    {
+      "id": "4e5877e0-bc2d-4dd7-9ef8-fd5e67e6f01e:cost_analyst@1:2",
+      "sessionId": "4e5877e0-bc2d-4dd7-9ef8-fd5e67e6f01e",
+      "seat": "cost_analyst",
+      "statement": "开售 90 天内，工作日 9 点至 17 点平均上座率达到 40%",
+      "prob": 0.33,
+      "lockedAt": 1797158131036,
+      "dueAt": 1804934131036
+    },
+    {
+      "id": "4e5877e0-bc2d-4dd7-9ef8-fd5e67e6f01e:cpa@1:0",
+      "sessionId": "4e5877e0-bc2d-4dd7-9ef8-fd5e67e6f01e",
+      "seat": "cpa",
+      "statement": "试点前90天内，15张以内月卡带来的新增收入不会让全店销售额超过小规模纳税人免税额度。",
+      "prob": 0.85,
+      "lockedAt": 1797158131036,
+      "dueAt": 1804934131036
+    },
+    {
+      "id": "4e5877e0-bc2d-4dd7-9ef8-fd5e67e6f01e:cpa@1:1",
+      "sessionId": "4e5877e0-bc2d-4dd7-9ef8-fd5e67e6f01e",
+      "seat": "cpa",
+      "statement": "试点前90天内至少发生1笔月卡中途退卡，需要开具红字发票冲减销售额。",
+      "prob": 0.45,
+      "lockedAt": 1797158131036,
+      "dueAt": 1804934131036
+    },
+    {
+      "id": "4e5877e0-bc2d-4dd7-9ef8-fd5e67e6f01e:industry_compliance@1:0",
+      "sessionId": "4e5877e0-bc2d-4dd7-9ef8-fd5e67e6f01e",
+      "seat": "industry_compliance",
+      "statement": "核验后发现现有营业执照经营范围不覆盖办公工位服务，需要办理变更登记",
+      "prob": 0.45,
+      "lockedAt": 1797158131036,
+      "dueAt": 1799750131036
+    },
+    {
+      "id": "4e5877e0-bc2d-4dd7-9ef8-fd5e67e6f01e:industry_compliance@1:1",
+      "sessionId": "4e5877e0-bc2d-4dd7-9ef8-fd5e67e6f01e",
+      "seat": "industry_compliance",
+      "statement": "试点期间因月卡退款或工位分配引发12315消费投诉",
+      "prob": 0.08,
+      "lockedAt": 1797158131036,
+      "dueAt": 1804934131036
+    },
+    {
+      "id": "4e5877e0-bc2d-4dd7-9ef8-fd5e67e6f01e:industry_compliance@1:2",
+      "sessionId": "4e5877e0-bc2d-4dd7-9ef8-fd5e67e6f01e",
+      "seat": "industry_compliance",
+      "statement": "试点期间市场监管、消防或公安部门到店检查，并就插座线路或WiFi日志提出整改要求",
+      "prob": 0.12,
+      "lockedAt": 1797158131036,
+      "dueAt": 1804934131036
+    },
+    {
+      "id": "4e5877e0-bc2d-4dd7-9ef8-fd5e67e6f01e:legal_ip@1:0",
+      "sessionId": "4e5877e0-bc2d-4dd7-9ef8-fd5e67e6f01e",
+      "seat": "legal_ip",
+      "statement": "开售后30天内，至少有1位月卡用户因为独立工位被占，提出退卡或要求补偿。",
+      "prob": 0.35,
+      "lockedAt": 1797158131036,
+      "dueAt": 1799750131036
+    },
+    {
+      "id": "4e5877e0-bc2d-4dd7-9ef8-fd5e67e6f01e:legal_ip@1:1",
+      "sessionId": "4e5877e0-bc2d-4dd7-9ef8-fd5e67e6f01e",
+      "seat": "legal_ip",
+      "statement": "如果已有书面协议并写明按剩余天数退款，90天内因试点停止或退卡引发的12315投诉数量为0。",
+      "prob": 0.85,
+      "lockedAt": 1797158131036,
+      "dueAt": 1804934131036
+    },
+    {
+      "id": "4e5877e0-bc2d-4dd7-9ef8-fd5e67e6f01e:intl_trade_legal@1:0",
+      "sessionId": "4e5877e0-bc2d-4dd7-9ef8-fd5e67e6f01e",
+      "seat": "intl_trade_legal",
+      "statement": "试点前 30 天内，8 个工位和网络设备全部通过境内渠道采购，并取得境内发票。",
+      "prob": 0.9,
+      "lockedAt": 1797158131036,
+      "dueAt": 1799750131036
+    },
+    {
+      "id": "4e5877e0-bc2d-4dd7-9ef8-fd5e67e6f01e:intl_trade_legal@1:1",
+      "sessionId": "4e5877e0-bc2d-4dd7-9ef8-fd5e67e6f01e",
+      "seat": "intl_trade_legal",
+      "statement": "试点 90 天内，不发生任何需要进出口报关、关税缴纳或制裁名单筛查的交易。",
+      "prob": 0.95,
+      "lockedAt": 1797158131036,
+      "dueAt": 1804934131036
+    },
+    {
+      "id": "4e5877e0-bc2d-4dd7-9ef8-fd5e67e6f01e:cto@1:0",
+      "sessionId": "4e5877e0-bc2d-4dd7-9ef8-fd5e67e6f01e",
+      "seat": "cto",
+      "statement": "8 个独立工位安装和网络升级在开售前 14 天内全部完成并通过实测",
+      "prob": 0.8,
+      "lockedAt": 1797158131036,
+      "dueAt": 1799750131036
+    },
+    {
+      "id": "4e5877e0-bc2d-4dd7-9ef8-fd5e67e6f01e:cto@1:1",
+      "sessionId": "4e5877e0-bc2d-4dd7-9ef8-fd5e67e6f01e",
+      "seat": "cto",
+      "statement": "试点期间因网络卡顿或插座不足引发的投诉达到 2 起以上",
+      "prob": 0.25,
+      "lockedAt": 1797158131036,
+      "dueAt": 1804934131036
+    },
+    {
+      "id": "4e5877e0-bc2d-4dd7-9ef8-fd5e67e6f01e:cto@1:2",
+      "sessionId": "4e5877e0-bc2d-4dd7-9ef8-fd5e67e6f01e",
+      "seat": "cto",
+      "statement": "第 3 个月工作日 9 点到 17 点平均上座率达到 40% 以上",
+      "prob": 0.4,
+      "lockedAt": 1797158131036,
+      "dueAt": 1804934131036
+    }
+  ],
+  "snapshotHash": "5c9124ed6ed460fad6c74b68e6b422470cd81ef2bc6146430adb8e1b905862a6"
+}

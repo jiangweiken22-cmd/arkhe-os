@@ -1,0 +1,215 @@
+{
+  "sessionId": "4e5877e0-bc2d-4dd7-9ef8-fd5e67e6f01e",
+  "path": [
+    "grilling",
+    "anonymizing",
+    "decomposing",
+    "suspended",
+    "decomposing",
+    "deliberating",
+    "veto_review",
+    "scoring",
+    "summarizing",
+    "issued"
+  ],
+  "rounds": 1,
+  "rewrites": 1,
+  "failedGates": 0,
+  "echoBlocks": 0,
+  "vetoes": [],
+  "flipThresholds": [
+    {
+      "seat": "ceo",
+      "condition": "改判为反对的情形：试点第一个月内，6 位老客以外的新购卡人数少于 3 人；或者月卡单价低于老客每月约 13 次按次付费的总额，导致老客转月卡后月收入下降。改判为无条件支持的情形：开售 30 天内月卡达到 8 张以上，其中至少 4 张来自新客。",
+      "utteranceId": "ceo@1"
+    },
+    {
+      "seat": "hrd",
+      "condition": "改判为反对：开售后 30 天内，店员每日上座率记录缺失超过 5 个工作日；或者因工位分配发生 2 起以上投诉或退卡，而店里仍没有书面规则。改判为支持：开售前已完成三件事，即指定 1 名店员为试点负责人并每周向店主报 1 次数；规定 8 个独立工位先到先得，其余月卡用户安排在普通座位并配备插座；规定每天 10 点、13 点、16 点各点 1 次人数并登记。",
+      "utteranceId": "hrd@1"
+    },
+    {
+      "seat": "cost_analyst",
+      "condition": "改判为支持：开售 30 天内新客购卡不少于 4 张，且实际月卡价不低于 13 倍按次价。改判为反对：实际月卡价低于老客月均按次支出；或 30 天内新客购卡少于 2 张；或实际试点预算超过店铺 3 个月经营净现金。",
+      "utteranceId": "cost_analyst@1"
+    },
+    {
+      "seat": "cpa",
+      "condition": "出现以下任一情况改判为反对并否决：月卡款项收进店主个人微信或支付宝且没有记入经营账；超过免税额度后仍按免税申报；退卡只退钱、不开红字发票；对外开具增值税专用发票却没有缴税。改判为无条件支持的条件：开售前确认申报周期（按月或按季）并测算全店收入距离免税额度的余量不少于20%；书面规定月卡按剩余天数比例退款并同步开红字发票；所有月卡收款进入经营收款码并逐笔登记。",
+      "utteranceId": "cpa@1"
+    },
+    {
+      "seat": "industry_compliance",
+      "condition": "出现以下任一情况，改判为反对并行使否决：月卡扩展为3个月以上的长期卡或储值卡，且没有书面退款条款；插座线路由无证人员私拉，或新增工位占用疏散通道；公共WiFi上线后不做实名、不留存日志；经营范围不覆盖办公服务，店主仍拒绝办理变更登记。改判为无条件支持的条件：开售前提交营业执照经营范围截图（或变更回执）、电工证复印件和线路验收单、路由器日志留存不少于60日的设置截图，以及写明按剩余天数比例退款的月卡合同文本。",
+      "utteranceId": "industry_compliance@1"
+    },
+    {
+      "seat": "legal_ip",
+      "condition": "改判为反对并否决的情形：租赁合同禁止转租或限定用途，店方仍按固定工位出租；月卡协议写有“概不退款”或没有提前终止退款条款；决定停止试点后仍继续收取月卡款；登记顾客时收集身份证照片或人脸信息，却没有单独告知并取得同意。改判为无条件支持的条件：开售前已有顾客签字的一页书面协议，写明服务内容、按剩余天数退款和店方终止条款；租赁合同已核对，用途和转租条款无冲突，或已取得房东书面同意；Wi-Fi已开通实名认证并留存日志。",
+      "utteranceId": "legal_ip@1"
+    },
+    {
+      "seat": "intl_trade_legal",
+      "condition": "出现以下任一情况，本席会重新审查并可能改判：一是工位或网络设备由店铺直接从境外批量采购，或通过跨境电商以个人包裹名义进口后用于经营，这会产生报关和关税问题；二是月卡款项来自境外账户，或付款方是境外企业；三是店铺对外提供可绕过监管的跨境网络接入服务。",
+      "utteranceId": "intl_trade_legal@1"
+    },
+    {
+      "seat": "cto",
+      "condition": "改判为反对：电工检查后发现现有配电箱没有余量、需要增容，且增容费用超过试点预算的 30%；或者运营商在该地址无法提供上行不低于 50Mbps 的线路；或者方案改为自建小程序或预约系统，导致开发周期超过 4 周。改判为支持：开售前提交电工验收单，且实测上行不低于 100Mbps、10 台设备同时视频时丢包率低于 1%。",
+      "utteranceId": "cto@1"
+    }
+  ],
+  "dissents": [
+    {
+      "seat": "intl_trade_legal",
+      "claim": "这是面向 2 公里内本地客户的到店服务，没有跨境交易、进出口货物或境外收付款，不触碰出口管制、制裁或关税红线，本席不行使否决。",
+      "utteranceId": "intl_trade_legal@1"
+    }
+  ],
+  "conclusion": [
+    {
+      "sentence": "本轮裁决为观察，量化分 52 分。没有席位行使否决，但大多数席位的支持都附带开售前必须完成的条件。",
+      "utteranceIds": [
+        "ceo@1",
+        "hrd@1",
+        "cost_analyst@1",
+        "cpa@1",
+        "industry_compliance@1",
+        "legal_ip@1",
+        "intl_trade_legal@1",
+        "cto@1"
+      ]
+    },
+    {
+      "sentence": "定价有一条底线：月卡价不能低于老客每月约 13 次按次付费的总额，否则老客转成月卡后店里月收入会下降，席位会改判反对。",
+      "utteranceIds": [
+        "ceo@1",
+        "cost_analyst@1"
+      ]
+    },
+    {
+      "sentence": "最大的不确定在新客。15 张月卡里有 11 张要来自 6 位老客以外的人，按基准测算第 3 个月只能到约 12 张，会触发停止，12 个月累计净现金为负。",
+      "utteranceIds": [
+        "ceo@1",
+        "cost_analyst@1"
+      ]
+    },
+    {
+      "sentence": "试点的最大现金损失可以承受。建议把一次性改造支出分两批投入，开售 30 天内新客购卡不少于 3 张再投第二批。",
+      "utteranceIds": [
+        "cost_analyst@1"
+      ]
+    },
+    {
+      "sentence": "现有 2 名店员够用，但开售前要指定 1 名店员负责试点并每周报数，还要把规则写成文字：8 个独立工位先到先得，其余月卡用户坐配插座的普通座位，每天 10 点、13 点、16 点各点一次人数并登记。",
+      "utteranceIds": [
+        "hrd@1"
+      ]
+    },
+    {
+      "sentence": "工位改造技术上可行，回退成本低。插座要走独立回路，由持证电工施工并验收；上行带宽要能撑住 10 路以上同时视频会议；验卡和计数用纸表或共享表格，不开发软件。",
+      "utteranceIds": [
+        "cto@1",
+        "industry_compliance@1"
+      ]
+    },
+    {
+      "sentence": "合规和法务上没有红线，但开售前要签一页书面月卡协议，写明按剩余天数比例退款和店方提前终止条款；还要核对营业执照经营范围，以及租赁合同里的用途和转租条款；公共 Wi-Fi 要做实名登记并留存日志。",
+      "utteranceIds": [
+        "industry_compliance@1",
+        "legal_ip@1"
+      ]
+    },
+    {
+      "sentence": "税务上要先确认免税额度按月还是按季计算，月卡款全部进经营收款码并逐笔登记，退卡时同步开红字发票。",
+      "utteranceIds": [
+        "cpa@1"
+      ]
+    },
+    {
+      "sentence": "这是本地到店服务，不涉及跨境问题。只有设备从境外采购或付款来自境外时，才需要重新审查。",
+      "utteranceIds": [
+        "intl_trade_legal@1"
+      ]
+    },
+    {
+      "sentence": "下一轮重点看开售头 30 天的数据。如果月卡达到 8 张以上且至少 4 张来自新客，可以转为支持；如果新客购卡少于 3 人，倾向改判反对。",
+      "utteranceIds": [
+        "ceo@1",
+        "cost_analyst@1"
+      ]
+    }
+  ],
+  "channels": [
+    {
+      "seat": "ceo",
+      "channel": "claude-cli",
+      "model": "claude-opus-5-5",
+      "latencyMs": 23811,
+      "tokens": 2150
+    },
+    {
+      "seat": "hrd",
+      "channel": "claude-cli",
+      "model": "claude-opus-5-5",
+      "latencyMs": 27044,
+      "tokens": 1834
+    },
+    {
+      "seat": "cost_analyst",
+      "channel": "claude-cli",
+      "model": "claude-opus-5-5",
+      "latencyMs": 41933,
+      "tokens": 3111
+    },
+    {
+      "seat": "cost_analyst",
+      "channel": "claude-cli",
+      "model": "claude-opus-5-5",
+      "latencyMs": 59082,
+      "tokens": 3620
+    },
+    {
+      "seat": "cpa",
+      "channel": "claude-cli",
+      "model": "claude-opus-5-5",
+      "latencyMs": 42628,
+      "tokens": 3407
+    },
+    {
+      "seat": "industry_compliance",
+      "channel": "claude-cli",
+      "model": "claude-opus-5-5",
+      "latencyMs": 35435,
+      "tokens": 2877
+    },
+    {
+      "seat": "legal_ip",
+      "channel": "claude-cli",
+      "model": "claude-opus-5-5",
+      "latencyMs": 45083,
+      "tokens": 2826
+    },
+    {
+      "seat": "intl_trade_legal",
+      "channel": "claude-cli",
+      "model": "claude-opus-5-5",
+      "latencyMs": 18061,
+      "tokens": 1372
+    },
+    {
+      "seat": "cto",
+      "channel": "claude-cli",
+      "model": "claude-opus-5-5",
+      "latencyMs": 31010,
+      "tokens": 2766
+    },
+    {
+      "seat": "steward",
+      "channel": "claude-cli",
+      "model": "claude-opus-5-5",
+      "latencyMs": 20243,
+      "tokens": 1733
+    }
+  ]
+}

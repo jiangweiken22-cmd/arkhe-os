@@ -1,0 +1,253 @@
+{
+  "sessionId": "ec34a1c8-103a-48de-9598-134b81b83464",
+  "path": [
+    "grilling",
+    "anonymizing",
+    "decomposing",
+    "deliberating",
+    "veto_review",
+    "scoring",
+    "summarizing",
+    "issued"
+  ],
+  "rounds": 1,
+  "rewrites": 1,
+  "failedGates": 0,
+  "echoBlocks": 0,
+  "vetoes": [],
+  "flipThresholds": [
+    {
+      "seat": "ceo",
+      "condition": "改判为支持：首月实际付费月卡达到 6 张以上（不只是口头意向），且至少 2 张来自原有 6 位老客之外的新客。改判为反对：[AMOUNT_2] 低于老客当前月均消费 13×[AMOUNT_1]，且第 2 个月末月卡仍少于 8 张；或者月卡收入使月销售额超过 [AMOUNT_4] 免税线、增值税吃掉增量毛利。",
+      "utteranceId": "ceo@1"
+    },
+    {
+      "seat": "hrd",
+      "condition": "改判为支持：启动前指定 1 名店员负责获客，每周在会员群发帖至少 2 次并记录咨询人数；书面确定 8 个工位的使用规则；首月每日上座记录缺失不超过 2 天。改判为反对：首月出现店员每周加班超过 4 小时，或因工位争抢产生 3 次以上客户投诉，或连续 4 周没有任何新客咨询记录。",
+      "utteranceId": "hrd@1"
+    },
+    {
+      "seat": "cost_analyst",
+      "condition": "改判为支持：首月实收月卡款中至少有 2 张来自新客，且第 2 个月末月卡达到 8 张以上；或者确认 [AMOUNT_2] 不低于 13×[AMOUNT_1]，也就是老客转卡不减收。改判为反对：首月新客月卡为 0 张，或者第 2 个月末月卡少于 6 张；或者实际改造支出超过 [AMOUNT_5] 的 120%；或者有老客因月卡定价停止到店。",
+      "utteranceId": "cost_analyst@1"
+    },
+    {
+      "seat": "cpa",
+      "condition": "出现以下任一情况，改判为反对并启用否决：核对后现有月销售额加上月卡增量超过 [AMOUNT_4] 且没有改为按季申报；月卡款通过店员或经营者个人微信、支付宝收取，未进入经营账户，也未申报收入；推出多月一次性预付卡、单笔进账使当月超线；为了留在免税线下而拆分收款或延迟开票。反过来，如果确认现有月销售额加上 15×[AMOUNT_2] 仍低于 [AMOUNT_4] 的 70%，并且月卡全部通过经营账户收款，就改判为支持。",
+      "utteranceId": "cpa@1"
+    },
+    {
+      "seat": "legal_ip",
+      "condition": "出现以下任一情况，改判为反对并启用否决：租赁合同禁止转租或变更用途，且房东不书面同意；月卡规则或海报写入“不退款”“最终解释权归本店”等条款；推出多月一次性预付卡，却没有书面协议和按剩余天数退款的规则；公共 Wi-Fi 上线时没有实名认证和 60 天日志留存。改判为支持的条件：启动前完成租赁合同和经营范围核对，并留存书面结论；月卡协议写明止损时提前 15 天通知、按未使用天数退款；Wi-Fi 实名和日志功能上线后截图存档。",
+      "utteranceId": "legal_ip@1"
+    },
+    {
+      "seat": "industry_compliance",
+      "condition": "改判为支持：上线前取得包含办公服务或工位出租类目的营业执照，电气改造有持证电工的施工记录，Wi-Fi 已实现实名认证并留存 60 日日志，月卡退款规则已在店内公示。改判为反对并启用否决，出现以下任一情况即可：店内提供可上网的电脑却没有上网服务场所许可；改造后消防检查不合格，或疏散通道被工位占用；推出 3 个月及以上的预付卡，且所在地条例要求备案或资金存管而未办理；止损时拒绝按约定退还未使用部分的预付款。",
+      "utteranceId": "industry_compliance@1"
+    },
+    {
+      "seat": "intl_trade_legal",
+      "condition": "出现以下任一情况，本席位重新审查，可能改判为有条件支持或反对：经营者自己通过跨境电商或海外代购直接进口网络设备，需要报关和缴纳关税；月卡款来自境外账户或外币支付；月卡客户或合作方是企业，且该企业或其股东在中国、美国、欧盟的制裁或出口管制名单上；与境外品牌签订加盟或授权协议，需要向境外支付费用。",
+      "utteranceId": "intl_trade_legal@1"
+    },
+    {
+      "seat": "cto",
+      "condition": "改判为支持需要同时满足三项：启动前压测达到 9 台设备同时在线、其中 5 路视频会议各自上行不低于 3 Mbps，持续 30 分钟不掉线；电工确认现有回路足够，或者新拉回路的费用不超过 [AMOUNT_5] 的 20%；店主书面确认上座率按 48 座计算。改判为反对的情况有三种：用电核查发现需要整体改线，费用超过 [AMOUNT_5]；首月工作日网络断线或明显卡顿累计超过 3 次，并且有月卡客户因此提出退卡；首月学生因工位区通话噪音投诉 3 次以上，而且无法通过调整座位区域解决。",
+      "utteranceId": "cto@1"
+    }
+  ],
+  "dissents": [
+    {
+      "seat": "intl_trade_legal",
+      "claim": "从出口管制、制裁和关税三个方面查过，这个试点只是在本地出售自习室工位的使用权，没有跨境交易，没有触碰本席位的任何红线，不行使否决。",
+      "utteranceId": "intl_trade_legal@1"
+    }
+  ],
+  "conclusion": [
+    {
+      "sentence": "委员会本轮结论为“观察”，量化分 55.3：多数席位有条件支持试点，国际贸易席位明确支持，目前没有席位行使否决。",
+      "utteranceIds": [
+        "ceo@1",
+        "hrd@1",
+        "cost_analyst@1",
+        "cpa@1",
+        "legal_ip@1",
+        "industry_compliance@1",
+        "intl_trade_legal@1",
+        "cto@1"
+      ]
+    },
+    {
+      "sentence": "这个方案用的是工作日白天闲置的座位，投入小，随时可以撤回，止损线也写得清楚。",
+      "utteranceIds": [
+        "ceo@1"
+      ]
+    },
+    {
+      "sentence": "按估算，试点最坏情况约亏 [AMOUNT_6]，基本等于改造预算，现金上承受得起。",
+      "utteranceIds": [
+        "cost_analyst@1"
+      ]
+    },
+    {
+      "sentence": "第一个疑问是定价：月卡 [AMOUNT_2] 低于老客当前每月约 13 次的按次消费，4 位老客转卡后每月约少收 [AMOUNT_7]。",
+      "utteranceIds": [
+        "ceo@1",
+        "cost_analyst@1"
+      ]
+    },
+    {
+      "sentence": "第二个疑问是获客：靠门口海报和会员群在 3 个月内再拉来 11 位新客，目前没有验证过，成本席位估计把握不到一半。",
+      "utteranceIds": [
+        "ceo@1",
+        "cost_analyst@1"
+      ]
+    },
+    {
+      "sentence": "容量上没有问题，8 个独立工位加上空闲的普通座位能承接 15 张月卡的到店量，止损后改造的工位和网络还能继续用于按次收费。",
+      "utteranceIds": [
+        "cto@1"
+      ]
+    },
+    {
+      "sentence": "40% 上座率的止损线应按加装后的 48 个座位计算，并由店主书面确认。",
+      "utteranceIds": [
+        "cto@1"
+      ]
+    },
+    {
+      "sentence": "现有 2 名店员能承担日常运营，但启动前要指定 1 名店员负责获客，每周在会员群发帖至少 2 次并记录咨询人数，同时把 8 个工位的使用规则写成书面文件。",
+      "utteranceIds": [
+        "hrd@1"
+      ]
+    },
+    {
+      "sentence": "税务上，启动前要核对现有月销售额离 [AMOUNT_4] 免税线还差多少，月卡只按单月预收，并且所有月卡款都进经营账户，不走个人微信或支付宝。",
+      "utteranceIds": [
+        "cpa@1"
+      ]
+    },
+    {
+      "sentence": "法务和合规上，要用书面月卡协议写明止损时提前 15 天通知、按未使用天数退款，不能写“不退款”或“最终解释权归本店”这类条款。",
+      "utteranceIds": [
+        "legal_ip@1",
+        "industry_compliance@1"
+      ]
+    },
+    {
+      "sentence": "启动前还要核对租赁合同的用途条款，以及营业执照经营范围是否包含办公服务或工位出租。",
+      "utteranceIds": [
+        "legal_ip@1",
+        "industry_compliance@1"
+      ]
+    },
+    {
+      "sentence": "公共 Wi-Fi 上线时必须实名认证并留存 60 天日志，网络要先做压测，带插座的工位要由持证电工施工并确认用电回路够用，工位不能占用疏散通道。",
+      "utteranceIds": [
+        "legal_ip@1",
+        "industry_compliance@1",
+        "cto@1"
+      ]
+    },
+    {
+      "sentence": "不要推出多月一次性预付卡，否则税务、法务和合规三个席位都可能改判为反对并否决。",
+      "utteranceIds": [
+        "cpa@1",
+        "legal_ip@1",
+        "industry_compliance@1"
+      ]
+    },
+    {
+      "sentence": "这是本地出售工位使用权，没有跨境交易，不涉及出口管制、制裁或关税问题。",
+      "utteranceIds": [
+        "intl_trade_legal@1"
+      ]
+    },
+    {
+      "sentence": "如果首月实际付费的月卡达到 6 张以上，其中至少 2 张来自原有 6 位老客之外的新客，并且第 2 个月末月卡达到 8 张以上，就可以转为支持。",
+      "utteranceIds": [
+        "ceo@1",
+        "cost_analyst@1"
+      ]
+    },
+    {
+      "sentence": "如果首月新客月卡为 0 张、第 2 个月末月卡少于 6 张、实际改造支出超过预算的 120%，或者有老客因为月卡定价不再来店，就应转为反对。",
+      "utteranceIds": [
+        "cost_analyst@1"
+      ]
+    }
+  ],
+  "channels": [
+    {
+      "seat": "ceo",
+      "channel": "claude-cli",
+      "model": "claude-opus-5-5",
+      "latencyMs": 31780,
+      "tokens": 2342
+    },
+    {
+      "seat": "hrd",
+      "channel": "claude-cli",
+      "model": "claude-opus-5-5",
+      "latencyMs": 23086,
+      "tokens": 2193
+    },
+    {
+      "seat": "cost_analyst",
+      "channel": "claude-cli",
+      "model": "claude-opus-5-5",
+      "latencyMs": 52000,
+      "tokens": 3636
+    },
+    {
+      "seat": "cost_analyst",
+      "channel": "claude-cli",
+      "model": "claude-opus-5-5",
+      "latencyMs": 50929,
+      "tokens": 3626
+    },
+    {
+      "seat": "cpa",
+      "channel": "claude-cli",
+      "model": "claude-opus-5-5",
+      "latencyMs": 33413,
+      "tokens": 2266
+    },
+    {
+      "seat": "legal_ip",
+      "channel": "claude-cli",
+      "model": "claude-opus-5-5",
+      "latencyMs": 34140,
+      "tokens": 2355
+    },
+    {
+      "seat": "industry_compliance",
+      "channel": "claude-cli",
+      "model": "claude-opus-5-5",
+      "latencyMs": 34176,
+      "tokens": 2831
+    },
+    {
+      "seat": "intl_trade_legal",
+      "channel": "claude-cli",
+      "model": "claude-opus-5-5",
+      "latencyMs": 17221,
+      "tokens": 1840
+    },
+    {
+      "seat": "cto",
+      "channel": "claude-cli",
+      "model": "claude-opus-5-5",
+      "latencyMs": 35563,
+      "tokens": 2669
+    },
+    {
+      "seat": "steward",
+      "channel": "claude-cli",
+      "model": "claude-opus-5-5",
+      "latencyMs": 23456,
+      "tokens": 1861
+    }
+  ]
+}
