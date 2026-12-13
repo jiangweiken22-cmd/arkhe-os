@@ -30,6 +30,7 @@ export type Stance = 'support' | 'oppose' | 'conditional';
 export interface GateReport {
   schemaOk: boolean; echo: { max: number; againstId?: string };
   jargonHits: string[]; passed: boolean; reasons: string[];
+  uiReasons?: string[];
 }
 export interface SeatUtterance {
   id: string; sessionId: string; seq: number; // 会话内单调递增，零前视的唯一时钟
@@ -86,10 +87,130 @@ export type ServerEvent =
   | { type: 'seat.start'; seat: SeatRole; round: number; channel: ChannelId | SeatModelId } // 主模型没有通道时是模型名
   | { type: 'seat.delta'; seat: SeatRole; text: string }
   | { type: 'seat.done'; utterance: SeatUtterance }
-  | { type: 'gate.reject'; seat: SeatRole; attempt: number; reasons: string[] }
-  | { type: 'channel.degraded'; seat: SeatRole; from: ChannelId | SeatModelId; to: ChannelId | null; reason: string }
+  | { type: 'gate.reject'; seat: SeatRole; attempt: number; reasons: string[]; uiReasons?: string[] }
+  | { type: 'channel.degraded'; seat: SeatRole; from: ChannelId | SeatModelId; to: ChannelId | null; reason: string; userReason?: string }
   | { type: 'verdict'; order: VerdictOrder; audit: AuditReport }
   | { type: 'error'; code: string; message: string };
+
+export const SEAT_DISPLAY_NAMES: Record<Edition, Record<Locale, Record<SeatRole, string>>> = {
+  executive: {
+    'zh-CN': {
+      steward: '大内总管',
+      ceo: 'CEO 战略官',
+      hrd: '人力与采购',
+      cost_analyst: '成本分析师',
+      cpa: '财税合规官',
+      legal_ip: '法务与知识产权',
+      industry_compliance: '行业合规官',
+      intl_trade_legal: '跨境法务官',
+      cto: 'CTO 首席技术官',
+    },
+    'zh-TW': {
+      steward: '大內總管',
+      ceo: 'CEO 策略長',
+      hrd: '人資與採購',
+      cost_analyst: '成本分析師',
+      cpa: '財稅合規官',
+      legal_ip: '法務與智慧財產',
+      industry_compliance: '產業合規官',
+      intl_trade_legal: '跨境法務官',
+      cto: 'CTO 技術長',
+    },
+    'en-US': {
+      steward: 'Chief of Staff',
+      ceo: 'CEO Strategist',
+      hrd: 'HR & Procurement',
+      cost_analyst: 'Cost Analyst',
+      cpa: 'CPA & Tax Lead',
+      legal_ip: 'Legal & IP Counsel',
+      industry_compliance: 'Compliance Lead',
+      intl_trade_legal: 'Cross-Border Legal',
+      cto: 'CTO',
+    },
+  },
+  spark: {
+    'zh-CN': {
+      steward: '小管家',
+      ceo: '大老板',
+      hrd: '管人和买东西的',
+      cost_analyst: '算成本的',
+      cpa: '管钱和税的',
+      legal_ip: '管法律和版权的',
+      industry_compliance: '管规矩的',
+      intl_trade_legal: '管出国卖货的',
+      cto: '管技术的',
+    },
+    'zh-TW': {
+      steward: '小管家',
+      ceo: '大老闆',
+      hrd: '管人和買東西的',
+      cost_analyst: '算成本的',
+      cpa: '管錢和稅的',
+      legal_ip: '管法律和版權的',
+      industry_compliance: '管規矩的',
+      intl_trade_legal: '管出國賣貨的',
+      cto: '管技術的',
+    },
+    'en-US': {
+      steward: 'Team Guide',
+      ceo: 'Idea Captain',
+      hrd: 'Team & Supplies',
+      cost_analyst: 'Cost Checker',
+      cpa: 'Money & Tax Helper',
+      legal_ip: 'Rules & Originality',
+      industry_compliance: 'Safety Checker',
+      intl_trade_legal: 'Global Rules Helper',
+      cto: 'Tech Builder',
+    },
+  },
+};
+
+export function seatDisplayName(
+  seat: string,
+  locale: Locale = 'zh-CN',
+  edition: Edition = 'executive',
+  seats?: readonly { id: string; name: string }[],
+): string {
+  const custom = seats?.find((s) => s.id === seat)?.name;
+  if (custom) return custom;
+  const table = SEAT_DISPLAY_NAMES[edition]?.[locale] ?? SEAT_DISPLAY_NAMES.executive['zh-CN'];
+  if (seat in table) return table[seat as SeatRole];
+  if (seat.startsWith('guest:')) {
+    const slug = seat.slice('guest:'.length);
+    if (locale === 'en-US') return slug ? `Guest Advisor (${slug})` : 'Guest Advisor';
+    if (locale === 'zh-TW') return slug ? `列席顧問（${slug}）` : '列席顧問';
+    return slug ? `列席顾问（${slug}）` : '列席顾问';
+  }
+  return seat;
+}
+
+export const VERDICT_DISPLAY_NAMES: Record<Locale, Record<Verdict, string>> = {
+  'zh-CN': {
+    go: '可以做',
+    pilot: '先小规模试',
+    watch: '先观望',
+    graveyard: '不建议做',
+    blocked: '被专业席位一票叫停',
+  },
+  'zh-TW': {
+    go: '可以做',
+    pilot: '先小規模試',
+    watch: '先觀望',
+    graveyard: '不建議做',
+    blocked: '被專業席位一票叫停',
+  },
+  'en-US': {
+    go: 'Go ahead',
+    pilot: 'Run a small pilot',
+    watch: 'Hold and watch',
+    graveyard: 'Do not pursue',
+    blocked: 'Vetoed by specialist seat',
+  },
+};
+
+export function verdictDisplayName(verdict: Verdict, locale: Locale = 'zh-CN'): string {
+  return (VERDICT_DISPLAY_NAMES[locale] ?? VERDICT_DISPLAY_NAMES['zh-CN'])[verdict];
+}
 
 /* HTTP API（127.0.0.1，请求头必须带 X-Arkhe-Token）
 POST /api/sessions                    {edition, locale, idea, seatModels?: {[SeatRole]: {primaryModel, fallbackModel, effort}}} → {id, state}

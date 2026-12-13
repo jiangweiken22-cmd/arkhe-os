@@ -210,3 +210,29 @@ test('三态现金进裁决令与审计单：golden 夹具与成本分析师一�
   assert.equal(noCashVerdict.order.quant?.strategicSharpe, null);
   assert.equal(noCashVerdict.audit.stopLossCny, noCash.stopLossCny);
 });
+
+test('默认白话：gate.reject 带 uiReasons、missing_factors 白话映射、总管兜底用席位显示名', () => {
+  const jargon = fixtures.find(x => x.id === 'adv-02-jargon')!;
+  const { events, reqs } = drive(jargon);
+  const rejectEv = events.find(e => e.type === 'gate.reject');
+  assert.ok(rejectEv && rejectEv.type === 'gate.reject');
+  assert.ok(Array.isArray(rejectEv.uiReasons) && rejectEv.uiReasons.length > 0);
+  const missingEv = events.find(e => e.type === 'error' && e.code === 'missing_factors');
+  assert.ok(missingEv && missingEv.type === 'error');
+  assert.match(missingEv.message, /这几项还没拿到：/);
+  assert.match(missingEv.message, /先按观望处理，不投钱/);
+
+  const stewardReq = reqs.find(r => r.seat === 'steward');
+  assert.ok(stewardReq);
+  assert.match(stewardReq.system, /你是本次评估的/);
+  assert.match(stewardReq.prompt, /结论倾向：/);
+  assert.match(stewardReq.prompt, /对外不要提评分机制、内部流程或角色代号的名字/);
+
+  // 总管通道失败时兜底结论应使用席位显示名而非内部枚举 id
+  const fallbackFx: Fixture = structuredClone(fixtures.find(x => x.id === 'golden-01-go')!);
+  delete fallbackFx.replies['steward:1:0'];
+  const fb = drive(fallbackFx).events.find(e => e.type === 'verdict');
+  assert.ok(fb && fb.type === 'verdict');
+  assert.ok(fb.audit.conclusion.some(c => c.sentence.startsWith('CEO 战略官：')));
+  assert.ok(fb.audit.conclusion.every(c => !/^cost_analyst：|^legal_ip：/.test(c.sentence)));
+});

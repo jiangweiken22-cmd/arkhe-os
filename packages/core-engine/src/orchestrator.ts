@@ -1,8 +1,10 @@
 // 科层指挥链编排器：纯函数 reducer，I/O 由 server 执行。时间只来自 input.now。
 import { createHash } from 'node:crypto';
-import type {
-  AuditReport, CashflowProjection, ChannelId, Edition, Factor, Locale, Prediction, QuantResult, Regime, SeatCallRequest,
-  SeatCallResult, SeatModelId, SeatRole, SeatUtterance, ServerEvent, SessionState, Verdict, VerdictOrder,
+import {
+  seatDisplayName, verdictDisplayName,
+  type AuditReport, type CashflowProjection, type ChannelId, type Edition, type Factor, type Locale, type Prediction,
+  type QuantResult, type Regime, type SeatCallRequest, type SeatCallResult, type SeatModelId, type SeatRole,
+  type SeatUtterance, type ServerEvent, type SessionState, type Verdict, type VerdictOrder,
 } from '@arkhe/shared-contracts';
 import { CHAIN_ORDER, FACTOR_KEYS, PARALLEL_SEATS, VETO_SEATS, extractJson, runGates, type SeatReply } from './gates.js';
 import { maskFounderProposal } from './integrityGateway.js';
@@ -163,7 +165,7 @@ export function step(s0: Orchestration, input: OrchestrationInput): { next: Orch
   const { reply, report } = runGates(r.text, input.seat, seq, prior);
   if (!report.passed && report.echo.max >= ECHO_MAX) s.counters.echoBlocks++;
   if (!report.passed && input.attempt < 2) {
-    c.emit({ type: 'gate.reject', seat: input.seat, attempt: input.attempt, reasons: report.reasons });
+    c.emit({ type: 'gate.reject', seat: input.seat, attempt: input.attempt, reasons: report.reasons, ...(report.uiReasons ? { uiReasons: report.uiReasons } : {}) });
     s.counters.rewrites++;
     c.call(input.seat, (input.attempt + 1) as 1 | 2, { ...p.args, reasons: report.reasons });
     return { next: s, effects: c.effects };
@@ -264,7 +266,7 @@ function scoring(c: Ctx) {
     // M1_SEAT_REPLY §5：数据不足观望，不用 0 分判 graveyard
     s.verdict = 'watch'; s.quant = null;
     s.notes.push(`缺少因子：${missing.join('、')}，裁决降为 watch，仓位 0%`);
-    c.emit({ type: 'error', code: 'missing_factors', message: `缺少：${missing.join(', ')}` });
+    c.emit({ type: 'error', code: 'missing_factors', message: formatMissingFactors(missing, s.locale) });
     return summarize(c);
   }
   const wv = REGIME_WEIGHTS[REGIME_KEY[regime.v as Regime]].weights;
@@ -292,10 +294,12 @@ function summarize(c: Ctx) {
   const s = c.s;
   c.go('summarizing');
   const prior = s.utterances.map(({ id, seat, stance, claim, flipCondition }) => ({ id, seat, stance, claim, flipCondition }));
+  const verdictLabel = verdictDisplayName(s.verdict!, s.locale);
   c.call('steward', 0, {
     anonId: s.anonId!, proposal: s.proposal, subQuestions: s.subQuestions, prior, round: s.round,
     extra: [
-      `裁决：${s.verdict}${s.quant ? `，量化分 ${s.quant.score.toFixed(1)}` : ''}`,
+      `结论倾向：${verdictLabel}${s.quant ? `，综合得分 ${s.quant.score.toFixed(1)}/100` : ''}`,
+      '对外不要提评分机制、内部流程或角色代号的名字。',
       `可引用的发言 id：${s.utterances.map(u => u.id).join(', ')}`,
     ].join('\n'),
   });
@@ -318,7 +322,8 @@ function finish(c: Ctx, stewardText: string | null, redactMap: Record<string, st
   if (conclusion.length === 0) {
     const bySeat = new Map<SeatRole, SeatUtterance>();
     for (const u of s.utterances) bySeat.set(u.seat, u);
-    conclusion = [...bySeat.values()].map(u => ({ sentence: `${u.seat}：${u.claim}`, utteranceIds: [u.id] }));
+    const sep = s.locale === 'en-US' ? ': ' : '：';
+    conclusion = [...bySeat.values()].map(u => ({ sentence: `${seatDisplayName(u.seat, s.locale, s.edition)}${sep}${u.claim}`, utteranceIds: [u.id] }));
   }
 
   const verdict = s.verdict!;
@@ -370,6 +375,44 @@ function finish(c: Ctx, stewardText: string | null, redactMap: Record<string, st
   };
   s.audit = audit; s.order = order;
   c.emit({ type: 'verdict', order, audit });
+}
+
+const FACTOR_LABELS: Record<Locale, Record<string, string>> = {
+  'zh-CN': {
+    demand: '真实需求',
+    odds: '赔率',
+    cash_safety: '现金安全垫',
+    moat: '护城河',
+    org_fit: '团队余量',
+    regime: '经营打法',
+    kelly: '仓位建议',
+  },
+  'zh-TW': {
+    demand: '真實需求',
+    odds: '賠率',
+    cash_safety: '現金安全墊',
+    moat: '護城河',
+    org_fit: '團隊餘量',
+    regime: '經營打法',
+    kelly: '部位建議',
+  },
+  'en-US': {
+    demand: 'real demand',
+    odds: 'upside/downside odds',
+    cash_safety: 'cash safety buffer',
+    moat: 'defensibility',
+    org_fit: 'team bandwidth',
+    regime: 'operating playbook',
+    kelly: 'position sizing',
+  },
+};
+
+function formatMissingFactors(missing: readonly string[], locale: Locale): string {
+  const dict = FACTOR_LABELS[locale] ?? FACTOR_LABELS['zh-CN'];
+  const labels = missing.map(k => dict[k] ?? k);
+  if (locale === 'en-US') return `Still missing: ${labels.join(', ')}. Holding as watch for now with no money committed.`;
+  if (locale === 'zh-TW') return `這幾項還沒拿到：${labels.join('、')}。先按觀望處理，不投錢`;
+  return `这几项还没拿到：${labels.join('、')}。先按观望处理，不投钱`;
 }
 
 /** 规范化 JSON：键排序，丢弃 undefined */

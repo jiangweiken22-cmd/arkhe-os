@@ -97,12 +97,18 @@ export function runGates(text: string, seat: SeatRole, seq: number, prior: reado
   if (!echo.passed) reasons.push(`结论与 ${echo.againstId} 雷同（相似度 ${echo.max.toFixed(2)} ≥ ${ECHO_MAX}），请给出你自己席位的独立判断`);
   if (jargonHits.length) reasons.push(`出现黑话：${jargonHits.join('、')}，请改成具体动作和数字`);
 
+  const uiReasons: string[] = [];
+  if (!schemaOk) uiReasons.push('这一位没写出可用的结论，正在让它重写');
+  if (!echo.passed) uiReasons.push('这一位和前面某位说的几乎一样，正在让它给出自己的独立判断');
+  if (jargonHits.length) uiReasons.push(`用词太虚（${jargonHits.join('、')}），正在改成具体动作和数字`);
+
   const report: GateReport = {
     schemaOk,
     echo: echo.againstId ? { max: echo.max, againstId: echo.againstId } : { max: echo.max },
     jargonHits,
     passed: schemaOk && echo.passed && jargonHits.length === 0,
     reasons,
+    uiReasons,
   };
   return { reply, report };
 }

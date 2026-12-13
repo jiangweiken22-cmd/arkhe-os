@@ -1,13 +1,14 @@
-import type {
-  AuditReport,
-  Edition,
-  Locale,
-  SeatRole,
-  ServerEvent,
-  SessionSource,
-  SessionState,
-  Verdict,
-  VerdictOrder,
+import {
+  seatDisplayName,
+  verdictDisplayName,
+  type AuditReport,
+  type Edition,
+  type Locale,
+  type SeatRole,
+  type ServerEvent,
+  type SessionSource,
+  type SessionState,
+  type VerdictOrder,
 } from '@arkhe/shared-contracts';
 
 export type BlockerCode = 'owner' | 'stop_loss' | 'clarity';
@@ -36,37 +37,17 @@ export interface EventRecord {
   ev: ServerEvent;
 }
 
-const SEAT_NAMES: Record<SeatRole, string> = {
-  steward: '大内总管',
-  ceo: 'CEO 战略官',
-  hrd: '人力与采购',
-  cost_analyst: '成本分析师',
-  cpa: '财税合规官',
-  legal_ip: '法务与知识产权',
-  industry_compliance: '行业合规官',
-  intl_trade_legal: '跨境法务官',
-  cto: 'CTO 首席技术官',
-};
-
 const PHASE_NAMES: Record<SessionState, string> = {
-  draft: '草稿',
-  grilling: '需求拷问中',
+  draft: '准备中',
+  grilling: '了解情况中',
   anonymizing: '隐去敏感信息',
   decomposing: '拆解问题',
   deliberating: '讨论中',
-  veto_review: '检查否决',
-  scoring: '打分中',
+  veto_review: '最后确认',
+  scoring: '综合评估中',
   summarizing: '总管在写结论',
   issued: '已出结论',
   suspended: '已暂停',
-};
-
-const VERDICT_NAMES: Record<Verdict, string> = {
-  go: '可以做',
-  pilot: '先小规模试',
-  watch: '先观望',
-  graveyard: '不建议做',
-  blocked: '被一票否决',
 };
 
 const SEAT_TOTAL = 9;
@@ -160,8 +141,8 @@ export function formatProgress(snap: SessionSnapshot, records: readonly EventRec
   const link = sessionLink(baseUrl, snap.id);
   if (snap.state === 'grilling') {
     return [
-      `状态：需求拷问中（已完成 ${snap.answers.length}/5 问，清晰度 ${Math.round(snap.grill.clarity * 100)}%）`,
-      snap.grill.nextQuestion ? `当前问题：${snap.grill.nextQuestion}` : '请通过 answer 工具完成止损线与负责人确认。',
+      `状态：了解情况中（已回答 ${snap.answers.length}/5 问，信息完整度 ${Math.round(snap.grill.clarity * 100)}%）`,
+      snap.grill.nextQuestion ? `当前问题：${snap.grill.nextQuestion}` : '请继续确认最多能亏多少钱以及由谁来负责。',
       `完整页面：${link}`,
     ].join('\n');
   }
@@ -191,7 +172,7 @@ export function formatProgress(snap: SessionSnapshot, records: readonly EventRec
     } else if (ev.type === 'channel.degraded' && !ev.to) {
       const row = lastSeat.get(ev.seat);
       if (row) row.status = 'waiting';
-      downReason = ev.reason;
+      downReason = ev.userReason ?? ev.reason;
     } else if (ev.type === 'seat.done') {
       const row = lastSeat.get(ev.utterance.seat);
       if (row) row.status = 'done';
@@ -206,23 +187,25 @@ export function formatProgress(snap: SessionSnapshot, records: readonly EventRec
   const seatsDone = rows.filter((r) => r.round === rounds && r.status === 'done').length;
   const busy = rows.filter((r) => r.status === 'running' || r.status === 'rewriting');
 
+  const seatName = (seat: string) => seatDisplayName(seat, snap.locale, snap.edition);
+
   if (state === 'suspended') {
     return [
       `状态：已暂停（已完成 ${seatsDone}/${SEAT_TOTAL} 位）`,
-      downReason ? `原因：${downReason}` : '所有模型通道暂不可用，待通道恢复后可在网页端点击“继续推演”。',
+      downReason ? `原因：${downReason}` : '本机模型通道暂时连不上，恢复后可以在完整页面里接着跑。',
       `完整页面：${link}`,
     ].join('\n');
   }
 
   const stepLabel = busy.length
     ? busy.length === 1
-      ? `${SEAT_NAMES[busy[0].seat]}正在发言`
-      : `${SEAT_NAMES[busy[0].seat]}等 ${busy.length} 位正在发言`
+      ? `${seatName(busy[0].seat)}正在发言`
+      : `${seatName(busy[0].seat)}等 ${busy.length} 位正在发言`
     : PHASE_NAMES[state];
 
   return [
     `推演中：${stepLabel} · 第 ${rounds} 轮 · ${seatsDone}/${SEAT_TOTAL} 位`,
-    '请稍后再次调用 get_result 查询最新进度或最终裁决卡。',
+    '还在讨论中，过一会儿再看最新进度或最终结论。',
     `完整过程：${link}`,
   ].join('\n');
 }
@@ -233,11 +216,12 @@ export function formatVerdictMarkdown(
   audit: AuditReport,
   baseUrl: string,
 ): string {
-  const verdictName = VERDICT_NAMES[order.verdict];
+  const seatName = (seat: string) => seatDisplayName(seat, snap.locale, snap.edition);
+  const verdictName = verdictDisplayName(order.verdict, snap.locale);
   const veto = order.verdict === 'blocked' ? audit.vetoes[0] ?? null : null;
   const headline =
     order.verdict === 'blocked' && veto
-      ? `${SEAT_NAMES[veto.seat]}否决：${veto.reason}`
+      ? `${seatName(veto.seat)}叫停：${veto.reason}`
       : (audit.conclusion[0]?.sentence ?? '');
   const reasons = audit.conclusion.slice(1, 4);
   const moreCount = Math.max(0, audit.conclusion.length - 4);
@@ -251,13 +235,13 @@ export function formatVerdictMarkdown(
   lines.push(`# 源策裁决卡 · ${verdictName}`);
   lines.push('');
   if (snap.source === 'mcp') {
-    lines.push('> 问答经由 MCP 宿主转述');
+    lines.push('> 本卡由对话助手整理，你的原话记录在完整页面里');
     lines.push('');
   }
   lines.push(`**点子**：${snap.idea}`);
   if (headline) lines.push(`**结论**：${headline}`);
   if (veto) {
-    lines.push(`**否决席位**：${SEAT_NAMES[veto.seat]}（${veto.reason}）`);
+    lines.push(`**叫停的席位**：${seatName(veto.seat)}（${veto.reason}）`);
   }
 
   if (reasons.length > 0) {
@@ -267,14 +251,14 @@ export function formatVerdictMarkdown(
       lines.push(`- ${r.sentence}`);
     }
     if (moreCount > 0) {
-      lines.push(`- （完整结论还有 ${moreCount} 句，见网页端审计单）`);
+      lines.push(`- （完整结论还有 ${moreCount} 句，见完整页面记录）`);
     }
   }
 
   lines.push('');
   lines.push('## 关键数字');
   if (order.verdict === 'blocked') {
-    lines.push('- 综合分：被否决的方案不打分');
+    lines.push('- 综合分：被叫停的方案不打分');
     lines.push(`- 止损线：${formatCny(order.stopLossCny)}`);
   } else if (score === null || investPct === null || investCny === null) {
     lines.push('- 综合分：数据不够，没有算分');
@@ -291,7 +275,7 @@ export function formatVerdictMarkdown(
     lines.push('- 没有人反对');
   } else {
     for (const d of order.dissents.slice(0, 2)) {
-      lines.push(`- **${SEAT_NAMES[d.seat]}**：${d.claim}`);
+      lines.push(`- **${seatName(d.seat)}**：${d.claim}`);
     }
   }
 
@@ -301,7 +285,7 @@ export function formatVerdictMarkdown(
     lines.push('- 暂无');
   } else {
     for (const f of audit.flipThresholds) {
-      lines.push(`- **${SEAT_NAMES[f.seat]}**：${f.condition}`);
+      lines.push(`- **${seatName(f.seat)}**：${f.condition}`);
     }
   }
 

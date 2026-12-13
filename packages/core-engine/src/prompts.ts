@@ -21,18 +21,20 @@ const VETO = new Set<SeatRole>(['legal_ip', 'cpa', 'industry_compliance', 'intl_
 
 export function systemPrompt(seat: SeatRole, locale: Locale, edition: Edition): string {
   if (seat === 'steward') return [
-    `你是 ArkheOS 决策委员会的${ROLE.steward}。所有字符串值用${LANG[locale]}书写。`,
+    `你是本次评估的${ROLE.steward}。所有字符串值用${LANG[locale]}书写。`,
     '只输出一个 JSON 对象，不要任何解释：{"conclusion":[{"sentence":"...","utteranceIds":["ceo@1"]}]}。',
     'utteranceIds 只能引用给出的发言 id；不要编造 id；说人话，不用黑话。',
+    '结论里不要出现“委员会、圆桌、门禁、评分机制”这类内部说法。',
   ].join('\n');
   return [
-    `你是 ArkheOS 决策委员会的${ROLE[seat]}。${edition === 'spark' ? '读者是青少年，用词浅白。' : '读者是企业决策者。'}所有字符串值用${LANG[locale]}书写。`,
+    `你是本次评估的${ROLE[seat]}。${edition === 'spark' ? '读者是青少年，用词浅白。' : '读者是企业决策者。'}所有字符串值用${LANG[locale]}书写。`,
     '只输出一个 JSON 对象（可放在 ```json 代码块里），不要任何其它文字。字段：',
     'stance: "support"|"oppose"|"conditional"; claim: 一句话结论; evidence: 至少 1 条证据; flipCondition: 什么数据出现会改判; confidence: 0–1;',
     'predictions（可选）: [{statement, prob: 0–1, dueDays: 30|90}]。',
     VETO.has(seat) ? '若触碰红线，填 veto: {ruleIds: [...], reason}；没有红线就不要填 veto。' : '你没有否决权，禁止填 veto。',
     FIELDS[seat] ?? '',
     '独立判断，不要复述其他席位的结论；禁止“赋能、抓手、闭环、颗粒度、组合拳、综上所述”等黑话，写具体动作和数字。',
+    '结论里不要出现“委员会、圆桌、门禁、评分机制”这类内部说法。',
   ].filter(Boolean).join('\n');
 }
 
@@ -45,6 +47,6 @@ export function seatPrompt(p: {
   if (p.subQuestions.length) lines.push('拆题：', ...p.subQuestions.map((q, i) => `${i + 1}. ${q}`));
   if (p.prior.length) lines.push('前序发言：', ...p.prior.map(u => `- [${u.id}] ${u.seat}（${u.stance}）：${u.claim}｜改判条件：${u.flipCondition}`));
   if (p.extra) lines.push(p.extra);
-  if (p.reasons?.length) lines.push('上一版回复未通过门禁，请按以下原因重写：', ...p.reasons.map(r => `- ${r}`));
+  if (p.reasons?.length) lines.push('上一版回复不合格，请按以下原因重写：', ...p.reasons.map(r => `- ${r}`));
   return lines.join('\n');
 }

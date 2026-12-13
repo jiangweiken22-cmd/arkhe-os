@@ -55,9 +55,9 @@ export function evaluateProblemCharter(
     redlineAssumptions.push(
       tr(
         locale,
-        '禁止填“老板兼管”或空缺：必须指定脱产盯盘的一号位责任人',
-        '禁止填「老闆兼管」或留白：必須指定全職專責的一號位負責人',
-        'Part-time founder or blank owner blocked: assign one dedicated full-time accountable lead'
+        '请填一个具体姓名：这件事由他一人全职负责，不能写“老板兼管”，也不能空着',
+        '請填一個具體姓名：這件事由他一人全職負責，不能寫「老闆兼管」，也不能留白',
+        'Name one person who owns this full time. "The boss handles it too" or a blank field will not do.'
       )
     );
   }
@@ -65,9 +65,9 @@ export function evaluateProblemCharter(
     redlineAssumptions.push(
       tr(
         locale,
-        '必须锁定最大可承受净亏损止损金额（触线无条件停损）',
-        '必須鎖定最大可承受淨虧損停損金額（觸線無條件停損）',
-        'Commit a hard maximum net-loss cap (unconditional kill-switch when breached)'
+        '请先定一个数：最多亏到多少钱就必须停手（亏到这个数就不再追加任何投入）',
+        '請先定一個數字：最多虧到多少錢就必須停手（虧到這個數字就不再追加任何投入）',
+        'Set one number: the most you can lose before you stop for good. Once you hit it, no more money goes in.'
       )
     );
   }
@@ -75,9 +75,9 @@ export function evaluateProblemCharter(
     redlineAssumptions.push(
       tr(
         locale,
-        `当前立项前提清晰度 ${clarityScore}%（未满 85% 准入红线，禁止启动高管圆桌）`,
-        `目前立項前提清晰度 ${clarityScore}%（未滿 85% 准入紅線，禁止啟動高管圓桌）`,
-        `Premise clarity is ${clarityScore}% (below the 85% gate; executive roundtable locked)`
+        `关键信息还差一些（完整度 ${clarityScore}%，补到 85% 才能开始）：谁付钱、成本多少、怎么交付、最多亏多少`,
+        `關鍵資訊還差一些（完整度 ${clarityScore}%，補到 85% 才能開始）：誰付錢、成本多少、怎麼交付、最多虧多少`,
+        `Key facts are still missing (${clarityScore}% complete; 85% needed to start): who pays, unit cost, how it is delivered, and the most you can lose`
       )
     );
   }

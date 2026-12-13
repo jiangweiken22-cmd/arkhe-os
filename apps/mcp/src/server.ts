@@ -31,7 +31,7 @@ export function createArkheMcpServer(client: ArkheHttpClient): McpServer {
         [
           `会话已创建：${snap.id}`,
           `第 1/5 问：${q1}`,
-          '请把上面的问题原样转给用户，拿到用户原话后调用 answer(id, text) 提交（宿主不得代答或改写）。',
+          '（宿主：把上面的问题原样转给用户，拿到用户原话后再调用 answer(id, text)，不得代答或改写。）',
           `网页页面：${sessionLink(client.baseUrl, snap.id)}`,
         ].join('\n'),
       );
@@ -63,9 +63,9 @@ export function createArkheMcpServer(client: ArkheHttpClient): McpServer {
           const nextQ = snap.questions[snap.answers.length] ?? snap.grill.nextQuestion ?? '';
           return textResult(
             [
-              `已记录第 ${snap.answers.length}/5 问回答（当前清晰度 ${Math.round(snap.grill.clarity * 100)}%）。`,
+              `已记录第 ${snap.answers.length}/5 问回答（当前信息完整度 ${Math.round(snap.grill.clarity * 100)}%）。`,
               `第 ${nextIndex}/5 问：${nextQ}`,
-              '请向用户提问并原样传回用户回答。',
+              '（宿主：向用户原样提问并原样传回用户回答。）',
             ].join('\n'),
           );
         }
@@ -75,16 +75,17 @@ export function createArkheMcpServer(client: ArkheHttpClient): McpServer {
         if (guess) {
           return textResult(
             [
-              `5 问已答完（当前清晰度 ${Math.round(snap.grill.clarity * 100)}%）。`,
-              `待确认止损线：从第 5 问（“${guess.source}”）提取到 ${formatCny(guess.amount)}。`,
-              '请务必让用户明确确认：是否以该金额作为硬止损线？用户回复“确认/对”或给出具体金额后，再调用 answer(id, text)。',
+              `5 问已答完（当前信息完整度 ${Math.round(snap.grill.clarity * 100)}%）。`,
+              `待确认止损线：从第 5 问（“${guess.source}”）读到 ${formatCny(guess.amount)}。最多亏到这个数就停手，可以吗？`,
+              '（宿主：让用户明确确认或给出具体金额后，再调用 answer(id, text)。）',
             ].join('\n'),
           );
         }
         return textResult(
           [
-            `5 问已答完（当前清晰度 ${Math.round(snap.grill.clarity * 100)}%）。`,
-            '未能从第 5 问中读出止损金额。请直接询问用户：“这件事最多能亏多少钱？”由用户明确给出金额后再调用 answer(id, text)。',
+            `5 问已答完（当前信息完整度 ${Math.round(snap.grill.clarity * 100)}%）。`,
+            '第 5 问里没看到具体止损金额：这件事最多能亏多少钱就必须停手？',
+            '（宿主：让用户给出具体金额后再调用 answer(id, text)。）',
           ].join('\n'),
         );
       }
@@ -100,13 +101,19 @@ export function createArkheMcpServer(client: ArkheHttpClient): McpServer {
           if (guess) amount = guess.amount;
         }
         if (!amount || amount <= 0) {
-          return textResult('没读到有效的止损金额。请让用户直接给出具体金额数字（例如 20000 或 5万），再调用 answer(id, text)。');
+          return textResult(
+            [
+              '没读到有效的止损金额，请直接给一个具体数字（例如 20000 或 5万）。',
+              '（宿主：拿到用户给出的金额后再调用 answer(id, text)。）',
+            ].join('\n'),
+          );
         }
         await client.grill(id, { stopLossCny: amount });
         return textResult(
           [
             `止损线已锁定为 ${formatCny(amount)}。`,
-            '待确认责任人：这件事由谁来专职/一号位负责？请让用户明确给出负责人姓名（不能填“老板兼管”或“待定”），再调用 answer(id, text)。',
+            '待确认责任人：这件事由谁一人全职负责？请填具体姓名，不能写“老板兼管”或“待定”。',
+            '（宿主：拿到用户确认的负责人姓名后再调用 answer(id, text)。）',
           ].join('\n'),
         );
       }
@@ -117,35 +124,40 @@ export function createArkheMcpServer(client: ArkheHttpClient): McpServer {
         snap = await client.getSession(id);
         if (snap.grill.blockerCodes.includes('owner')) {
           const idx = snap.grill.blockerCodes.indexOf('owner');
-          const reason = snap.grill.blockers[idx] ?? '责任人无效，必须指定明确的一号位负责人。';
-          return textResult(`责任人未通过校验：${reason}\n请让用户重新指定明确的负责人后再调用 answer(id, text)。`);
+          const reason = snap.grill.blockers[idx] ?? '请填一个具体姓名：这件事由他一人全职负责，不能写“老板兼管”，也不能空着。';
+          return textResult(
+            [
+              `责任人未通过校验：${reason}`,
+              '（宿主：让用户重新指定具体负责人后再调用 answer(id, text)。）',
+            ].join('\n'),
+          );
         }
         if (snap.grill.blockerCodes.length > 0) {
           return textResult(
             [
-              '立项门槛未满足，暂无法启动推演：',
+              '还差几项关键信息，暂时不能开始：',
               ...snap.grill.blockers.map((b) => `- ${b}`),
-              '请使用 start_decision 重新发起，并让用户对每道追问补充更具体的事实与数字。',
+              '（宿主：请调用 start_decision 重新发起，并让用户对每道问题补充具体事实与数字。）',
             ].join('\n'),
           );
         }
         await client.run(id);
         return textResult(
           [
-            `信息已齐（清晰度 ${Math.round(snap.grill.clarity * 100)}%，止损线 ${formatCny(snap.stopLossCny)}，负责人 ${snap.owner}），已启动 9 位成员推演（预计约 5 分钟）。`,
-            '本工具已立即返回。请稍后轮询 get_result(id) 获取实时进度与最终 Markdown 裁决卡。',
+            `信息已齐（信息完整度 ${Math.round(snap.grill.clarity * 100)}%，止损线 ${formatCny(snap.stopLossCny)}，负责人 ${snap.owner}），已启动 9 位成员推演（预计约 5 分钟）。`,
+            '（宿主：本工具已立即返回，请稍后轮询 get_result(id) 获取最新进度或最终裁决卡。）',
             `网页页面：${sessionLink(client.baseUrl, id)}`,
           ].join('\n'),
         );
       }
 
-      // 阶段 4：止损与责任人已填但清晰度不足
+      // 阶段 4：止损与责任人已填但信息完整度不足
       if (snap.grill.blockerCodes.length > 0) {
         return textResult(
           [
-            '当前会话因立项门槛未满足而无法启动推演：',
+            '还差几项关键信息，暂时不能开始：',
             ...snap.grill.blockers.map((b) => `- ${b}`),
-            '请调用 start_decision 重新发起，并让用户补充更充分的回答。',
+            '（宿主：请调用 start_decision 重新发起，并让用户补充更充分的回答。）',
           ].join('\n'),
         );
       }
@@ -153,7 +165,8 @@ export function createArkheMcpServer(client: ArkheHttpClient): McpServer {
       await client.run(id);
       return textResult(
         [
-          `已启动会话 ${id} 的多席位推演。请稍后轮询 get_result(id) 获取进度与最终裁决卡。`,
+          `已启动会话 ${id} 的推演。`,
+          '（宿主：请稍后轮询 get_result(id) 获取进度与最终裁决卡。）',
           `网页页面：${sessionLink(client.baseUrl, id)}`,
         ].join('\n'),
       );

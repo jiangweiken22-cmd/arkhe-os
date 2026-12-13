@@ -149,7 +149,7 @@ test('MCP stdio：工具说明防宿主代答 + start_decision → 5 次 answer 
     }
 
     assert.match(finalMd, /# 源策裁决卡 · 可以做/);
-    assert.match(finalMd, /问答经由 MCP 宿主转述/);
+    assert.match(finalMd, /本卡由对话助手整理/);
     assert.match(finalMd, /## 核心理由/);
     assert.match(finalMd, /## 关键数字/);
     assert.match(finalMd, /综合分：/);

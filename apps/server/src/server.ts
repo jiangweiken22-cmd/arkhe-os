@@ -90,7 +90,9 @@ export function createApp(o: AppOptions): Server {
 
   async function call(sid: string, req: SeatCallRequest) {
     const b = bindings.find(x => x.role === req.seat)!;
-    const choice = store.get(sid)!.seatModels[req.seat];
+    const row = store.get(sid)!;
+    const choice = row.seatModels[req.seat];
+    const locale = row.locale;
     // 自选了模型的席位，主通道按主模型算；主模型没有通道（如 gemini-4-neon）时写主模型名。
     const from = choice ? MODEL_CHANNEL[choice.primaryModel] ?? choice.primaryModel : b.primary;
     const base = { seat: req.seat, round: req.round, attempt: req.attempt } as const;
@@ -100,14 +102,14 @@ export function createApp(o: AppOptions): Server {
       const { result, degradedFrom } = await router.call(req, abort.signal, text => publish(sid, null, { type: 'seat.delta', seat: req.seat, text }), choice);
       if (degradedFrom) {
         const reason = router.health().find(h => h.id === from)?.lastError ?? `${from} unavailable`;
-        record(sid, { type: 'channel.degraded', seat: req.seat, from, to: result.channel, reason });
+        record(sid, { type: 'channel.degraded', seat: req.seat, from, to: result.channel, reason, userReason: degradedUserReason(locale, false) });
       }
       drive(sid, { type: 'seat_result', ...base, result, ...(degradedFrom ? { degradedFrom } : {}), now: now() });
     } catch (e: any) {
       if (abort.signal.aborted) return;
       const down = e instanceof AllChannelsDownError;
       const reason = down ? e.errors.join('; ') : String(e?.message ?? e);
-      if (down) record(sid, { type: 'channel.degraded', seat: req.seat, from, to: null, reason });
+      if (down) record(sid, { type: 'channel.degraded', seat: req.seat, from, to: null, reason, userReason: degradedUserReason(locale, true) });
       // 该席位所有通道都失败就挂起（保留已完成发言，等用户 resume），不按缺席继续，
       // 否则断网时会把后面几个席位全记成缺席。
       drive(sid, { type: 'seat_failed', ...base, reason, allChannelsOpen: down, now: now() });
@@ -274,6 +276,17 @@ export function createApp(o: AppOptions): Server {
     for (const sid of store.active()) for (const p of Object.values(store.get(sid)!.orch!.pending)) if (p) void call(sid, p.req);
   });
   return server;
+}
+
+function degradedUserReason(locale: Locale, allDown: boolean): string {
+  if (allDown) {
+    if (locale === 'en-US') return 'Local model channels are temporarily unreachable (CLI tool or local gateway is not running). Completed statements are saved and you can resume once recovered.';
+    if (locale === 'zh-TW') return '本機模型通道暫時連不上（命令列工具或本機閘道沒起來）。已經出的發言都保住了，恢復後可以接著跑';
+    return '本机模型通道暂时连不上（命令行工具或本地网关没起来）。已经出的发言都保住了，恢复后可以接着跑';
+  }
+  if (locale === 'en-US') return 'Primary model channel is temporarily unavailable; automatically switched to the backup channel.';
+  if (locale === 'zh-TW') return '主模型通道暫時連不上，已自動切到備用通道繼續';
+  return '主模型通道暂时连不上，已自动切到备用通道继续';
 }
 
 /** 席位面板的自选模型：键必须是席位，值必须过白名单；只拷贝已知字段。 */
