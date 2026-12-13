@@ -2,7 +2,7 @@
 
 ## 1. 核心架构原则
 1. **100% 商业净室合规（MIT + Apache-2.0）**：严禁引入任何 `GPL`/`AGPL`/`FSL`/`tldraw-v2+` 商业受限代码。图存储采用 `KuzuDB` (MIT) + `Graphiti` (Apache-2.0)，多智能体演化采用 `LangGraph` (MIT) + `camel-ai/oasis` (Apache-2.0) 净室自研，白板采用 `@excalidraw/excalidraw` (MIT) + `Yjs` (MIT)，会议采用 `LiveKit` (Apache-2.0)，屏幕感知仅使用 `trycua/cua` 的 MIT 核心驱动 + `vercel-labs/agent-browser` (Apache-2.0)。
-2. **双版本同核双肤（Executive 成人企业家版 + Spark 9-12 岁少年企业家版）**：共用同一套状态机、量化算子与协同总线，顶层分离术语词典、UI 复杂度、CUA 行为策略（成人版高效代劳 `AI 助理` vs 少年版防代劳苏格拉底聚光灯 `AI 创业导师`）及未成年人隐私护栏。
+2. **双版本同核双肤（Executive 成人企业家版 + Spark 9-12 岁少年企业家版）**：共用同一套状态机、量化算子与协同总线，顶层分离术语词典、UI 复杂度、CUA 行为策略（成人版高效代劳 `AI 助理` vs 少年版防代劳苏格拉底聚光灯 `AI 创业导师`）。未成年人隐私护栏暂缓（用户 2026-12-13 决定，以后再加）。
 3. **三语与商业法域联动（`zh-CN` / `zh-TW` / `en-US`）**：语言切换同步路由对应地区的社媒取证渠道、税率/用工乘数与数据合规准则。
 4. **Orca 式异构 CLI/桌面额度复用与按角绑模**：复用本机已订阅的 `Claude Code` (Opus 5.5 Max)、`Codex CLI` (GPT-6.2 Sol)、`Gemini CLI`、`MiniMax M4`、`DSH` 与 `Ollama`，配备水位探针与同档无损热备。
 5. **架构级反讨好与强制说人话**：入口匿名盲审抹除老板标签；中间层执行四字段席位硬契约、`<60%` 雅卡德回音室打回门禁与反滑跪证据锁；出口挂载 `tramstop-skill` 电车站四层去 AI 味过滤器与公文黑话封杀表。
