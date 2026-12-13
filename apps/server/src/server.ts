@@ -133,6 +133,21 @@ export function createApp(o: AppOptions): Server {
     let g: RegExpExecArray | null;
 
     if (req.method === 'GET' && url.pathname === '/api/sessions') return json(200, store.list());
+    if (req.method === 'GET' && (g = m(/^\/api\/sessions\/([\w-]+)$/))) {
+      const r = session(g[1]);
+      return json(200, {
+        id: r.id,
+        edition: r.edition,
+        locale: r.locale,
+        idea: r.idea,
+        questions: GRILL.map(q => q[r.locale]),
+        answers: r.answers,
+        stopLossCny: r.stopLossCny,
+        owner: r.owner,
+        state: r.orch?.state ?? 'grilling',
+        grill: grillStatus(r),
+      });
+    }
     if (req.method === 'POST' && url.pathname === '/api/sessions') {
       const b = await body(req);
       if (!EDITIONS.includes(b.edition) || !LOCALES.includes(b.locale)) throw new HttpError(400, 'edition / locale invalid');

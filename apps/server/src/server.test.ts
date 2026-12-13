@@ -204,6 +204,53 @@ test('GET /api/sessions：返回字段、按更新时间倒序与安全校验', 
   } finally { await s.close(); }
 });
 
+test('GET /api/sessions/:id：返回 SessionSnapshot（按 locale 取题）与安全校验', async () => {
+  const f = fixtures.find(x => x.id === 'golden-01-go')!;
+  const s = await boot(new CassetteChannel(f));
+  try {
+    assert.equal((await s.api('GET', '/api/sessions/does-not-exist')).status, 404);
+
+    // 英文会话验证 questions 按 locale 取值，初始状态为 grilling
+    const { body: { id: enId } } = await s.api('POST', '/api/sessions', { edition: 'executive', locale: 'en-US', idea: 'Test idea' });
+    const enSnap = await s.api('GET', `/api/sessions/${enId}`);
+    assert.equal(enSnap.status, 200);
+    assert.equal(enSnap.body.id, enId);
+    assert.equal(enSnap.body.edition, 'executive');
+    assert.equal(enSnap.body.locale, 'en-US');
+    assert.equal(enSnap.body.idea, 'Test idea');
+    assert.equal(enSnap.body.questions.length, 5);
+    assert.match(enSnap.body.questions[0], /^Who will pay/);
+    assert.deepEqual(enSnap.body.answers, []);
+    assert.equal(enSnap.body.stopLossCny, 0);
+    assert.equal(enSnap.body.owner, '');
+    assert.equal(enSnap.body.state, 'grilling');
+    assert.equal(enSnap.body.grill.nextQuestion, enSnap.body.questions[0]);
+
+    // 中文会话跑完推演后快照状态变为 issued，保留 answers / stopLossCny / owner
+    const id = await s.open(f);
+    await s.api('POST', `/api/sessions/${id}/run`);
+    await s.events(id, e => e.type === 'verdict');
+    const finalSnap = await s.api('GET', `/api/sessions/${id}`);
+    assert.equal(finalSnap.status, 200);
+    assert.equal(finalSnap.body.state, 'issued');
+    assert.equal(finalSnap.body.questions.length, 5);
+    assert.match(finalSnap.body.questions[0], /^谁会为它付钱/);
+    assert.deepEqual(finalSnap.body.answers, f.grillAnswers);
+    assert.equal(finalSnap.body.stopLossCny, f.stopLossCny);
+    assert.equal(finalSnap.body.owner, f.owner);
+    assert.deepEqual(finalSnap.body.grill.blockers, []);
+    assert.equal(finalSnap.body.grill.nextQuestion, null);
+
+    // 安全校验：错误 token / 恶意 Origin / 伪造 Host
+    assert.equal((await s.api('GET', `/api/sessions/${id}`, undefined, { 'x-arkhe-token': 'wrong' })).status, 401);
+    assert.equal((await s.api('GET', `/api/sessions/${id}`, undefined, { origin: 'https://evil.example' })).status, 403);
+    const port = (s.app.address() as AddressInfo).port;
+    const { request } = await import('node:http');
+    const badHost = await new Promise<number>(r => request({ port, host: '127.0.0.1', path: `/api/sessions/${id}`, headers: { host: 'evil.example', 'x-arkhe-token': TOKEN } }, res => { res.resume(); r(res.statusCode!); }).end());
+    assert.equal(badHost, 403);
+  } finally { await s.close(); }
+});
+
 test('静态托管 /：托管 workbench 产物、SPA 回退、防路径穿越且不绕过 /api 鉴权', async () => {
   const f = fixtures[0];
   const dir = mkdtempSync(join(tmpdir(), 'arkhe-static-'));
