@@ -2,13 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import type { ServerEvent } from '@arkhe/shared-contracts';
+import type { AudiencePanelSummary, SeatId, ServerEvent } from '@arkhe/shared-contracts';
 import {
   buildThread,
   segments,
   type EventRecord,
   type NoteEntry,
+  type OwnerAskItem,
   type ProcessItem,
+  type ReadyItem,
   type SeatEntry,
   type SessionSnapshot,
   type StopLossItem,
@@ -34,8 +36,8 @@ function loadFixture(name: 'real-01' | 'fault-01') {
     .trim()
     .split('\n')
     .map((line) => {
-      const { id, ...ev } = JSON.parse(line) as { id: number } & ServerEvent;
-      return { id, ev: ev as ServerEvent };
+      const { id, ...ev } = JSON.parse(line) as { id: number } & ServerEvent<SeatId>;
+      return { id, ev: ev as ServerEvent<SeatId> };
     });
   const snap: SessionSnapshot = {
     id: g.sessionId,
@@ -412,4 +414,147 @@ test('deltas D1–D2、segments 脱敏切分与 error/round2/degraded 映射', (
   const errItems = synth.items.filter((i) => i.kind === 'error');
   assert.deepEqual(errItems, [{ kind: 'error', id: 'e:7', code: 'unknown_err', message: 'toast me' }]);
   assert.ok(synth.items.indexOf(errItems[0]) > synth.items.indexOf(ps));
+});
+
+test('Commit 1 契约对齐：双轨白话 uiReasons/userReason、guest:* 列席、audience.panel 与 4 个收拢字段', () => {
+  const { snap: realSnap } = loadFixture('real-01');
+  const base: SessionSnapshot = {
+    id: 'm17-test',
+    edition: 'executive',
+    locale: 'zh-CN',
+    idea: realSnap.idea,
+    questions: QUESTIONS,
+    answers: realSnap.answers,
+    stopLossCny: 20000,
+    owner: '林舟',
+    state: 'grilling',
+    seats: [
+      { id: 'steward', name: '大内总管' },
+      { id: 'ceo', name: 'CEO 战略官' },
+      { id: 'hrd', name: '人力与采购' },
+      { id: 'cost_analyst', name: '成本分析师' },
+      { id: 'cpa', name: '财税合规官' },
+      { id: 'legal_ip', name: '法务与知识产权' },
+      { id: 'industry_compliance', name: '行业合规官' },
+      { id: 'intl_trade_legal', name: '跨境法务官' },
+      { id: 'cto', name: 'CTO 首席技术官' },
+      { id: 'guest:pricing-pro', name: '定价专家（风格模拟）' },
+    ],
+    grill: { clarity: 0.92, nextQuestion: null, blockers: [], blockerCodes: [] },
+  };
+
+  // 1) StopLossItem.candidates / ReadyItem.clarity / seatTotal=10
+  const preRun = buildThread(base, []);
+  const sl = preRun.items.find((i): i is StopLossItem => i.kind === 'stop_loss')!;
+  assert.ok(sl.candidates >= 1);
+  const ready = preRun.items.find((i): i is ReadyItem => i.kind === 'ready')!;
+  assert.equal(ready.clarity, 0.92);
+  assert.equal(ready.seatTotal, 10);
+  assert.equal(preRun.audience, null);
+
+  // 2) OwnerAskItem.reason
+  const badOwner = buildThread(
+    {
+      ...base,
+      owner: '老板兼管',
+      grill: { clarity: 0.9, nextQuestion: null, blockers: ['必须指定具体负责人'], blockerCodes: ['owner'] },
+    },
+    [],
+  );
+  const retryAsk = badOwner.items.find((i): i is OwnerAskItem => i.kind === 'owner_ask' && i.retry)!;
+  assert.equal(retryAsk.reason, '必须指定具体负责人');
+
+  // 3) uiReasons / userReason / ProcessItem.pausedAt / guest:* / audience.panel
+  const mockPanel: AudiencePanelSummary = {
+    mode: 'simulate',
+    simulated: true,
+    label: '模拟，非实证',
+    sampleSize: 60,
+    inMarketCount: 42,
+    intentDist: { certain: 8, probable: 14, maybe: 16, unlikely: 12, never: 10, total: 60 },
+    willingness: { lower: 0.12, upper: 0.36, k: 0.35, calibrationN: 0, calibratedLabel: '经验初值（未校准）' },
+    priceRange: { pmc: 299, pme: 699, opp: 499, currency: 'CNY' },
+    topAlternatives: ['咖啡馆'],
+    topTrustBlockers: ['担心噪音'],
+    warnings: [],
+    resampled: false,
+    deepDives: [],
+    sources: [],
+  };
+
+  const guestUtterance = {
+    id: 'guest:pricing-pro@1#0',
+    sessionId: 'm17-test',
+    seq: 2,
+    round: 1 as const,
+    seat: 'guest:pricing-pro' as const,
+    attempt: 0 as const,
+    stance: 'conditional' as const,
+    claim: '建议将月卡拆分为工作日早鸟与全天两档测试弹性',
+    evidence: ['周边联合办公日卡均价 59 元'],
+    flipCondition: '若首月 599 元档续费率高于 60% 则维持单档',
+    confidence: 0.78,
+    gate: { schemaOk: true, echo: { max: 0.1 }, jargonHits: [], passed: true, reasons: [] },
+    channel: 'dsh' as const,
+    model: 'deepseek-flash',
+    createdAt: 150,
+  };
+
+  const pausedThread = buildThread(
+    base,
+    [
+      { id: 1, ev: { type: 'audience.panel', panel: mockPanel } },
+      { id: 2, ev: { type: 'state', from: 'grilling', to: 'deliberating', at: 100 } },
+      { id: 3, ev: { type: 'seat.start', seat: 'guest:pricing-pro', round: 1, channel: 'dsh' } },
+      {
+        id: 4,
+        ev: {
+          type: 'gate.reject',
+          seat: 'guest:pricing-pro',
+          attempt: 0,
+          reasons: ['claim 不能为空'],
+          uiReasons: ['这一位没写出可用的结论，正在让它重写'],
+        },
+      },
+      {
+        id: 5,
+        ev: {
+          type: 'channel.degraded',
+          seat: 'guest:pricing-pro',
+          from: 'claude-cli',
+          to: 'dsh',
+          reason: 'claude ENOENT',
+          userReason: '主模型通道暂时连不上，已自动切到备用通道继续',
+        },
+      },
+      { id: 6, ev: { type: 'seat.done', utterance: guestUtterance } },
+      {
+        id: 7,
+        ev: {
+          type: 'channel.degraded',
+          seat: 'ceo',
+          from: 'claude-cli',
+          to: null,
+          reason: 'claude ENOENT; dsh down',
+          userReason: '本机模型通道暂时连不上，已保存发言',
+        },
+      },
+      { id: 8, ev: { type: 'state', from: 'deliberating', to: 'suspended', at: 260 } },
+    ],
+    { 'guest:pricing-pro': '流式预览文本' },
+  );
+
+  assert.deepEqual(pausedThread.audience, mockPanel);
+  const proc = pausedThread.items.find((i): i is ProcessItem => i.kind === 'process')!;
+  assert.equal(proc.pausedAt, 260);
+  const guestRow = proc.entries.find((e): e is SeatEntry => e.type === 'seat' && e.seat === 'guest:pricing-pro')!;
+  assert.equal(guestRow.status, 'done');
+  assert.equal(guestRow.utterance?.id, 'guest:pricing-pro@1#0');
+  const rewrite = proc.entries.find((e): e is NoteEntry => e.type === 'note' && e.code === 'rewrite')!;
+  assert.deepEqual(rewrite.reasons, ['claim 不能为空']);
+  assert.deepEqual(rewrite.uiReasons, ['这一位没写出可用的结论，正在让它重写']);
+  const degraded = proc.entries.find((e): e is NoteEntry => e.type === 'note' && e.code === 'degraded')!;
+  assert.equal(degraded.message, '主模型通道暂时连不上，已自动切到备用通道继续');
+  const susp = pausedThread.items.find((i) => i.kind === 'suspended')!;
+  assert.equal(susp.kind === 'suspended' && susp.reason, '本机模型通道暂时连不上，已保存发言');
 });

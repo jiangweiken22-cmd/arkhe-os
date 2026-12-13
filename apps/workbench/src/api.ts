@@ -1,0 +1,155 @@
+/**
+ * 本地推演服务的 HTTP / SSE 客户端。请求一律同源（/api/…），token 只从 sessionStorage 读。
+ * 开发时由 vite 的 /api 代理转发到 127.0.0.1:8787；正式由服务端自己托管页面。
+ */
+import type { AuditReport, Edition, Locale, SeatId, ServerEvent, SessionState, Verdict } from '@arkhe/shared-contracts';
+import type { SessionSnapshot } from './thread';
+import type { SeatModelChoice } from './seatModels';
+
+/** index.html 的入口脚本把 #t=<token> 存进这个键。 */
+export const TOKEN_KEY = 'arkhe.server.token';
+
+export interface SessionSummary {
+  id: string;
+  idea: string;
+  state: SessionState;
+  /** 毫秒；服务端按它倒序返回，前端不重排 */
+  updatedAt: number;
+  verdict: Verdict | null;
+}
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+    readonly data?: unknown,
+  ) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
+
+function token(): string {
+  const t = sessionStorage.getItem(TOKEN_KEY);
+  if (!t) throw new ApiError(401, '没有访问令牌：请通过服务端启动时打开的地址进入');
+  return t;
+}
+
+async function request<T>(path: string, body?: unknown): Promise<T> {
+  const res = await fetch(path, {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: { 'x-arkhe-token': token(), ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok) {
+    const message = data && typeof data === 'object' && typeof (data as { error?: unknown }).error === 'string' ? (data as { error: string }).error : `HTTP ${res.status}`;
+    throw new ApiError(res.status, message, data);
+  }
+  return data as T;
+}
+
+const session = (id: string) => `/api/sessions/${encodeURIComponent(id)}`;
+
+/** 会话列表：服务端已按 updatedAt 倒序，不加包裹。 */
+export function listSessions(): Promise<SessionSummary[]> {
+  return request<SessionSummary[]>('/api/sessions');
+}
+
+/** 会话快照（thread-spec.md §1）。服务端还没上线这个接口时返回 404。 */
+export function getSession(id: string): Promise<SessionSnapshot> {
+  return request<SessionSnapshot>(session(id));
+}
+
+export function createSession(body: {
+  edition: Edition;
+  locale: Locale;
+  idea: string;
+  seatModels: Partial<Record<SeatId, SeatModelChoice>>;
+}): Promise<{ id: string; state: SessionState }> {
+  return request('/api/sessions', body);
+}
+
+/** 提交一个回答，或同步止损线 / 责任人。返回后调用方重新取快照，不在前端拼回答。 */
+export function grill(id: string, body: { answer?: string; stopLossCny?: number; owner?: string }): Promise<void> {
+  return request(session(id) + '/grill', body);
+}
+
+export function run(id: string): Promise<unknown> {
+  return request(session(id) + '/run', {});
+}
+
+export function resume(id: string): Promise<unknown> {
+  return request(session(id) + '/resume', {});
+}
+
+export function audit(id: string): Promise<AuditReport<SeatId>> {
+  return request<AuditReport<SeatId>>(session(id) + '/audit');
+}
+
+export interface EventStreamOptions {
+  /** 上次收到的事件 id；不传则服务端从 id 1 全量回放。 */
+  lastEventId?: number;
+  signal: AbortSignal;
+  onEvent(event: ServerEvent<SeatId>, id: number | null): void;
+}
+
+interface Frame {
+  id: number | null;
+  event: ServerEvent<SeatId>;
+}
+
+/** 解析一个 SSE 帧；心跳（: ping）和没有 data 的帧返回 null。 */
+function parseFrame(raw: string): Frame | null {
+  let id: number | null = null;
+  const data: string[] = [];
+  for (const line of raw.split('\n')) {
+    if (!line || line.startsWith(':')) continue;
+    const k = line.indexOf(':');
+    const field = k < 0 ? line : line.slice(0, k);
+    const value = (k < 0 ? '' : line.slice(k + 1)).replace(/^ /, '').replace(/\r$/, '');
+    if (field === 'id') {
+      const n = Number(value);
+      if (Number.isFinite(n)) id = n;
+    } else if (field === 'data') data.push(value);
+  }
+  if (data.length === 0) return null;
+  try {
+    return { id, event: JSON.parse(data.join('\n')) as ServerEvent<SeatId> };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 订阅事件流，直到服务端关闭或 signal 中止。
+ * EventSource 不能带自定义头，所以用 fetch 读流；token 走 x-arkhe-token 头，不进地址栏。
+ */
+export async function streamEvents(id: string, opts: EventStreamOptions): Promise<void> {
+  const res = await fetch(session(id) + '/events', {
+    headers: {
+      'x-arkhe-token': token(),
+      accept: 'text/event-stream',
+      ...(opts.lastEventId ? { 'last-event-id': String(opts.lastEventId) } : {}),
+    },
+    signal: opts.signal,
+  });
+  if (!res.ok) {
+    const data = await res.json().catch(() => null);
+    const message = data && typeof data === 'object' && typeof (data as { error?: unknown }).error === 'string' ? (data as { error: string }).error : `HTTP ${res.status}`;
+    throw new ApiError(res.status, message, data);
+  }
+  if (!res.body) throw new Error('事件流没有响应体');
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = '';
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) return;
+    buf += decoder.decode(value, { stream: true });
+    for (let i; (i = buf.indexOf('\n\n')) >= 0; buf = buf.slice(i + 2)) {
+      const frame = parseFrame(buf.slice(0, i));
+      if (frame) opts.onEvent(frame.event, frame.id);
+    }
+  }
+}

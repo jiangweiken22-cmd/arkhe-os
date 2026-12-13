@@ -1,0 +1,395 @@
+/**
+ * 外壳文案。简体是源；繁体和英文留给批量任务补，缺 key 时回退到简体。
+ * 没有动 uiCopy.ts 和 @arkhe/i18n-locales：它们的类型要求三种语言同时有 key。
+ * 术语按 docs/m2-shell/design.md §6 右列；条目种类和拼法按 docs/m2-shell/thread-spec.md §2 §3。
+ * 席位名沿用 uiCopy.ts 现有的 seatNames。
+ */
+import { seatDisplayName, type Edition, type LocaleCode, type Regime, type ScoringRegimeId, type SeatId, type SeatSpec, type SessionState, type Stance, type Verdict } from '@arkhe/shared-contracts';
+import { UI_COPY } from './uiCopy';
+
+export type SessionStatus = 'grill' | 'running' | 'suspended' | Verdict;
+
+export interface ShellCopy {
+  brand: string;
+  newSession: string;
+  newSessionHint: string;
+  sidebar: {
+    today: string;
+    lastWeek: string;
+    earlier: string;
+    empty: string;
+    status: Record<SessionStatus, string>;
+  };
+  topbar: {
+    newTitle: string;
+    toDark: string;
+    toLight: string;
+    settings: string;
+    menu: string;
+    menuClose: string;
+  };
+  composer: {
+    newIdea: string;
+    answering: string;
+    stopLoss: string;
+    owner: string;
+    running: string;
+    suspended: string;
+    blocked: string;
+    /** 出结论后的占位符（design.md §4.2） */
+    rerun: string;
+    /** 点“换个前提再推一次”后预填进输入框的半句（design.md §4.6） */
+    rerunPrefill: string;
+    send: string;
+    newProgress: string;
+  };
+  empty: {
+    title: string;
+    examples: readonly [string, string, string];
+  };
+  thread: {
+    steward: string;
+    question: (index: number, total: number) => string;
+    clarity: (pct: number) => string;
+    confirmLead: string;
+    confirmed: string;
+    confirmQuote: (snippet: string) => string;
+    confirmYes: string;
+    confirmEdit: string;
+    confirmCancel: string;
+    confirmInputLabel: string;
+    stopLossAsk: string;
+    notANumber: string;
+    ownerAsk: string;
+    ownerMe: string;
+    ready: (members: number) => string;
+    restart: string;
+  };
+  process: {
+    phases: Record<SessionState, string>;
+    speaking: string;
+    rewriting: string;
+    waiting: string;
+    absent: string;
+    stance: Record<Stance, string>;
+    veto: string;
+    speakingNow: (first: string, count: number) => string;
+    progress: (rounds: number, done: number, total: number) => string;
+    rewrite: (seat: string, attempt: number) => string;
+    degraded: (seat: string) => string;
+    resumed: (duration: string) => string;
+    round2: string;
+    absentNote: (seat: string) => string;
+    stewardRow: (members: number) => string;
+    summary: (rounds: number, seats: number) => string;
+  };
+  verdict: {
+    names: Record<Verdict, string>;
+    blockedWhy: (seat: string, reason: string) => string;
+    score: string;
+    stopLoss: string;
+    allocation: string;
+    allocationAmount: (amount: string) => string;
+    noScore: string;
+    noScoreBlocked: string;
+    dissents: string;
+    noDissents: string;
+    flips: (count: number) => string;
+    owner: (name: string) => string;
+    review: (t30: string, t90: string) => string;
+    fullAudit: string;
+    /** 页脚中间那个次按钮（design.md §4.6） */
+    rerun: string;
+    export: string;
+    exporting: string;
+    refFrom: (seats: string) => string;
+    more: (count: number) => string;
+    less: string;
+  };
+  suspend: {
+    text: string;
+    resume: string;
+    resuming: string;
+  };
+  drawer: {
+    close: string;
+    auditTitle: string;
+    round: (round: number, attempt: number) => string;
+    evidence: string;
+    flip: string;
+    vetoReason: string;
+    ruleIds: string;
+    confidence: string;
+    model: string;
+    channel: string;
+    latency: string;
+    tokens: (count: number) => string;
+    note: string;
+    gateNote: (attempt: number, reasons: string) => string;
+    degraded: string;
+    degradedNote: (from: string, to: string) => string;
+    rounds: (count: number) => string;
+    rewrites: (count: number) => string;
+    vetoes: (count: number) => string;
+    labelRounds: string;
+    labelRewrites: string;
+    labelVetoes: string;
+    labelPredictions: string;
+    regime: string;
+    sharpe: string;
+    sharpePlain: string;
+    kelly: string;
+    kellyPlain: string;
+    kellyDetail: (pLow: number, pHigh: number, odds: number) => string;
+    predictions: (count: number, earliest: string) => string;
+    seatTable: string;
+    seatTableHead: readonly [string, string, string];
+    allFlips: string;
+    allConclusion: string;
+    allPredictions: string;
+    predictionMeta: (seat: string, prob: number, due: string) => string;
+    snapshot: (hash: string) => string;
+  };
+  settings: {
+    title: string;
+    primary: string;
+    fallback: string;
+    effort: string;
+    reset: string;
+    close: string;
+  };
+  toast: {
+    copy: string;
+    copied: string;
+  };
+  notify: (verdictName: string) => string;
+}
+
+const zhCN: ShellCopy = {
+  brand: '源策',
+  newSession: '新建会话',
+  newSessionHint: '新建会话 ⌘K',
+  sidebar: {
+    today: '今天',
+    lastWeek: '最近 7 天',
+    earlier: '更早',
+    empty: '还没有会话',
+    status: {
+      grill: '还没开跑',
+      running: '推演中',
+      suspended: '已暂停',
+      go: '可以做',
+      pilot: '先小规模试',
+      watch: '先观望',
+      graveyard: '不建议做',
+      blocked: '被一票否决',
+    },
+  },
+  topbar: {
+    newTitle: '新会话',
+    toDark: '切换到深色主题',
+    toLight: '切换到浅色主题',
+    settings: '模型设置',
+    menu: '展开侧栏',
+    menuClose: '收起侧栏',
+  },
+  composer: {
+    newIdea: '说一个你在犹豫的决定或点子',
+    answering: '回答上面的问题，可以只写几句',
+    stopLoss: '直接写金额，比如 20000',
+    owner: '写负责人的名字',
+    running: '正在推演，大约需要 5 分钟。可以先去做别的，出结果时会通知你',
+    suspended: '推演已暂停，点上面的“继续推演”恢复',
+    blocked: '回答太短，清晰度不够。点“换个说法重来”再答一遍',
+    rerun: '换个前提，再推一次',
+    rerunPrefill: '和上次一样，只是……',
+    send: '发送',
+    newProgress: '↓ 有新进展',
+  },
+  empty: {
+    title: '今天想想什么？',
+    examples: [
+      '社区自习室工作日白天推出 599 元的远程办公工位月卡',
+      '给现有 20 人设计团队上一套 AI 出图流程，替代一半外包',
+      '把门店的会员储值卡改成按月订阅',
+    ],
+  },
+  thread: {
+    steward: '总管',
+    question: (index, total) => `第 ${index}/${total} 问`,
+    clarity: (pct) => `清晰度 ${pct}%`,
+    confirmLead: '我理解的止损线是',
+    confirmed: '✓ 已确认',
+    confirmQuote: (snippet) => `来自你的回答：“${snippet}”`,
+    confirmYes: '对',
+    confirmEdit: '改一下',
+    confirmCancel: '取消',
+    confirmInputLabel: '止损线金额（元）',
+    stopLossAsk: '这件事最多能亏多少钱？写个数字就行',
+    notANumber: '没读到金额，直接写数字就行，比如 20000',
+    ownerAsk: '这件事谁来负责？',
+    ownerMe: '我自己',
+    ready: (members) => `信息齐了，我请 ${members} 位成员来讨论，大约需要 5 分钟。`,
+    restart: '换个说法重来',
+  },
+  process: {
+    phases: {
+      draft: '草稿',
+      grilling: '接需求',
+      anonymizing: '隐去敏感信息',
+      decomposing: '拆解问题',
+      deliberating: '讨论中',
+      veto_review: '检查否决',
+      scoring: '打分中',
+      summarizing: '总管在写结论',
+      issued: '已出结论',
+      suspended: '已暂停',
+    },
+    speaking: '进行中',
+    rewriting: '重写中',
+    waiting: '等待恢复',
+    absent: '这一轮没发言',
+    stance: { support: '支持', conditional: '有条件', oppose: '反对' },
+    veto: '否决',
+    speakingNow: (first, count) => (count === 1 ? `${first}正在发言` : `${first}等 ${count} 位正在发言`),
+    progress: (rounds, done, total) => `第 ${rounds} 轮 · ${done}/${total} 位`,
+    rewrite: (seat, attempt) => `${seat}第 ${attempt} 次回复不完整，已让他重写`,
+    degraded: (seat) => `${seat}原定模型不可用，已换备用`,
+    resumed: (duration) => `暂停了 ${duration}，已继续`,
+    round2: '进入第 2 轮',
+    absentNote: (seat) => `${seat}这一轮没发言`,
+    stewardRow: (members) => `汇总 ${members} 位成员的意见，写出结论`,
+    summary: (rounds, seats) => `讨论了 ${rounds} 轮 · ${seats} 位参与`,
+  },
+  verdict: {
+    names: { go: '可以做', pilot: '先小规模试', watch: '先观望', graveyard: '不建议做', blocked: '被一票否决' },
+    blockedWhy: (seat, reason) => `${seat}否决：${reason}`,
+    score: '综合分',
+    stopLoss: '止损线',
+    allocation: '建议最多投入止损线的',
+    allocationAmount: (amount) => `约 ${amount}`,
+    noScore: '数据不够，没有算分。',
+    noScoreBlocked: '被否决的方案不打分',
+    dissents: '不同意见',
+    noDissents: '没有人反对',
+    flips: (count) => `${count} 位成员给了改主意的条件`,
+    owner: (name) => `负责人 ${name}`,
+    review: (t30, t90) => `${t30}、${t90}复盘`,
+    fullAudit: '完整审计',
+    rerun: '换个前提再推一次',
+    export: '导出',
+    exporting: '导出中…',
+    refFrom: (seats) => `来自 ${seats}`,
+    more: (count) => `展开完整结论（还有 ${count} 句）`,
+    less: '收起完整结论',
+  },
+  suspend: {
+    text: '模型通道全部断开了，推演已暂停，已完成的部分都保留着。',
+    resume: '继续推演',
+    resuming: '正在恢复…',
+  },
+  drawer: {
+    close: '关闭（Esc）',
+    auditTitle: '完整审计',
+    round: (round, attempt) => `第 ${round} 轮 · 第 ${attempt} 次回复`,
+    evidence: '依据',
+    flip: '什么情况下我会改主意',
+    vetoReason: '否决理由',
+    ruleIds: '依据规则',
+    confidence: '信心',
+    model: '模型',
+    channel: '通道',
+    latency: '耗时',
+    tokens: (count) => `${count.toLocaleString('zh-CN')} tokens`,
+    note: '备注',
+    gateNote: (attempt, reasons) => `第 ${attempt} 次回复不完整：${reasons}`,
+    degraded: '降级',
+    degradedNote: (from, to) => `原定 ${from}，已切换到 ${to}`,
+    rounds: (count) => `${count} 轮`,
+    rewrites: (count) => `${count} 次`,
+    vetoes: (count) => `${count} 次`,
+    labelRounds: '轮次',
+    labelRewrites: '重写',
+    labelVetoes: '否决',
+    labelPredictions: '锁定预测',
+    regime: '评分体系',
+    sharpe: '战略夏普',
+    sharpePlain: '风险调整后的回报效率',
+    kelly: '凯利仓位',
+    kellyPlain: '1/4 凯利',
+    kellyDetail: (pLow, pHigh, odds) => `胜率 ${Math.round(pLow * 100)}%–${Math.round(pHigh * 100)}%，赔率 ${odds}`,
+    predictions: (count, earliest) => `${count} 条，最早 ${earliest} 到期`,
+    seatTable: '每个席位的模型与耗时',
+    seatTableHead: ['席位', '模型 · 通道', '耗时'],
+    allFlips: '全部翻转条件',
+    allConclusion: '全部结论句及溯源',
+    allPredictions: '锁定的预测',
+    predictionMeta: (seat, prob, due) => `${seat} · 概率 ${Math.round(prob * 100)}% · ${due}到期`,
+    snapshot: (hash) => `快照 ${hash}`,
+  },
+  settings: {
+    title: '模型设置',
+    primary: '主',
+    fallback: '备',
+    effort: '档位',
+    reset: '恢复默认',
+    close: '关闭',
+  },
+  toast: { copy: '复制', copied: '已复制' },
+  notify: (verdictName) => `结论：${verdictName}`,
+};
+
+/** 繁体和英文由批量任务补进来；现在是空的，调用方回退到简体。 */
+const SHELL_COPY: Record<LocaleCode, Partial<ShellCopy>> = {
+  'zh-CN': zhCN,
+  'zh-TW': {},
+  'en-US': {},
+};
+
+export function shellCopy(locale: LocaleCode = 'zh-CN'): ShellCopy {
+  return { ...zhCN, ...SHELL_COPY[locale] };
+}
+
+/** 外壳固定用简体（design.md 没有语言切换）。 */
+export const copy = shellCopy('zh-CN');
+
+export function seatName(
+  seat: SeatId | string,
+  seats?: readonly Pick<SeatSpec, 'id' | 'name'>[],
+  locale: LocaleCode = 'zh-CN',
+  edition: Edition = 'executive',
+): string {
+  return seatDisplayName(seat, locale, edition, seats);
+}
+
+/** 评分体系的原词 + 白话，原词只在审计视图出现。 */
+const REGIME_TO_SCORING: Record<Regime, ScoringRegimeId> = {
+  cash_cow: 'cashcow',
+  power_law: 'powerlaw',
+  blitz: 'blitz',
+  internal_efficiency: 'efficiency',
+};
+
+export function regimeName(regime: Regime, locale: LocaleCode = 'zh-CN'): string {
+  const plain = UI_COPY[locale].quant.regimes[REGIME_TO_SCORING[regime]];
+  return `${regime}（${plain}）`;
+}
+
+/** 脱敏占位符的小块文字（design.md §6 只定义了“某金额”，其余种类按同类写法补）。 */
+export function maskLabel(placeholder: string): string {
+  const kind = /^\[([A-Z]+)_\d+\]$/.exec(placeholder)?.[1];
+  switch (kind) {
+    case 'AMOUNT':
+      return '某金额';
+    case 'PERSON':
+      return '某人';
+    case 'ORG':
+      return '某机构';
+    case 'EMAIL':
+      return '某邮箱';
+    case 'PHONE':
+      return '某电话';
+    default:
+      return '某编号';
+  }
+}

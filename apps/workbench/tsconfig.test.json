@@ -10,5 +10,5 @@
     "outDir": "build",
     "rootDir": "src"
   },
-  "include": ["src/stopLoss.ts", "src/stopLoss.test.ts", "src/thread.ts", "src/thread.test.ts"]
+  "include": ["src/stopLoss.ts", "src/stopLoss.test.ts", "src/thread.ts", "src/thread.test.ts", "src/plainCopy.ts", "src/plainCopy.test.ts"]
 }

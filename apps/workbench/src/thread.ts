@@ -1,10 +1,14 @@
 import type {
+  AudienceDraft,
+  AudiencePanelSummary,
   AuditReport,
   Edition,
   Locale,
-  SeatRole,
+  SeatId,
+  SeatSpec,
   SeatUtterance,
   ServerEvent,
+  SessionSource,
   SessionState,
   Verdict,
   VerdictOrder,
@@ -23,6 +27,9 @@ export interface SessionSnapshot {
   stopLossCny: number;
   owner: string;
   state: SessionState;
+  source?: SessionSource;
+  seats?: readonly SeatSpec[];
+  audience?: AudienceDraft | null;
   grill: {
     clarity: number;
     nextQuestion: string | null;
@@ -33,16 +40,19 @@ export interface SessionSnapshot {
 
 export interface EventRecord {
   id: number;
-  ev: ServerEvent;
+  ev: ServerEvent<SeatId>;
 }
 
-export type Deltas = Partial<Record<SeatRole, string>>;
+export type Deltas = Partial<Record<SeatId, string>>;
 
 export interface Thread {
   items: ThreadItem[];
   composer: ComposerMode;
   autoRun: boolean;
+  audience: AudiencePanelSummary | null;
 }
+
+export type ThreadModel = Thread;
 
 export type ThreadItem =
   | UserItem
@@ -78,18 +88,21 @@ export interface StopLossItem {
   status: 'proposed' | 'ask' | 'confirmed';
   amount: number | null;
   source: string | null;
+  candidates: number;
 }
 
 export interface OwnerAskItem {
   kind: 'owner_ask';
   id: 'owner' | 'owner:retry';
   retry: boolean;
+  reason: string | null;
 }
 
 export interface ReadyItem {
   kind: 'ready';
   id: 'ready';
   seatTotal: number;
+  clarity: number;
 }
 
 export interface BlockedItem {
@@ -111,13 +124,14 @@ export interface ProcessItem {
   state: SessionState;
   startedAt: number | null;
   endedAt: number | null;
+  pausedAt: number | null;
   rounds: 1 | 2;
   entries: ProcessEntry[];
   seatsDone: number;
   seatTotal: number;
   current:
     | null
-    | { kind: 'seats'; seats: SeatRole[] }
+    | { kind: 'seats'; seats: SeatId[] }
     | { kind: 'phase'; state: SessionState };
 }
 
@@ -125,11 +139,11 @@ export type ProcessEntry = SeatEntry | NoteEntry;
 
 export interface SeatEntry {
   type: 'seat';
-  id: `s:${SeatRole}@${1 | 2}`;
-  seat: SeatRole;
+  id: `s:${SeatId}@${1 | 2}`;
+  seat: SeatId;
   round: 1 | 2;
   status: 'running' | 'rewriting' | 'waiting' | 'done' | 'absent';
-  utterance: SeatUtterance | null;
+  utterance: SeatUtterance<SeatId> | null;
   preview: string | null;
   degradedFrom: string | null;
   latencyMs: number | null;
@@ -139,8 +153,9 @@ export interface NoteEntry {
   type: 'note';
   id: `n:${number}`;
   code: 'rewrite' | 'degraded' | 'resumed' | 'round2' | 'absent' | 'missing_factors';
-  seat?: SeatRole;
+  seat?: SeatId;
   reasons?: string[];
+  uiReasons?: string[];
   from?: string;
   to?: string;
   pausedMs?: number;
@@ -151,22 +166,22 @@ export interface VerdictItem {
   kind: 'verdict';
   id: 'verdict';
   verdict: Verdict;
-  veto: AuditReport['vetoes'][number] | null;
+  veto: AuditReport<SeatId>['vetoes'][number] | null;
   headline: string;
-  reasons: AuditReport['conclusion'];
+  reasons: AuditReport<SeatId>['conclusion'];
   moreCount: number;
   score: number | null;
   stopLossCny: number;
   investPct: number | null;
   investCny: number | null;
-  dissents: VerdictOrder['dissents'];
-  flips: AuditReport['flipThresholds'];
+  dissents: VerdictOrder<SeatId>['dissents'];
+  flips: AuditReport<SeatId>['flipThresholds'];
   owner: string;
-  reviewDates: VerdictOrder['reviewDates'];
+  reviewDates: VerdictOrder<SeatId>['reviewDates'];
   predictionCount: number;
   snapshotHash: string;
-  order: VerdictOrder;
-  audit: AuditReport;
+  order: VerdictOrder<SeatId>;
+  audit: AuditReport<SeatId>;
 }
 
 export interface ErrorItem {
@@ -219,6 +234,7 @@ export function buildThread(
     });
     if (i < n) items.push({ kind: 'user', id: `u:a${i}`, role: 'answer', text: snap.answers[i] });
   }
+  const seatTotal = snap.seats?.length ? snap.seats.length : SEAT_TOTAL;
   let composer: ComposerMode | null = n < 5 ? { mode: 'answer', index: n } : null;
   if (n === 5) {
     const guess = extractStopLoss(snap.answers[4]);
@@ -229,27 +245,30 @@ export function buildThread(
       status: confirmed ? 'confirmed' : guess ? 'proposed' : 'ask',
       amount: confirmed ? snap.stopLossCny : guess?.amount ?? null,
       source: guess?.source ?? null,
+      candidates: guess?.candidates ?? 0,
     });
     if (!confirmed) {
       composer = { mode: 'stop_loss' };
     } else {
-      const bad = codes.includes('owner');
-      items.push({ kind: 'owner_ask', id: 'owner', retry: false });
+      const ownerIdx = codes.indexOf('owner');
+      const bad = ownerIdx >= 0;
+      const ownerReason = bad ? (snap.grill.blockers[ownerIdx] ?? null) : null;
+      items.push({ kind: 'owner_ask', id: 'owner', retry: false, reason: null });
       if (snap.owner) items.push({ kind: 'user', id: 'u:owner', role: 'owner', text: snap.owner });
-      if (snap.owner && bad) items.push({ kind: 'owner_ask', id: 'owner:retry', retry: true });
+      if (snap.owner && bad) items.push({ kind: 'owner_ask', id: 'owner:retry', retry: true, reason: ownerReason });
       if (!snap.owner || bad) {
         composer = { mode: 'owner' };
       } else if (codes.length) {
         items.push({ kind: 'blocked', id: 'blocked', reasons: [...snap.grill.blockers] });
         composer = { mode: 'blocked' };
       } else {
-        items.push({ kind: 'ready', id: 'ready', seatTotal: SEAT_TOTAL });
+        items.push({ kind: 'ready', id: 'ready', seatTotal, clarity: snap.grill.clarity });
       }
     }
   }
 
   const autoRun = !recs.length && snap.state === 'grilling' && items.at(-1)?.kind === 'ready';
-  if (!recs.length) return { items, composer: composer ?? { mode: 'running' }, autoRun };
+  if (!recs.length) return { items, composer: composer ?? { mode: 'running' }, autoRun, audience: null };
 
   const p: ProcessItem = {
     kind: 'process',
@@ -258,40 +277,47 @@ export function buildThread(
     state: 'grilling',
     startedAt: null,
     endedAt: null,
+    pausedAt: null,
     rounds: 1,
     entries: [],
     seatsDone: 0,
-    seatTotal: SEAT_TOTAL,
+    seatTotal,
     current: null,
   };
   const rows = new Map<string, SeatEntry>();
-  const last: Partial<Record<SeatRole, SeatEntry>> = {};
-  const results: Partial<Record<SeatRole, SeatEntry[]>> = {};
+  const last: Partial<Record<SeatId, SeatEntry>> = {};
+  const results: Partial<Record<SeatId, SeatEntry[]>> = {};
   const errors: ErrorItem[] = [];
   let suspended: SuspendedItem | null = null;
   let pausedAt = 0;
   let downReason = '';
   let verdict: VerdictItem | null = null;
+  let audience: AudiencePanelSummary | null = null;
 
   const note = (id: number, code: NoteEntry['code'], extra: Omit<NoteEntry, 'type' | 'id' | 'code'> = {}) => {
     p.entries.push({ type: 'note', id: `n:${id}`, code, ...extra });
   };
-  const result = (seat: SeatRole, row: SeatEntry) => {
+  const result = (seat: SeatId, row: SeatEntry) => {
     (results[seat] ??= []).push(row);
   };
 
   for (const { id, ev } of recs) {
     switch (ev.type) {
+      case 'audience.panel':
+        audience = ev.panel;
+        break;
       case 'state':
         p.startedAt ??= ev.at;
         p.state = ev.to;
         if (ev.to === 'suspended') {
           p.status = 'suspended';
           pausedAt = ev.at;
+          p.pausedAt = ev.at;
           suspended = { kind: 'suspended', id: `suspended:${id}`, reason: downReason };
         }
         if (ev.from === 'suspended') {
           p.status = 'running';
+          p.pausedAt = null;
           suspended = null;
           downReason = '';
           note(id, 'resumed', { pausedMs: ev.at - pausedAt });
@@ -303,6 +329,7 @@ export function buildThread(
         if (ev.to === 'issued') {
           p.status = 'done';
           p.endedAt = ev.at;
+          p.pausedAt = null;
         }
         break;
       case 'seat.start': {
@@ -334,17 +361,22 @@ export function buildThread(
           row.status = 'rewriting';
           result(ev.seat, row);
         }
-        note(id, 'rewrite', { seat: ev.seat, reasons: [...ev.reasons] });
+        note(id, 'rewrite', {
+          seat: ev.seat,
+          reasons: [...ev.reasons],
+          uiReasons: [...(ev.uiReasons ?? ev.reasons)],
+        });
         break;
       }
       case 'channel.degraded': {
         const row = last[ev.seat];
+        const displayReason = ev.userReason ?? ev.reason;
         if (ev.to) {
           if (row) row.degradedFrom = ev.from;
-          note(id, 'degraded', { seat: ev.seat, from: ev.from, to: ev.to });
+          note(id, 'degraded', { seat: ev.seat, from: ev.from, to: ev.to, message: displayReason });
         } else {
           if (row) row.status = 'waiting';
-          downReason = ev.reason;
+          downReason = displayReason;
         }
         break;
       }
@@ -361,11 +393,12 @@ export function buildThread(
         const o = ev.order;
         const a = ev.audit;
         const q = o.quant;
+        if (o.audience) audience = o.audience;
         if (last.steward) {
           last.steward.status = 'done';
           result('steward', last.steward);
         }
-        const seen: Partial<Record<SeatRole, number>> = {};
+        const seen: Partial<Record<SeatId, number>> = {};
         for (const c of a.channels) {
           const idx = (seen[c.seat] ?? -1) + 1;
           seen[c.seat] = idx;
@@ -398,7 +431,7 @@ export function buildThread(
       case 'error': {
         if (ev.code === 'bad_input' || ev.code === 'stale_input') break; // 编排器内部错误，调用方 console.warn
         // ponytail: error 事件没有 seat 字段，按消息前缀取席位名
-        const seat = ev.code === 'seat_failed' ? (ev.message.split(' ')[0] as SeatRole) : null;
+        const seat = ev.code === 'seat_failed' ? (ev.message.split(' ')[0] as SeatId) : null;
         if (seat && last[seat]) {
           last[seat]!.status = 'absent';
           note(id, 'absent', { seat });
@@ -416,6 +449,8 @@ export function buildThread(
     const delta = deltas[r.seat];
     r.preview = r.status === 'running' && delta ? delta.slice(-60) : null;
   }
+  const uniqueSeatsInRun = new Set([...rows.values()].map((r) => r.seat)).size;
+  if (uniqueSeatsInRun > p.seatTotal) p.seatTotal = uniqueSeatsInRun;
   p.seatsDone = [...rows.values()].filter((r) => r.round === p.rounds && r.status === 'done').length;
   const busy = [...rows.values()].filter((r) => r.status === 'running' || r.status === 'rewriting');
   p.current =
@@ -435,6 +470,7 @@ export function buildThread(
   return {
     items,
     autoRun: false,
+    audience,
     composer: verdict ? { mode: 'rerun' } : p.status === 'suspended' ? { mode: 'suspended' } : { mode: 'running' },
   };
 }

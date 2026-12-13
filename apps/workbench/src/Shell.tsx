@@ -1,0 +1,341 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type { ErrorItem } from './thread';
+import { Composer } from './Composer';
+import { DetailDrawer } from './DetailDrawer';
+import { MenuIcon, MoonIcon, SlidersIcon, SunIcon } from './icons';
+import { Settings } from './Settings';
+import { Sidebar } from './Sidebar';
+import { ThreadView } from './ThreadView';
+import { copy } from './shellCopy';
+import { useTheme } from './theme';
+import type { Workbench } from './useWorkbench';
+
+const NEAR_BOTTOM = 120; // design.md §5：距底小于这么多才算“在底部附近”
+
+function useMedia(query: string): boolean {
+  const [matches, setMatches] = useState(() => matchMedia(query).matches);
+  useEffect(() => {
+    const mql = matchMedia(query);
+    const onChange = () => setMatches(mql.matches);
+    onChange();
+    mql.addEventListener('change', onChange);
+    return () => mql.removeEventListener('change', onChange);
+  }, [query]);
+  return matches;
+}
+
+function Toast({ text, onDismiss }: { text: string; onDismiss(): void }) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(onDismiss, 5000);
+    return () => clearTimeout(timer);
+  }, [onDismiss]);
+  return (
+    <div className="toast" role="status">
+      <span className="msg-text">{text}</span>
+      <button
+        className="copy"
+        onClick={() => {
+          void navigator.clipboard?.writeText(text).then(() => {
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1500);
+          });
+        }}
+      >
+        {copied ? copy.toast.copied : copy.toast.copy}
+      </button>
+    </div>
+  );
+}
+
+export function Shell({ wb }: { wb: Workbench }) {
+  const [theme, toggleTheme] = useTheme();
+  const narrow = useMedia('(max-width: 1023px)');
+  const drawerOverlay = useMedia('(max-width: 1439px)');
+  const [sidebarOpen, setSidebarOpen] = useState(() => !matchMedia('(max-width: 1023px)').matches);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [rerunFocusTick, setRerunFocusTick] = useState(0);
+  const [hasNew, setHasNew] = useState(false);
+  const [dismissed, setDismissed] = useState<ReadonlySet<string>>(new Set());
+
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const stickRef = useRef(true);
+  const flipFrom = useRef<{ rect: DOMRect; at: number } | null>(null);
+
+  const isEmpty = wb.view === 'empty';
+  const composerVisible = wb.composer.visible;
+
+  // 断点跨过 1024 时回到各自的默认（design.md §3）
+  useEffect(() => {
+    setSidebarOpen(!narrow);
+  }, [narrow]);
+
+  // 换会话：回到顶部并恢复“跟随底部”
+  useEffect(() => {
+    stickRef.current = true;
+    setHasNew(false);
+    const el = scrollRef.current;
+    if (el) el.scrollTop = 0;
+  }, [wb.currentId]);
+
+  // 只有本来就在底部时才跟随（design.md §5）。内容变高包括新消息和流式文字。
+  useEffect(() => {
+    const content = contentRef.current;
+    if (!content) return;
+    const observer = new ResizeObserver(() => {
+      const el = scrollRef.current;
+      if (el && stickRef.current) el.scrollTop = el.scrollHeight;
+    });
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, []);
+
+  // 不在底部时来了新内容：出现“↓ 有新进展”
+  const progressKey = progressSignature(wb.thread?.items);
+  useEffect(() => {
+    if (!stickRef.current) setHasNew(true);
+  }, [progressKey]);
+
+  const onScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM;
+    stickRef.current = atBottom;
+    if (atBottom) setHasNew(false);
+  };
+
+  const scrollToBottom = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    stickRef.current = true;
+    setHasNew(false);
+  };
+
+  // 空状态 → 会话：同一个 Composer 节点从居中落到底部（design.md §4.9）
+  useLayoutEffect(() => {
+    const from = flipFrom.current;
+    flipFrom.current = null;
+    const node = wrapRef.current;
+    if (!from || !node || performance.now() - from.at > 2000) return;
+    const to = node.getBoundingClientRect();
+    const dx = from.rect.left - to.left;
+    const dy = from.rect.top - to.top;
+    if (!dx && !dy) return;
+    node.style.transition = 'none';
+    node.style.transform = `translate(${dx}px, ${dy}px)`;
+    void node.offsetWidth;
+    node.style.transition = 'transform var(--dur-3) var(--ease-out)';
+    node.style.transform = '';
+  }, [wb.view]);
+
+  const handleRerun = useCallback(() => {
+    setDraft(copy.composer.rerunPrefill);
+    setRerunFocusTick((n) => n + 1);
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!rerunFocusTick) return;
+    const el = inputRef.current;
+    if (!el) return;
+    el.focus();
+    const end = el.value.length;
+    el.setSelectionRange(end, end);
+  }, [rerunFocusTick]);
+
+  const handleSend = () => {
+    const text = draft.trim();
+    if (!text) return;
+    const node = wrapRef.current;
+    if (isEmpty && node) flipFrom.current = { rect: node.getBoundingClientRect(), at: performance.now() };
+    void wb.send(text).then((sent) => {
+      if (sent) setDraft('');
+    });
+  };
+
+  useEffect(() => {
+    if (isEmpty) inputRef.current?.focus();
+  }, [isEmpty, wb.currentId]);
+
+  const wbRef = useRef(wb);
+  wbRef.current = wb;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const current = wbRef.current;
+      if (e.key === 'Escape') {
+        if (settingsOpen) setSettingsOpen(false);
+        else if (current.drawer) current.closeDrawer();
+        else if (narrow && sidebarOpen) setSidebarOpen(false);
+        return;
+      }
+      if (!(e.metaKey || e.ctrlKey)) return;
+      if (e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        current.newSession();
+      } else if (e.key === '\\') {
+        e.preventDefault();
+        setSidebarOpen((open) => !open);
+      }
+    };
+    addEventListener('keydown', onKey);
+    return () => removeEventListener('keydown', onKey);
+  }, [settingsOpen, narrow, sidebarOpen]);
+
+  const dismissError = useCallback((id: string) => {
+    setDismissed((prev) => new Set(prev).add(id));
+  }, []);
+  const errorToasts = (wb.thread?.items.filter((item): item is ErrorItem => item.kind === 'error') ?? []).filter(
+    (item) => !dismissed.has(item.id),
+  );
+
+  const scrimOpen = (wb.drawer !== null && drawerOverlay) || (narrow && sidebarOpen);
+
+  return (
+    <div className="app" data-sidebar={sidebarOpen ? 'open' : 'closed'}>
+      <Sidebar
+        sessions={wb.sessions}
+        currentId={wb.currentId}
+        timerMs={wb.elapsedMs}
+        overlay={narrow && sidebarOpen}
+        onOpen={(id) => {
+          wb.openSession(id);
+          if (narrow) setSidebarOpen(false);
+        }}
+        onNew={() => {
+          wb.newSession();
+          if (narrow) setSidebarOpen(false);
+        }}
+      />
+
+      <main className="main" data-empty={isEmpty} data-composer={composerVisible ? 'on' : 'off'}>
+        <div className="topbar">
+          <button
+            className="icon-btn menu-btn"
+            aria-label={sidebarOpen ? copy.topbar.menuClose : copy.topbar.menu}
+            onClick={() => setSidebarOpen((open) => !open)}
+          >
+            <MenuIcon />
+          </button>
+          <span className="title">{wb.title}</span>
+          <button className="icon-btn" aria-label={theme === 'dark' ? copy.topbar.toLight : copy.topbar.toDark} onClick={toggleTheme}>
+            {theme === 'dark' ? <SunIcon /> : <MoonIcon />}
+          </button>
+          <button className="icon-btn" aria-label={copy.topbar.settings} onClick={() => setSettingsOpen(true)}>
+            <SlidersIcon />
+          </button>
+        </div>
+
+        <div className="scroll" ref={scrollRef} hidden={isEmpty} onScroll={onScroll}>
+          <div className="col" ref={contentRef}>
+            {!isEmpty && wb.thread && (
+              <ThreadView
+                thread={wb.thread}
+                seats={wb.seats}
+                ownerRetryReason={wb.ownerRetryReason}
+                clarity={wb.clarity}
+                elapsedMs={wb.elapsedMs}
+                selectedUtteranceId={wb.drawer?.kind === 'seat' ? wb.drawer.utterance.id : null}
+                resuming={wb.resuming}
+                exporting={wb.exporting}
+                onConfirmStopLoss={wb.confirmStopLoss}
+                onQuickOwner={() => void wb.send(copy.thread.ownerMe).then((sent) => sent && setDraft(''))}
+                onRestart={wb.restartWithSameIdea}
+                onResume={wb.resume}
+                onOpenSeat={wb.openSeat}
+                onOpenAudit={wb.openAudit}
+                onRerun={handleRerun}
+                onExport={wb.exportAudit}
+              />
+            )}
+          </div>
+        </div>
+
+        {isEmpty && <div className="empty-spacer" />}
+        {isEmpty && <h1 className="empty-title">{copy.empty.title}</h1>}
+        {composerVisible && (
+          <div className="composer-wrap" ref={wrapRef}>
+            <div className="inner">
+              <Composer
+                value={draft}
+                onChange={setDraft}
+                onSend={handleSend}
+                placeholder={wb.composer.placeholder}
+                disabled={wb.composer.disabled}
+                busy={wb.composer.busy}
+                inputRef={inputRef}
+              />
+            </div>
+          </div>
+        )}
+        {isEmpty && (
+          <div className="examples">
+            {copy.empty.examples.map((example) => (
+              <button
+                className="ex"
+                key={example}
+                onClick={() => {
+                  setDraft(example);
+                  inputRef.current?.focus();
+                }}
+              >
+                {example}
+              </button>
+            ))}
+          </div>
+        )}
+        {isEmpty && <div className="empty-spacer" />}
+        {!isEmpty && hasNew && (
+          <button className="new-pill" onClick={scrollToBottom}>
+            {copy.composer.newProgress}
+          </button>
+        )}
+      </main>
+
+      <DetailDrawer view={wb.drawer} seats={wb.seats} onClose={wb.closeDrawer} />
+      {scrimOpen && (
+        <div
+          className="scrim"
+          onClick={() => {
+            if (wb.drawer) wb.closeDrawer();
+            else setSidebarOpen(false);
+          }}
+        />
+      )}
+      {settingsOpen && (
+        <Settings
+          bindings={wb.bindings}
+          onChange={wb.updateBinding}
+          onReset={wb.resetBindings}
+          onClose={() => setSettingsOpen(false)}
+        />
+      )}
+      {(wb.toast || errorToasts.length > 0) && (
+        <div className="toasts">
+          {wb.toast && <Toast key={`t:${wb.toast.id}`} text={wb.toast.text} onDismiss={wb.dismissToast} />}
+          {errorToasts.map((item) => (
+            <Toast key={item.id} text={item.message} onDismiss={() => dismissError(item.id)} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 条目集合或流式文字变了就变；只展开过程卡不会变。 */
+function progressSignature(items: ThreadItems | undefined): string {
+  if (!items) return '';
+  return items
+    .map((item) => {
+      if (item.kind !== 'process') return item.id;
+      return `${item.id}:${item.status}:${item.entries
+        .map((entry) => (entry.type === 'seat' ? `${entry.id}:${entry.status}:${entry.preview?.length ?? 0}` : entry.id))
+        .join(',')}`;
+    })
+    .join('|');
+}
+
+type ThreadItems = NonNullable<Workbench['thread']>['items'];
