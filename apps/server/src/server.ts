@@ -4,10 +4,10 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import type { AddressInfo } from 'node:net';
-import { evaluateProblemCharter } from '@arkhe/core-engine';
+import { evaluateProblemCharter, validateSeatModelBinding } from '@arkhe/core-engine';
 import { initOrchestration, step, type OrchestrationInput } from '@arkhe/core-engine/orchestrator';
 import type { ChannelBinding, ChannelId, Edition, Locale, SeatCallRequest, SeatChannel, SeatRole, ServerEvent } from '@arkhe/shared-contracts';
-import { AllChannelsDownError, CassetteChannel, ClaudeCliChannel, DshChannel, Router, type CaseFixture } from '@arkhe/seat-runtime';
+import { AllChannelsDownError, CassetteChannel, ClaudeCliChannel, DshChannel, MODEL_CHANNEL, Router, type CaseFixture, type SeatModelChoice } from '@arkhe/seat-runtime';
 import { Store, type SessionRow } from './store.js';
 
 const EDITIONS: readonly Edition[] = ['executive', 'spark'];
@@ -64,21 +64,24 @@ export function createApp(o: AppOptions): Server {
 
   async function call(sid: string, req: SeatCallRequest) {
     const b = bindings.find(x => x.role === req.seat)!;
+    const choice = store.get(sid)!.seatModels[req.seat];
+    // 自选了模型的席位，主通道按主模型算；主模型没有通道（如 gemini-4-neon）时写主模型名。
+    const from = choice ? MODEL_CHANNEL[choice.primaryModel] ?? choice.primaryModel : b.primary;
     const base = { seat: req.seat, round: req.round, attempt: req.attempt } as const;
-    record(sid, { type: 'seat.start', seat: req.seat, round: req.round, channel: b.primary });
+    record(sid, { type: 'seat.start', seat: req.seat, round: req.round, channel: from });
     try {
       // ponytail: seat.delta 只推实时流、不落库，断线续传看不到中间增量，只看到 seat.done。
-      const { result, degradedFrom } = await router.call(req, abort.signal, text => publish(sid, null, { type: 'seat.delta', seat: req.seat, text }));
+      const { result, degradedFrom } = await router.call(req, abort.signal, text => publish(sid, null, { type: 'seat.delta', seat: req.seat, text }), choice);
       if (degradedFrom) {
-        const reason = router.health().find(h => h.id === b.primary)?.lastError ?? `${b.primary} unavailable`;
-        record(sid, { type: 'channel.degraded', seat: req.seat, from: b.primary, to: result.channel, reason });
+        const reason = router.health().find(h => h.id === from)?.lastError ?? `${from} unavailable`;
+        record(sid, { type: 'channel.degraded', seat: req.seat, from, to: result.channel, reason });
       }
       drive(sid, { type: 'seat_result', ...base, result, ...(degradedFrom ? { degradedFrom } : {}), now: now() });
     } catch (e: any) {
       if (abort.signal.aborted) return;
       const down = e instanceof AllChannelsDownError;
       const reason = down ? e.errors.join('; ') : String(e?.message ?? e);
-      if (down) record(sid, { type: 'channel.degraded', seat: req.seat, from: b.primary, to: null, reason });
+      if (down) record(sid, { type: 'channel.degraded', seat: req.seat, from, to: null, reason });
       // 该席位所有通道都失败就挂起（保留已完成发言，等用户 resume），不按缺席继续，
       // 否则断网时会把后面几个席位全记成缺席。
       drive(sid, { type: 'seat_failed', ...base, reason, allChannelsOpen: down, now: now() });
@@ -110,8 +113,9 @@ export function createApp(o: AppOptions): Server {
       const b = await body(req);
       if (!EDITIONS.includes(b.edition) || !LOCALES.includes(b.locale)) throw new HttpError(400, 'edition / locale invalid');
       const idea = text(b.idea, 'idea');
+      const seatModels = parseSeatModels(b.seatModels);
       const id = randomUUID();
-      store.create({ id, edition: b.edition, locale: b.locale, idea, stopLossCny: 0, owner: '' });
+      store.create({ id, edition: b.edition, locale: b.locale, idea, stopLossCny: 0, owner: '', seatModels });
       return json(201, { id, state: 'grilling' });
     }
     if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/grill$/))) {
@@ -209,6 +213,21 @@ export function createApp(o: AppOptions): Server {
     for (const sid of store.active()) for (const p of Object.values(store.get(sid)!.orch!.pending)) if (p) void call(sid, p.req);
   });
   return server;
+}
+
+/** 席位面板的自选模型：键必须是席位，值必须过白名单；只拷贝已知字段。 */
+function parseSeatModels(v: unknown): Partial<Record<SeatRole, SeatModelChoice>> {
+  if (v === undefined) return {};
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new HttpError(400, 'seatModels must be an object');
+  const out: Partial<Record<SeatRole, SeatModelChoice>> = {};
+  for (const [seat, c] of Object.entries(v as Record<string, any>)) {
+    if (!SEATS.includes(seat as SeatRole)) throw new HttpError(400, `seatModels: unknown seat ${seat}`);
+    const choice = { primaryModel: c?.primaryModel, fallbackModel: c?.fallbackModel, effort: c?.effort };
+    const errors = validateSeatModelBinding(choice);
+    if (errors.length) throw new HttpError(400, `seatModels.${seat}: ${errors.join('; ')}`);
+    out[seat as SeatRole] = choice;
+  }
+  return out;
 }
 
 function safeEqual(a: string, b: string) {

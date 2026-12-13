@@ -72,16 +72,16 @@ export interface AuditReport {
 }
 export type ServerEvent =
   | { type: 'state'; from: SessionState; to: SessionState; at: number }
-  | { type: 'seat.start'; seat: SeatRole; round: number; channel: ChannelId }
+  | { type: 'seat.start'; seat: SeatRole; round: number; channel: ChannelId | SeatModelId } // 主模型没有通道时是模型名
   | { type: 'seat.delta'; seat: SeatRole; text: string }
   | { type: 'seat.done'; utterance: SeatUtterance }
   | { type: 'gate.reject'; seat: SeatRole; attempt: number; reasons: string[] }
-  | { type: 'channel.degraded'; seat: SeatRole; from: ChannelId; to: ChannelId | null; reason: string }
+  | { type: 'channel.degraded'; seat: SeatRole; from: ChannelId | SeatModelId; to: ChannelId | null; reason: string }
   | { type: 'verdict'; order: VerdictOrder; audit: AuditReport }
   | { type: 'error'; code: string; message: string };
 
 /* HTTP API（127.0.0.1，请求头必须带 X-Arkhe-Token）
-POST /api/sessions                    {edition, locale, idea}  → {id, state}
+POST /api/sessions                    {edition, locale, idea, seatModels?: {[SeatRole]: {primaryModel, fallbackModel, effort}}} → {id, state}
 POST /api/sessions/:id/grill          {answer}                 → {clarity, nextQuestion | null, blockers: string[]}
 POST /api/sessions/:id/run                                     → 202
 POST /api/sessions/:id/resume                                  → 202（从 suspended 继续）

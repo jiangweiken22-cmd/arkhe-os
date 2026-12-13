@@ -47,6 +47,7 @@ import {
   validateRsiCandidatePatch,
 } from '@arkhe/core-engine';
 import { UI_COPY } from './uiCopy';
+import { LivePanel } from './LivePanel';
 
 const HAT_META: Array<{ id: ThinkingHatColor; color: string; label: Record<LocaleCode, string>; focus: Record<LocaleCode, string> }> = [
   { id: 'white', color: '#e2e8f0', label: { 'zh-CN': '白帽 · 纯事实底账', 'zh-TW': '白帽 · 純事實底帳', 'en-US': 'White · Pure Facts' }, focus: { 'zh-CN': '仅允许引用联网实测报价、社媒原帖与公司现金余额，严禁主观看法。', 'zh-TW': '僅允許引用聯網實測報價、社群原帖與公司現金餘額，嚴禁主觀看法。', 'en-US': 'Strictly verified quotes, scraped user posts, and cash ledger balances only.' } },
@@ -526,6 +527,15 @@ export function App() {
           </div>
 
           <div className="col-stack">
+            <LivePanel
+              copy={ui.live[edition]}
+              edition={edition}
+              locale={locale}
+              ideaTitle={ideaTitle}
+              maxLoss={maxLoss}
+              dedicatedOwner={dedicatedOwner}
+              seatBindings={seatBindings}
+            />
             <section className="panel">
               <div className="panel-head">
                 <div className="panel-title">

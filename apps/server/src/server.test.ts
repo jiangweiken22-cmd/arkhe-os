@@ -13,8 +13,9 @@ const fixtures: CaseFixture[] = ['golden', 'adversarial'].flatMap(d =>
   readdirSync(root + d).filter(f => f.endsWith('.json')).sort().map(f => JSON.parse(readFileSync(`${root}${d}/${f}`, 'utf8'))));
 const TOKEN = 't'.repeat(64);
 
-async function boot(ch: SeatChannel, store = new Store()) {
-  const app = createApp({ store, router: new Router(new Map<ChannelId, SeatChannel>([['claude-cli', ch]]), DEFAULT_BINDINGS), token: TOKEN });
+async function boot(ch: SeatChannel | Map<ChannelId, SeatChannel>, store = new Store()) {
+  const channels = ch instanceof Map ? ch : new Map<ChannelId, SeatChannel>([['claude-cli', ch]]);
+  const app = createApp({ store, router: new Router(channels, DEFAULT_BINDINGS), token: TOKEN });
   await new Promise<void>(r => app.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${(app.address() as AddressInfo).port}`;
   const api = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
@@ -156,4 +157,31 @@ test('服务重启：运行中会话自动重发 pending 调用并出裁决', as
     const v = evs.at(-1)![1];
     assert.ok(v.type === 'verdict' && v.order.verdict === 'go');
   } finally { await b.close(); }
+});
+
+test('会话自选模型：白名单外 400；选 deepseek-flash 的席位走 dsh，主模型无通道时降级事件写模型名', async () => {
+  const f = fixtures.find(x => x.id === 'golden-01-go')!;
+  const s = await boot(new Map<ChannelId, SeatChannel>([['claude-cli', new CassetteChannel(f)], ['dsh', new CassetteChannel(f, 'dsh')]]));
+  try {
+    const bad = await s.api('POST', '/api/sessions', { edition: f.edition, locale: f.locale, idea: f.idea, seatModels: { ceo: { primaryModel: 'gpt-6', fallbackModel: 'claude-opus-5-5', effort: 'max' } } });
+    assert.equal(bad.status, 400);
+    assert.equal((await s.api('POST', '/api/sessions', { edition: f.edition, locale: f.locale, idea: f.idea, seatModels: { boss: {} } })).status, 400);
+
+    const { body: { id } } = await s.api('POST', '/api/sessions', {
+      edition: f.edition, locale: f.locale, idea: f.idea,
+      seatModels: {
+        ceo: { primaryModel: 'deepseek-account/deepseek-flash', fallbackModel: 'claude-opus-5-5', effort: 'max' },
+        hrd: { primaryModel: 'gemini-4-neon', fallbackModel: 'claude-opus-5-5', effort: 'xhigh' },
+      },
+    });
+    for (const answer of f.grillAnswers) await s.api('POST', `/api/sessions/${id}/grill`, { answer });
+    await s.api('POST', `/api/sessions/${id}/grill`, { stopLossCny: f.stopLossCny, owner: f.owner });
+    await s.api('POST', `/api/sessions/${id}/run`);
+    const evs = (await s.events(id, e => e.type === 'verdict')).map(([, e]) => e);
+    assert.ok(evs.some(e => e.type === 'seat.start' && e.seat === 'ceo' && e.channel === 'dsh'));
+    assert.ok(evs.some(e => e.type === 'channel.degraded' && e.seat === 'hrd' && e.from === 'gemini-4-neon' && e.to === 'claude-cli'));
+    const v = evs.at(-1)!;
+    assert.ok(v.type === 'verdict' && v.order.verdict === 'go');
+    assert.equal(v.audit.channels.find(c => c.seat === 'ceo')?.channel, 'dsh');
+  } finally { await s.close(); }
 });

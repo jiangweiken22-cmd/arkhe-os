@@ -23,3 +23,12 @@
 
 - **claude-cli → dsh 的单通道降级（`to: "dsh"`）没有录到**，因为 DSH 8326 网关没有起来。这条路径目前只有 `apps/server/src/server.test.ts` 里的回放测试覆盖。网关恢复后重跑：先断 `claude-cli`，确认 `channel.degraded.to === "dsh"` 且会话能出裁决。
 - real-01 的 `dissents` 里有一条 `intl_trade_legal` 的“未触碰红线、不行使否决”，看起来是正常意见被归成了异议，值得在 orchestrator 里查一下归类规则。
+
+## workbench 实时面板验收（`apps/workbench/src/LivePanel.tsx`）
+
+截图：`workbench-live-panel.jpg`。浏览器：chrome-devtools 驱动的真实 Chrome，页面 `http://127.0.0.1:5178`。
+
+- 回放服务端（`ARKHE_CASSETTE=golden-01-go.json`）：面板里依次完成创建会话、5 道 Grill Me 题，清晰度到 100%，开始推演，共 27 条事件，裁决为“放行”。席位面板的自选模型随会话一起提交：`hrd` 主模型选的是 deepseek-flash，回放里没有 dsh 通道，所以降级到 claude-cli，同样的降级也出现在 CTO（gemini-4-neon）和总管（gemini-carbon-max）上。
+- 真实服务端，`claude` 移出 PATH：事件为 `CEO 战略官: claude-cli → 全部通道不可用`，状态转 `suspended`，面板出现“恢复推演”按钮。
+- 恢复 PATH 重启服务端，在面板里换上新令牌后点击“恢复推演”：真实 claude-cli 跑完全部席位，共 33 条事件，裁决为“观察”，量化分 46.0，22 条预测。
+- 成人版、少年版各三种语言共 6 套文案逐一切换核对过，控制台没有错误。
