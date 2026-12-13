@@ -1,0 +1,588 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light" data-edition="executive">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>源策 · M2 外壳视觉基准</title>
+<style>
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+
+  /* 背景层级：app 是侧栏和页面底，main 是阅读区，raised 用于卡片、输入框、抽屉，sunken 用于用户气泡和内嵌块 */
+  --bg-app: #f6f6f4;
+  --bg-main: #ffffff;
+  --bg-raised: #ffffff;
+  --bg-sunken: #f1f1ee;
+  --bg-hover: rgba(20, 20, 18, 0.045);
+  --bg-active: rgba(20, 20, 18, 0.08);
+  --scrim: rgba(20, 20, 18, 0.28);
+
+  /* 文字层级（在 --bg-main 上都达到 WCAG AA 4.5:1） */
+  --fg-1: #1b1b19; /* 正文、标题 */
+  --fg-2: #4f4f4a; /* 次要说明 */
+  --fg-3: #6b6b65; /* 元信息、时间、计数 */
+  --fg-on-accent: #ffffff;
+
+  --line: rgba(20, 20, 18, 0.08);
+  --line-strong: rgba(20, 20, 18, 0.16);
+
+  /* 唯一强调色：主按钮、链接、焦点环、推演中状态 */
+  --accent: #3355e0;
+  --accent-hover: #2846c4;
+  --accent-soft: rgba(51, 85, 224, 0.10);
+  --focus-ring: 0 0 0 2px var(--bg-main), 0 0 0 4px rgba(51, 85, 224, 0.45);
+
+  /* 结论色：只用于结论标题、状态点、立场标签 */
+  --v-go: #1d8049;        --v-go-soft: rgba(29, 128, 73, 0.10);
+  --v-pilot: #1f7a8a;     --v-pilot-soft: rgba(31, 122, 138, 0.10);
+  --v-watch: #9a6110;     --v-watch-soft: rgba(154, 97, 16, 0.10);
+  --v-graveyard: #6b6b65; --v-graveyard-soft: rgba(107, 107, 101, 0.10);
+  --v-veto: #cf3434;      --v-veto-soft: rgba(207, 52, 52, 0.08);
+
+  /* 阴影：只给浮层用，卡片靠边框分层 */
+  --shadow-sm: 0 1px 2px rgba(20, 20, 18, 0.05);
+  --shadow-md: 0 1px 3px rgba(20, 20, 18, 0.05), 0 8px 24px rgba(20, 20, 18, 0.07);
+  --shadow-lg: 0 2px 6px rgba(20, 20, 18, 0.06), 0 18px 48px rgba(20, 20, 18, 0.12);
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg-app: #141413;
+  --bg-main: #1b1b1a;
+  --bg-raised: #222220;
+  --bg-sunken: #2a2a28;
+  --bg-hover: rgba(255, 255, 250, 0.05);
+  --bg-active: rgba(255, 255, 250, 0.09);
+  --scrim: rgba(0, 0, 0, 0.5);
+
+  --fg-1: #ecece8;
+  --fg-2: #b4b4ae;
+  --fg-3: #8f8f88;
+  --fg-on-accent: #ffffff;
+
+  --line: rgba(255, 255, 250, 0.08);
+  --line-strong: rgba(255, 255, 250, 0.16);
+
+  --accent: #7b93ff;
+  --accent-hover: #93a7ff;
+  --accent-soft: rgba(123, 147, 255, 0.14);
+  --focus-ring: 0 0 0 2px var(--bg-main), 0 0 0 4px rgba(123, 147, 255, 0.55);
+
+  --v-go: #4cc386;        --v-go-soft: rgba(76, 195, 134, 0.13);
+  --v-pilot: #4fbccc;     --v-pilot-soft: rgba(79, 188, 204, 0.13);
+  --v-watch: #e0a34a;     --v-watch-soft: rgba(224, 163, 74, 0.13);
+  --v-graveyard: #9a9a93; --v-graveyard-soft: rgba(154, 154, 147, 0.13);
+  --v-veto: #f06a6a;      --v-veto-soft: rgba(240, 106, 106, 0.12);
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-md: 0 1px 3px rgba(0, 0, 0, 0.3), 0 8px 24px rgba(0, 0, 0, 0.35);
+  --shadow-lg: 0 2px 6px rgba(0, 0, 0, 0.35), 0 18px 48px rgba(0, 0, 0, 0.5);
+}
+
+:root {
+  /* 字体：系统 UI 字体，中文优先苹方，Windows 落到微软雅黑 */
+  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "PingFang TC",
+    "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+
+  /* 字号阶梯（px / 行高） */
+  --fs-11: 11px; /* 徽标、计数 */
+  --fs-12: 12px; /* 元信息 */
+  --fs-13: 13px; /* 侧栏、过程卡行、按钮 */
+  --fs-14: 14px; /* 抽屉正文、卡片正文 */
+  --fs-15: 15px; /* 对话正文（默认） */
+  --fs-18: 18px; /* 抽屉标题 */
+  --fs-22: 22px; /* 裁决结论 */
+  --fs-28: 28px; /* 空状态标题、关键数字 */
+  --lh-tight: 1.25;
+  --lh-ui: 1.45;
+  --lh-body: 1.7; /* 中文正文 */
+
+  --fw-regular: 400;
+  --fw-medium: 500;
+  --fw-semibold: 600;
+
+  /* 间距阶梯：4 的倍数 */
+  --sp-1: 4px;  --sp-2: 8px;  --sp-3: 12px; --sp-4: 16px;
+  --sp-5: 20px; --sp-6: 24px; --sp-8: 32px; --sp-10: 40px; --sp-12: 48px;
+
+  /* 圆角 */
+  --r-xs: 4px;    /* 标签 */
+  --r-sm: 6px;    /* 侧栏项、小按钮 */
+  --r-md: 10px;   /* 卡片 */
+  --r-lg: 16px;   /* 输入框、用户气泡 */
+  --r-full: 999px;
+
+  /* 动效 */
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+  --dur-1: 120ms; /* hover、颜色 */
+  --dur-2: 180ms; /* 展开收起、淡入 */
+  --dur-3: 260ms; /* 抽屉滑入 */
+
+  /* 布局 */
+  --w-sidebar: 260px;
+  --w-thread: 760px;
+  --w-drawer: 420px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root { --dur-1: 0ms; --dur-2: 0ms; --dur-3: 0ms; }
+}
+
+body {
+  font-family: var(--font-ui);
+  font-size: var(--fs-15);
+  line-height: var(--lh-body);
+  color: var(--fg-1);
+  background: var(--bg-app);
+  -webkit-font-smoothing: antialiased;
+}
+.num { font-variant-numeric: tabular-nums; } /* 金额、分数、计时、比例一律加 */
+
+
+/* ---------- 组件样式（mock 用，M4 可照搬） ---------- */
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; padding: 0; }
+button:focus-visible, textarea:focus-visible, [tabindex]:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+svg { display: block; }
+
+.app { display: grid; grid-template-columns: var(--w-sidebar) 1fr auto; height: 100vh; overflow: hidden; }
+
+/* Sidebar */
+.sidebar { background: var(--bg-app); display: flex; flex-direction: column; padding: var(--sp-3) var(--sp-2); gap: var(--sp-1); overflow-y: auto; }
+.sb-head { display: flex; align-items: center; justify-content: space-between; height: 36px; padding: 0 var(--sp-3) 0 var(--sp-3); margin-bottom: var(--sp-2); }
+.brand { font-size: var(--fs-13); font-weight: var(--fw-semibold); letter-spacing: .02em; }
+.icon-btn { width: 28px; height: 28px; border-radius: var(--r-sm); display: grid; place-items: center; color: var(--fg-2); transition: background var(--dur-1); }
+.icon-btn:hover { background: var(--bg-hover); color: var(--fg-1); }
+.group { font-size: var(--fs-11); color: var(--fg-3); letter-spacing: .02em; padding: var(--sp-3) var(--sp-3) var(--sp-1); }
+.item { display: flex; align-items: center; gap: var(--sp-2); height: 34px; padding: 0 var(--sp-3); border-radius: var(--r-sm); font-size: var(--fs-13); line-height: var(--lh-tight); color: var(--fg-1); text-align: left; width: 100%; transition: background var(--dur-1); }
+.item:hover { background: var(--bg-hover); }
+.item.on { background: var(--bg-active); font-weight: var(--fw-medium); }
+.item .t { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.item .timer { font-size: var(--fs-11); color: var(--fg-3); }
+.dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.dot.grill { border: 1.5px solid var(--fg-3); }
+.dot.running { background: var(--accent); animation: breathe 1.6s var(--ease-in-out) infinite; }
+.dot.suspended { border: 1.5px solid var(--v-watch); }
+.dot.go { background: var(--v-go); } .dot.pilot { background: var(--v-pilot); }
+.dot.watch { background: var(--v-watch); } .dot.graveyard { background: var(--v-graveyard); }
+.dot.blocked { background: var(--v-veto); }
+@keyframes breathe { 0%,100% { opacity: .4 } 50% { opacity: 1 } }
+
+/* Main */
+.main { background: var(--bg-main); display: flex; flex-direction: column; min-width: 0; position: relative; }
+.topbar { height: 48px; flex: none; display: flex; align-items: center; gap: var(--sp-2); padding: 0 var(--sp-4); }
+.topbar .title { flex: 1; min-width: 0; font-size: var(--fs-13); color: var(--fg-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.seg { display: inline-flex; padding: 2px; border-radius: var(--r-sm); background: var(--bg-sunken); font-size: var(--fs-12); }
+.seg button { padding: 3px 10px; border-radius: 4px; color: var(--fg-2); }
+.seg button.on { background: var(--bg-raised); color: var(--fg-1); box-shadow: var(--shadow-sm); }
+.scroll { flex: 1; overflow-y: auto; }
+.col { max-width: var(--w-thread); margin: 0 auto; padding: var(--sp-6) var(--sp-6) 180px; }
+.composer-wrap { position: absolute; left: 0; right: 0; bottom: 0; padding: 0 var(--sp-6) var(--sp-5); background: linear-gradient(to bottom, transparent, var(--bg-main) 28px); }
+.composer-wrap .inner { max-width: calc(var(--w-thread) - 2 * var(--sp-6)); margin: 0 auto; padding-top: var(--sp-8); }
+
+/* Composer */
+.composer { background: var(--bg-raised); border: 1px solid var(--line-strong); border-radius: var(--r-lg); box-shadow: var(--shadow-sm); padding: var(--sp-3) var(--sp-3) var(--sp-2) var(--sp-4); display: flex; align-items: flex-end; gap: var(--sp-2); transition: box-shadow var(--dur-1), border-color var(--dur-1); }
+.composer:focus-within { border-color: transparent; box-shadow: var(--focus-ring); }
+.composer textarea { flex: 1; border: 0; outline: 0; resize: none; background: transparent; color: var(--fg-1); font: inherit; font-size: var(--fs-15); line-height: 1.55; min-height: 24px; max-height: calc(1.55em * 8); padding: 2px 0 6px; }
+.composer textarea::placeholder { color: var(--fg-3); }
+.send { width: 28px; height: 28px; border-radius: 50%; background: var(--accent); color: var(--fg-on-accent); display: grid; place-items: center; flex: none; transition: background var(--dur-1), opacity var(--dur-1); }
+.send:hover { background: var(--accent-hover); }
+.send[disabled] { opacity: .35; cursor: default; }
+.composer.busy { background: var(--bg-sunken); box-shadow: none; }
+
+/* Messages */
+.msg { margin: 0 0 var(--sp-6); animation: enter var(--dur-2) var(--ease-out); }
+@keyframes enter { from { opacity: 0; transform: translateY(4px) } to { opacity: 1; transform: none } }
+.meta { font-size: var(--fs-12); line-height: var(--lh-ui); color: var(--fg-3); margin-bottom: var(--sp-1); }
+.meta .num { margin-left: 2px; }
+.bot p { margin: 0 0 var(--sp-2); }
+.user { display: flex; justify-content: flex-end; }
+.user .bubble { max-width: 85%; background: var(--bg-sunken); border-radius: var(--r-lg); padding: var(--sp-3) var(--sp-4); font-size: var(--fs-15); line-height: var(--lh-body); }
+.fold { font-size: var(--fs-13); color: var(--fg-3); margin: calc(-1 * var(--sp-3)) 0 var(--sp-6); display: flex; align-items: center; gap: var(--sp-2); }
+.fold::before, .fold::after { content: ""; height: 1px; background: var(--line); flex: 1; }
+
+.card { background: var(--bg-raised); border: 1px solid var(--line-strong); border-radius: var(--r-md); }
+
+/* 确认片 */
+.confirm { padding: var(--sp-4); margin-top: var(--sp-2); }
+.confirm .lead { font-size: var(--fs-14); color: var(--fg-2); }
+.confirm .big { font-size: var(--fs-22); font-weight: var(--fw-semibold); line-height: var(--lh-tight); margin: 2px 0 var(--sp-1); }
+.confirm .big .ok { font-size: var(--fs-15); color: var(--fg-3); font-weight: var(--fw-regular); margin-left: var(--sp-2); }
+.confirm .quote { font-size: var(--fs-13); color: var(--fg-3); }
+.btn { height: 30px; padding: 0 var(--sp-3); border-radius: var(--r-sm); font-size: var(--fs-13); display: inline-flex; align-items: center; gap: 6px; transition: background var(--dur-1), border-color var(--dur-1); }
+.btn.primary { background: var(--accent); color: var(--fg-on-accent); }
+.btn.primary:hover { background: var(--accent-hover); }
+.btn.ghost { border: 1px solid var(--line-strong); color: var(--fg-1); }
+.btn.ghost:hover { background: var(--bg-hover); }
+.row { display: flex; gap: var(--sp-2); align-items: center; flex-wrap: wrap; }
+.quick { margin-top: var(--sp-2); }
+
+/* ProcessCard */
+.process { margin-bottom: var(--sp-6); overflow: hidden; }
+.p-head { width: 100%; height: 40px; display: flex; align-items: center; gap: var(--sp-2); padding: 0 var(--sp-4); font-size: var(--fs-13); color: var(--fg-2); text-align: left; }
+.p-head:hover { background: var(--bg-hover); }
+.p-head .grow { flex: 1; }
+.p-head .chev { color: var(--fg-3); transition: transform var(--dur-2) var(--ease-in-out); }
+.process.open .p-head .chev { transform: rotate(90deg); }
+.check { color: var(--v-go); }
+.spin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--accent-soft); border-top-color: var(--accent); animation: spin .9s linear infinite; flex: none; }
+@keyframes spin { to { transform: rotate(360deg) } }
+.p-body { display: grid; grid-template-rows: 0fr; transition: grid-template-rows var(--dur-2) var(--ease-in-out); }
+.process.open .p-body { grid-template-rows: 1fr; }
+.p-body > div { overflow: hidden; }
+.p-list { border-top: 1px solid var(--line); padding: var(--sp-1) 0; }
+.seat { display: grid; grid-template-columns: 112px 58px 1fr auto; align-items: center; gap: var(--sp-3); height: 36px; padding: 0 var(--sp-4); font-size: var(--fs-13); line-height: var(--lh-tight); width: 100%; text-align: left; }
+.seat:hover { background: var(--bg-hover); }
+.seat.sel { background: var(--accent-soft); }
+.seat .claim { color: var(--fg-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.seat .ms { color: var(--fg-3); font-size: var(--fs-12); }
+.sys { padding: 0 var(--sp-4) 0 calc(var(--sp-4) + 112px + var(--sp-3)); height: 28px; display: flex; align-items: center; font-size: var(--fs-12); color: var(--fg-3); }
+.sys::before { content: "·"; margin-right: 6px; }
+.stance { height: 20px; display: inline-flex; align-items: center; justify-content: center; padding: 0 6px; border-radius: var(--r-xs); font-size: var(--fs-11); white-space: nowrap; justify-self: start; }
+.s-support { color: var(--v-go); background: var(--v-go-soft); }
+.s-conditional { color: var(--v-watch); background: var(--v-watch-soft); }
+.s-oppose { color: var(--v-veto); background: var(--v-veto-soft); }
+.s-veto { color: #fff; background: var(--v-veto); }
+
+/* VerdictCard */
+.verdict { padding: var(--sp-6); margin-bottom: var(--sp-6); animation: enter var(--dur-2) var(--ease-out); }
+.verdict.blocked { border-color: var(--v-veto); box-shadow: inset 3px 0 0 var(--v-veto); }
+.v-line { display: flex; align-items: baseline; gap: var(--sp-3); flex-wrap: wrap; margin-bottom: var(--sp-3); }
+.v-word { font-size: var(--fs-22); font-weight: var(--fw-semibold); line-height: var(--lh-tight); }
+.v-go { color: var(--v-go); } .v-pilot { color: var(--v-pilot); } .v-watch { color: var(--v-watch); }
+.v-graveyard { color: var(--v-graveyard); } .v-blocked { color: var(--v-veto); }
+.v-why { font-size: var(--fs-15); }
+.reason p { margin: 0 0 var(--sp-2); }
+.ref { font-size: 10px; vertical-align: super; color: var(--accent); margin-left: 1px; cursor: pointer; font-variant-numeric: tabular-nums; }
+.more { font-size: var(--fs-13); color: var(--accent); }
+.more:hover { text-decoration: underline; }
+.nums { display: grid; grid-template-columns: repeat(3, 1fr); margin: var(--sp-5) 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.nums > div { padding: var(--sp-4) var(--sp-4) var(--sp-4) 0; }
+.nums > div + div { border-left: 1px solid var(--line); padding-left: var(--sp-4); }
+.n-label { font-size: var(--fs-12); color: var(--fg-3); line-height: var(--lh-ui); }
+.n-val { font-size: var(--fs-28); line-height: 1.2; font-weight: var(--fw-medium); letter-spacing: -.01em; }
+.n-val small { font-size: var(--fs-14); color: var(--fg-3); font-weight: var(--fw-regular); margin-left: 2px; }
+.n-sub { font-size: var(--fs-12); color: var(--fg-3); }
+.h { font-size: var(--fs-13); font-weight: var(--fw-semibold); margin: 0 0 var(--sp-2); }
+.dissent { border-left: 2px solid var(--line-strong); padding-left: var(--sp-3); font-size: var(--fs-14); color: var(--fg-2); margin-bottom: var(--sp-4); }
+.dissent b { color: var(--fg-1); font-weight: var(--fw-medium); }
+.flip-toggle { font-size: var(--fs-13); color: var(--fg-2); display: inline-flex; align-items: center; gap: 4px; }
+.flip-toggle:hover { color: var(--fg-1); }
+.v-foot { margin-top: var(--sp-5); padding-top: var(--sp-4); border-top: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); flex-wrap: wrap; }
+.v-foot .who { font-size: var(--fs-12); color: var(--fg-3); }
+
+/* 挂起提示条 */
+.suspend { display: flex; align-items: center; gap: var(--sp-3); min-height: 44px; padding: var(--sp-2) var(--sp-3) var(--sp-2) var(--sp-4); background: var(--v-watch-soft); box-shadow: inset 3px 0 0 var(--v-watch); border-radius: var(--r-sm); margin-bottom: var(--sp-2); font-size: var(--fs-14); }
+.suspend .grow { flex: 1; }
+.suspend-why { font-size: var(--fs-12); color: var(--fg-3); margin: 0 0 var(--sp-4) var(--sp-4); }
+
+/* Drawer */
+.drawer { width: var(--w-drawer); background: var(--bg-raised); border-left: 1px solid var(--line); display: flex; flex-direction: column; overflow: hidden; transition: width var(--dur-3) var(--ease-out); }
+.drawer.closed { width: 0; border-left: 0; }
+.d-head { height: 56px; flex: none; display: flex; align-items: center; gap: var(--sp-2); padding: 0 var(--sp-3) 0 var(--sp-6); border-bottom: 1px solid var(--line); min-width: var(--w-drawer); }
+.d-head .t { flex: 1; font-size: var(--fs-18); font-weight: var(--fw-semibold); }
+.d-body { flex: 1; overflow-y: auto; padding: var(--sp-6); font-size: var(--fs-14); line-height: var(--lh-body); min-width: var(--w-drawer); }
+.d-body .claimfull { font-size: var(--fs-15); margin: var(--sp-3) 0 var(--sp-5); }
+.d-body ol { margin: 0 0 var(--sp-5); padding-left: 1.3em; color: var(--fg-1); }
+.d-body ol li { margin-bottom: var(--sp-2); }
+.flipbox { background: var(--bg-sunken); border-radius: var(--r-sm); padding: var(--sp-3) var(--sp-4); margin-bottom: var(--sp-5); color: var(--fg-1); }
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 2px var(--sp-4); font-size: var(--fs-12); color: var(--fg-3); padding-top: var(--sp-4); border-top: 1px solid var(--line); }
+.kv dd { margin: 0; color: var(--fg-2); }
+.mask { background: var(--bg-sunken); border-radius: 3px; padding: 0 4px; font-size: .92em; color: var(--fg-2); }
+
+/* 空状态 */
+.empty { min-height: calc(100vh - 48px); display: flex; flex-direction: column; justify-content: center; align-items: center; padding: 0 var(--sp-6) 12vh; }
+.empty h1 { font-size: var(--fs-28); font-weight: var(--fw-semibold); line-height: var(--lh-tight); margin: 0 0 var(--sp-6); letter-spacing: -.01em; }
+.empty .composer { width: min(100%, calc(var(--w-thread) - 2 * var(--sp-6))); }
+.examples { width: min(100%, calc(var(--w-thread) - 2 * var(--sp-6))); display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--sp-2); margin-top: var(--sp-4); }
+.ex { border: 1px solid var(--line); border-radius: var(--r-md); padding: var(--sp-3) var(--sp-4); font-size: var(--fs-13); line-height: var(--lh-ui); color: var(--fg-2); text-align: left; transition: border-color var(--dur-1), color var(--dur-1); }
+.ex:hover { border-color: var(--line-strong); color: var(--fg-1); }
+
+[hidden] { display: none !important; }
+.composer textarea:focus-visible { box-shadow: none; }
+
+/* 少年版差异（design.md §7） */
+[data-edition="spark"] { --accent: #0f7a6c; --accent-hover: #0b6559; --accent-soft: rgba(15, 122, 108, 0.10); --r-md: 12px; --r-lg: 18px; --lh-body: 1.8; }
+[data-edition="spark"][data-theme="dark"] { --accent: #4fc7b4; --accent-hover: #6ad4c3; --accent-soft: rgba(79, 199, 180, 0.14); }
+[data-edition="spark"] body, [data-edition="spark"] .user .bubble, [data-edition="spark"] .composer textarea { font-size: 16px; }
+[data-edition="spark"] .v-word { font-size: 24px; }
+
+@media (max-width: 1023px) {
+  .app { grid-template-columns: 0 1fr; }
+  .sidebar { display: none; }
+  .drawer { position: fixed; right: 0; top: 0; bottom: 0; width: min(420px, calc(100vw - 48px)); box-shadow: var(--shadow-lg); z-index: 5; }
+  .examples { grid-template-columns: 1fr; }
+  .seat { grid-template-columns: 88px 58px 1fr; } .seat .ms { display: none; }
+  .sys { padding-left: var(--sp-4); }
+}
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- ============ Sidebar ============ -->
+  <nav class="sidebar" aria-label="会话">
+    <div class="sb-head">
+      <span class="brand">源策</span>
+      <button class="icon-btn" title="新建会话 ⌘K" data-view="empty" aria-label="新建会话">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M8 3.5v9M3.5 8h9"/></svg>
+      </button>
+    </div>
+    <div class="group">今天</div>
+    <button class="item on" data-view="thread"><span class="dot watch"></span><span class="t">社区自习室工作日白天推出远程办公工位月卡</span></button>
+    <button class="item"><span class="dot running"></span><span class="t">门店储值卡改成按月订阅</span><span class="timer num">2:14</span></button>
+    <button class="item"><span class="dot grill"></span><span class="t">给设计团队上 AI 出图流程</span></button>
+    <div class="group">最近 7 天</div>
+    <button class="item"><span class="dot pilot"></span><span class="t">周末快闪市集招商</span></button>
+    <button class="item"><span class="dot suspended"></span><span class="t">第二家店选址：大学城还是写字楼</span></button>
+    <button class="item"><span class="dot blocked"></span><span class="t">代购海外保健品放进会员群</span></button>
+    <div class="group">更早</div>
+    <button class="item"><span class="dot go"></span><span class="t">把晚间时段开放给考研小组包场</span></button>
+    <button class="item"><span class="dot graveyard"></span><span class="t">自建外卖小程序</span></button>
+  </nav>
+
+  <!-- ============ Main ============ -->
+  <main class="main">
+    <div class="topbar">
+      <span class="title" id="title">社区自习室工作日白天推出远程办公工位月卡</span>
+      <div class="seg" role="group" aria-label="mock 视图">
+        <button data-view="empty">空状态</button>
+        <button data-view="thread" class="on">会话</button>
+      </div>
+      <div class="seg" role="group" aria-label="主题">
+        <button data-theme-set="light" class="on">浅色</button>
+        <button data-theme-set="dark">深色</button>
+      </div>
+      <div class="seg" role="group" aria-label="版本">
+        <button data-edition-set="executive" class="on">成人</button>
+        <button data-edition-set="spark">少年</button>
+      </div>
+    </div>
+
+    <!-- 空状态 -->
+    <section class="scroll" id="v-empty" hidden>
+      <div class="empty">
+        <h1 data-x="今天想想什么？" data-s="今天想做点什么？">今天想想什么？</h1>
+        <div class="composer">
+          <textarea rows="1" id="empty-input" placeholder="说一个你在犹豫的决定或点子"></textarea>
+          <button class="send" disabled aria-label="发送"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 11.5v-9M3 6.5l4-4 4 4"/></svg></button>
+        </div>
+        <div class="examples">
+          <button class="ex" data-x="社区自习室工作日白天推出 599 元的远程办公工位月卡" data-s="在小区里办一个周末二手玩具交换集市">社区自习室工作日白天推出 599 元的远程办公工位月卡</button>
+          <button class="ex" data-x="给现有 20 人设计团队上一套 AI 出图流程，替代一半外包" data-s="帮班级做一份每周出一期的小报，卖给家长">给现有 20 人设计团队上一套 AI 出图流程，替代一半外包</button>
+          <button class="ex" data-x="把门店的会员储值卡改成按月订阅" data-s="暑假帮邻居遛狗，每次收 10 块钱">把门店的会员储值卡改成按月订阅</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 会话 -->
+    <section class="scroll" id="v-thread">
+      <div class="col">
+        <div class="msg user"><div class="bubble">社区自习室工作日白天推出“远程办公工位”月卡：周边已有 6 位自由职业者按次付费连续两个月</div></div>
+
+        <div class="msg bot">
+          <div class="meta"><span class="who">总管</span> · 第 1/5 问</div>
+          <p>先确认需求是真的。谁会为它付钱？已经有过真实付款或试单吗？</p>
+        </div>
+        <div class="msg user"><div class="bubble">目前 6 位自由职业者按每次 35 元付费，近两个月每人每周平均来 3 次；其中 4 位口头表示愿意买 599 元的月卡。</div></div>
+
+        <div class="fold">第 2–4 问已回答 · 清晰度 <span class="num">68%</span></div>
+
+        <div class="msg bot">
+          <div class="meta"><span class="who">总管</span> · 第 5/5 问 · 清晰度 <span class="num">84%</span></div>
+          <p>最后一个：预算多少？出现什么信号就停？</p>
+        </div>
+        <div class="msg user"><div class="bubble">试点预算 2 万元用于工位改造和网络升级；如果三个月内月卡少于 15 张，或者白天上座率仍低于 40%，就停止并恢复原来的按次收费。</div></div>
+
+        <div class="msg bot">
+          <div class="meta"><span class="who">总管</span></div>
+          <div class="card confirm">
+            <div class="lead">我理解的止损线是</div>
+            <div class="big num">¥20,000<span class="ok">✓ 已确认</span></div>
+            <div class="quote">来自你的回答：“试点预算 2 万元用于工位改造和网络升级…”</div>
+          </div>
+          <p style="margin-top: var(--sp-4)">这件事谁来负责？</p>
+        </div>
+        <div class="msg user"><div class="bubble">林舟，自习室店长</div></div>
+
+        <div class="msg bot">
+          <div class="meta"><span class="who">总管</span> · 清晰度 <span class="num">100%</span></div>
+          <p>信息齐了，我请 9 位成员来讨论，大约需要 5 分钟。</p>
+        </div>
+
+        <!-- 挂起提示条：fault-01 的样子，这里只作样式示范，已恢复 -->
+        <div class="suspend" id="suspend" hidden>
+          <span class="grow">模型通道全部断开了，推演已暂停，已完成的部分都保留着。</span>
+          <button class="btn primary">继续推演</button>
+        </div>
+        <div class="suspend-why" id="suspend-why" hidden>claude-cli 找不到；dsh 连不上</div>
+
+        <!-- ProcessCard：收起态，点开看每位成员 -->
+        <div class="card process open" id="process">
+          <button class="p-head" id="p-toggle" aria-expanded="true">
+            <span class="check"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 7.5l3 3 6-7"/></svg></span>
+            <span class="grow">讨论了 1 轮 · 9 位参与 · <span class="num">4 分 44 秒</span></span>
+            <span class="chev"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 2.5L8 6l-3.5 3.5"/></svg></span>
+          </button>
+          <div class="p-body"><div><div class="p-list">
+            <button class="seat" data-seat="ceo"><span>CEO 战略官</span><span class="stance s-conditional">有条件</span><span class="claim">有条件支持试点。投入小、可撤回，止损线清楚；但 3 个月内新增约 11 位客户还没有验证。</span><span class="ms num">32s</span></button>
+            <button class="seat" data-seat="hrd"><span>人力与采购</span><span class="stance s-conditional">有条件</span><span class="claim">现有 2 名店员能承接日常运营，但获客没有指定负责人，8 个工位的使用规则也没有定。</span><span class="ms num">23s</span></button>
+            <div class="sys">成本分析师第 1 次回复不完整（现金流少了数字），已让他重写</div>
+            <button class="seat sel" data-seat="cost"><span>成本分析师</span><span class="stance s-conditional">有条件</span><span class="claim">最坏情况约亏 7,800 元，现金承受得起；但月卡价低于老客的按次消费，新客把握不足一半。</span><span class="ms num">51s</span></button>
+            <button class="seat"><span>CPA 财税官</span><span class="stance s-conditional">有条件</span><span class="claim">税务上没有触碰红线；启动前核对免税线余量，月卡只按单月预收，写明退款规则。</span><span class="ms num">33s</span></button>
+            <button class="seat"><span>法务与知识产权</span><span class="stance s-conditional">有条件</span><span class="claim">可以试点；用书面月卡协议写明退款规则，核对租赁合同用途条款，Wi-Fi 实名留存。</span><span class="ms num">34s</span></button>
+            <button class="seat"><span>行业合规</span><span class="stance s-conditional">有条件</span><span class="claim">核对营业执照是否覆盖工位出租，加装工位的电气消防安全，以及 Wi-Fi 日志留存。</span><span class="ms num">34s</span></button>
+            <button class="seat"><span>跨境贸易法务</span><span class="stance s-support">支持</span><span class="claim">本地出售工位使用权，没有跨境交易，不触碰本席位任何红线，不行使否决。</span><span class="ms num">17s</span></button>
+            <button class="seat"><span>CTO 研发负责人</span><span class="stance s-conditional">有条件</span><span class="claim">技术上可行；启动前做网络压测、插座回路用电核查，定下 40% 上座率的计算口径。</span><span class="ms num">36s</span></button>
+            <button class="seat"><span>大内总管</span><span class="stance" style="color:var(--fg-3);padding:0">—</span><span class="claim">汇总 8 位成员的意见，写出结论</span><span class="ms num">23s</span></button>
+          </div></div></div>
+        </div>
+
+        <!-- VerdictCard -->
+        <article class="card verdict" id="verdict">
+          <div class="v-line">
+            <span class="v-word v-watch" data-x="先观望" data-s="再看看">先观望</span>
+            <span class="v-why">多数成员有条件支持试点，没有人行使否决，但定价和获客两件事还没验证。</span>
+          </div>
+          <div class="reason">
+            <p>这个方案用的是工作日白天闲置的座位，投入小，随时可以撤回，止损线也写得清楚。<span class="ref" title="来自 CEO 战略官、成本分析师">1</span></p>
+            <p>第一个疑问是定价：月卡 <span class="mask">某金额</span> 低于老客当前每月约 13 次的按次消费，4 位老客转卡后每月约少收 <span class="mask">某金额</span>。<span class="ref" title="来自成本分析师">2</span></p>
+            <p>第二个疑问是获客：靠门口海报和会员群在 3 个月内再拉来 11 位新客，目前没有验证过，成本分析师估计把握不到一半。<span class="ref" title="来自成本分析师、CEO 战略官">3</span></p>
+            <button class="more">展开完整结论（还有 13 句）</button>
+          </div>
+
+          <div class="nums">
+            <div><div class="n-label" data-x="综合分" data-s="总分">综合分</div><div class="n-val num">55<small>/ 100</small></div></div>
+            <div><div class="n-label" data-x="止损线" data-s="最多能亏多少">止损线</div><div class="n-val num">¥20,000</div></div>
+            <div class="kelly"><div class="n-label">建议最多投入止损线的</div><div class="n-val num">0%</div><div class="n-sub num">约 ¥0，先补齐条件再投</div></div>
+          </div>
+
+          <h3 class="h" data-x="不同意见" data-s="有人不同意">不同意见</h3>
+          <div class="dissent">没有人反对。不过 <b>7 位</b> 的支持都带了开售前必须完成的条件，见下方。</div>
+
+          <button class="flip-toggle" id="flip-toggle"><span data-x="8 位成员给了改主意的条件" data-s="8 位成员说了什么时候会改主意">8 位成员给了改主意的条件</span>
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 2.5L8 6l-3.5 3.5"/></svg></button>
+          <div id="flips" hidden style="margin-top: var(--sp-3); font-size: var(--fs-14); color: var(--fg-2)">
+            <div class="dissent"><b>CEO 战略官</b>：首月实际付费月卡达到 6 张以上，且至少 2 张来自老客之外的新客，就改为支持。</div>
+            <div class="dissent"><b>成本分析师</b>：首月至少 2 张月卡来自新客，且第 2 个月末达到 8 张以上，就改为支持。</div>
+          </div>
+
+          <div class="v-foot">
+            <span class="who">负责人 林舟 · <span class="num">1 月 12 日</span>、<span class="num">3 月 13 日</span>复盘</span>
+            <div class="row">
+              <button class="btn ghost" id="open-audit">完整审计</button>
+              <button class="btn ghost">换个前提再推一次</button>
+              <button class="btn ghost">导出</button>
+            </div>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <div class="composer-wrap" id="composer-wrap">
+      <div class="inner">
+        <div class="composer">
+          <textarea rows="1" placeholder="换个前提，再推一次"></textarea>
+          <button class="send" disabled aria-label="发送"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 11.5v-9M3 6.5l4-4 4 4"/></svg></button>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <!-- ============ DetailDrawer ============ -->
+  <aside class="drawer" id="drawer" aria-label="详情">
+    <div class="d-head">
+      <span class="t" id="d-title">成本分析师</span>
+      <button class="icon-btn" id="d-close" aria-label="关闭（Esc）"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M3.5 3.5l7 7M10.5 3.5l-7 7"/></svg></button>
+    </div>
+    <div class="d-body" id="d-seat">
+      <div class="row"><span class="stance s-conditional">有条件</span><span class="meta" style="margin:0">第 1 轮 · 第 2 次回复</span></div>
+      <p class="claimfull">按估算，试点最坏情况约亏 7,800 元，基本等于改造预算，现金上承受得起；但月卡价低于老客的月均按次消费，4 位老客转卡每月约少收 360 元，3 个月内再拉 11 位新客的把握不足 50%，建议先按 2 张新客月卡的保本线验收首月。</p>
+      <h3 class="h">依据</h3>
+      <ol>
+        <li>金额被脱敏，以下按假设值估算：按次 30 元，月卡 300 元，获客成本 50 元/人。</li>
+        <li>定价：老客每人每月约来 13 次，按次消费约 390 元；改成月卡后每人少收约 90 元。4 位老客全部转卡，每月少收约 360 元，加上网络月费，月固定减项约 460 元。</li>
+        <li>获客与回本：11 位新客的获客总成本约 550 元。达到 15 张月卡后，每月增量约 2,840 元，改造款大约 3 个月收回。</li>
+        <li>容量：40% 上座率如果按 48 座计算，需要日均 19.2 人，现状加新客合计约 18.2 人，仍然达不到；按 40 座计算只需 16 人。这个口径要在启动前定下来。</li>
+        <li>止损残值：触发止损后，带插座的工位和升级后的网络可以继续用于按次收费，改造款不会全部沉没。</li>
+      </ol>
+      <h3 class="h">什么情况下我会改主意</h3>
+      <div class="flipbox">改为支持：首月实收月卡款中至少有 2 张来自新客，且第 2 个月末月卡达到 8 张以上。<br>改为反对：首月新客月卡为 0 张，或第 2 个月末少于 6 张；或实际改造支出超过预算的 120%。</div>
+      <dl class="kv">
+        <dt>信心</dt><dd class="num">55%</dd>
+        <dt>模型</dt><dd>claude-opus-5-5 · claude-cli</dd>
+        <dt>耗时</dt><dd class="num">50.9 秒 · 3,626 tokens</dd>
+        <dt>备注</dt><dd>第 1 次回复缺少现金流数字，被打回重写</dd>
+      </dl>
+    </div>
+    <div class="d-body" id="d-audit" hidden>
+      <p class="meta" style="margin-bottom:var(--sp-4)">接需求 → 匿名化 → 拆解 → 讨论 → 检查否决 → 打分 → 写结论 → 已出结论</p>
+      <dl class="kv" style="border:0;padding:0;margin-bottom:var(--sp-5)">
+        <dt>轮次</dt><dd class="num">1 轮</dd>
+        <dt>重写</dt><dd class="num">1 次</dd>
+        <dt>否决</dt><dd class="num">0 次</dd>
+        <dt>评分体系</dt><dd>cash_cow（现金牛型：看重现金安全和需求）</dd>
+        <dt>战略夏普</dt><dd class="num">0.83（风险调整后的回报效率）</dd>
+        <dt>凯利仓位</dt><dd class="num">1/4 凯利 · 0%（胜率 30%–45%，赔率 3.4）</dd>
+        <dt>锁定预测</dt><dd class="num">21 条，最早 1 月 12 日到期</dd>
+      </dl>
+      <h3 class="h">锁定的预测（示例）</h3>
+      <div class="flipbox">试点上线 30 天内，实际预付购买月卡的客户不少于 4 位。<span class="meta num" style="display:block;margin:4px 0 0">CEO 战略官 · 概率 60% · 1 月 12 日到期</span></div>
+      <p class="meta">快照 c4edd9bd308e</p>
+    </div>
+  </aside>
+</div>
+
+<script>
+// mock 交互：视图、主题、版本、过程卡、抽屉。正式实现不要照搬这段脚本。
+const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
+const html = document.documentElement;
+const saved = localStorage.getItem('arkhe.theme');
+setTheme(saved || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
+function setTheme(t) { html.dataset.theme = t; $$('[data-theme-set]').forEach(b => b.classList.toggle('on', b.dataset.themeSet === t)); }
+$$('[data-theme-set]').forEach(b => b.onclick = () => { setTheme(b.dataset.themeSet); localStorage.setItem('arkhe.theme', b.dataset.themeSet); });
+
+$$('[data-edition-set]').forEach(b => b.onclick = () => {
+  const e = b.dataset.editionSet; html.dataset.edition = e;
+  $$('[data-edition-set]').forEach(x => x.classList.toggle('on', x === b));
+  $$('[data-x]').forEach(el => el.textContent = e === 'spark' ? el.dataset.s : el.dataset.x);
+  $$('.who').forEach(el => { if (el.textContent === '总管' || el.textContent === '导师') el.textContent = e === 'spark' ? '导师' : '总管'; });
+  $('.kelly').hidden = e === 'spark';
+  $('.nums').style.gridTemplateColumns = e === 'spark' ? 'repeat(2, 1fr)' : '';
+});
+
+function view(v) {
+  $('#v-empty').hidden = v !== 'empty'; $('#v-thread').hidden = v !== 'thread';
+  $('#composer-wrap').hidden = v !== 'thread';
+  $('#title').textContent = v === 'empty' ? '新会话' : '社区自习室工作日白天推出远程办公工位月卡';
+  $$('.seg [data-view]').forEach(b => b.classList.toggle('on', b.dataset.view === v));
+  $$('.item').forEach(b => b.classList.toggle('on', v === 'thread' && b.dataset.view === 'thread'));
+  if (v === 'empty') { $('#drawer').classList.add('closed'); $('#empty-input').focus(); }
+}
+$$('[data-view]').forEach(b => b.onclick = () => view(b.dataset.view));
+
+$('#p-toggle').onclick = () => { const p = $('#process'); p.classList.toggle('open'); $('#p-toggle').setAttribute('aria-expanded', p.classList.contains('open')); };
+$('#flip-toggle').onclick = () => { $('#flips').hidden = !$('#flips').hidden; };
+
+function drawer(kind, title) {
+  $('#drawer').classList.remove('closed'); $('#d-title').textContent = title;
+  $('#d-seat').hidden = kind !== 'seat'; $('#d-audit').hidden = kind !== 'audit';
+}
+$$('.seat').forEach(s => s.onclick = () => { $$('.seat').forEach(x => x.classList.toggle('sel', x === s)); drawer('seat', s.firstElementChild.textContent); });
+$$('.ref').forEach(r => r.onclick = () => drawer('seat', '成本分析师'));
+$('#open-audit').onclick = () => { $$('.seat').forEach(x => x.classList.remove('sel')); drawer('audit', '完整审计'); };
+$('#d-close').onclick = () => { $('#drawer').classList.add('closed'); $$('.seat').forEach(x => x.classList.remove('sel')); };
+addEventListener('keydown', e => { if (e.key === 'Escape') $('#d-close').click(); });
+
+$$('.ex').forEach(x => x.onclick = () => { const t = $('#empty-input'); t.value = x.textContent; t.focus(); t.dispatchEvent(new Event('input')); });
+$$('.composer textarea').forEach(t => t.addEventListener('input', () => {
+  t.style.height = 'auto'; t.style.height = t.scrollHeight + 'px';
+  t.parentElement.querySelector('.send').disabled = !t.value.trim();
+}));
+</script>
+</body>
+</html>
