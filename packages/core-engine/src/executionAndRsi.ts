@@ -6,6 +6,7 @@ import type {
   ModelChannelBinding,
   QuantVerdictResult,
 } from '@arkhe/shared-contracts';
+import { EFFORT_LEVELS, SEAT_MODEL_WHITELIST } from '@arkhe/shared-contracts';
 
 function tr(locale: LocaleCode, zhCN: string, zhTW: string, enUS: string): string {
   if (locale === 'en-US') return enUS;
@@ -17,8 +18,8 @@ export const DEFAULT_ROLE_QUOTA_BINDINGS: ModelChannelBinding[] = [
   {
     seatId: 'chief_of_staff',
     seatLabel: { 'zh-CN': '大内总管 Bot', 'zh-TW': '大內總管 Bot', 'en-US': 'Chief-of-Staff Bot' },
-    primaryModel: 'gemini-4-carbon',
-    primarySource: 'gemini_app_carbon',
+    primaryModel: 'gemini-carbon-max',
+    primarySource: 'gemini_web',
     fallbackModel: 'claude-opus-5-5',
     effort: 'max',
     circuitState: 'CLOSED',
@@ -28,7 +29,7 @@ export const DEFAULT_ROLE_QUOTA_BINDINGS: ModelChannelBinding[] = [
     seatLabel: { 'zh-CN': '虚拟 CEO / 升维破局者', 'zh-TW': '虛擬 CEO / 升維破局者', 'en-US': 'CEO & Dimensional Strategist' },
     primaryModel: 'claude-opus-5-5',
     primarySource: 'claude_cli_ppai',
-    fallbackModel: 'agy-claude-opus-5-5',
+    fallbackModel: 'claude-opus-5-5',
     effort: 'max',
     circuitState: 'CLOSED',
   },
@@ -47,7 +48,7 @@ export const DEFAULT_ROLE_QUOTA_BINDINGS: ModelChannelBinding[] = [
     primaryModel: 'gemini-4-neon',
     primarySource: 'agy_neon',
     fallbackModel: 'claude-opus-5-5',
-    effort: 'xhigh',
+    effort: 'max',
     circuitState: 'CLOSED',
   },
   {
@@ -60,6 +61,17 @@ export const DEFAULT_ROLE_QUOTA_BINDINGS: ModelChannelBinding[] = [
     circuitState: 'CLOSED',
   },
 ];
+
+/** 校验用户自设的席位模型：主备模型必须在白名单内，档位必须合法。返回错误列表，空数组表示通过。 */
+export function validateSeatModelBinding(b: { primaryModel: string; fallbackModel: string; effort: string }): string[] {
+  const models: readonly string[] = SEAT_MODEL_WHITELIST;
+  const efforts: readonly string[] = EFFORT_LEVELS;
+  const errors: string[] = [];
+  if (!models.includes(b.primaryModel)) errors.push(`primaryModel 不在白名单：${b.primaryModel}`);
+  if (!models.includes(b.fallbackModel)) errors.push(`fallbackModel 不在白名单：${b.fallbackModel}`);
+  if (!efforts.includes(b.effort)) errors.push(`effort 不合法：${b.effort}`);
+  return errors;
+}
 
 /**
  * Compiles a verified Strategic Verdict into a Dual-Track (Human Teammate + Local Orca Agent)

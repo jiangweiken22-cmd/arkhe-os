@@ -271,7 +271,7 @@ export function auditFiveHardGates(input: HardGateAuditInput): FourFieldSeatOutp
     {
       seatId: 'cto_tech_committee',
       hat: 'purple',
-      modelSignature: 'gemini-4-neon (xhigh)',
+      modelSignature: 'gemini-4-neon (max)',
       plainVerdict: input.unrealisticTwoWeekAiBuild
         ? tr(
             loc,

@@ -32,8 +32,10 @@ import type {
   WorkspaceViewMode,
 } from '@arkhe/shared-contracts';
 import { ARKHE_LOCALES } from '@arkhe/i18n-locales';
+import { EFFORT_LEVELS, SEAT_MODEL_WHITELIST, type ModelChannelBinding } from '@arkhe/shared-contracts';
 import {
   DEFAULT_ROLE_QUOTA_BINDINGS,
+  validateSeatModelBinding,
   REGIME_WEIGHTS,
   auditFiveHardGates,
   buildCuaGuidance,
@@ -62,6 +64,23 @@ const ALL_DEFAULT_Q2 = new Set(Object.values(UI_COPY).map((c) => c.defaults.q2Ta
 const ALL_DEFAULT_OWNERS = new Set(Object.values(UI_COPY).map((c) => c.defaults.dedicatedOwner));
 const ALL_DEFAULT_JARGON = new Set(Object.values(UI_COPY).map((c) => c.defaults.rawJargonSample));
 
+const SEAT_BINDINGS_KEY = 'arkhe.seatBindings.v1';
+
+// 读本地保存的席位设置；坏数据或白名单外的模型一律回退到默认值。
+function loadSeatBindings(): ModelChannelBinding[] {
+  try {
+    const saved: ModelChannelBinding[] = JSON.parse(localStorage.getItem(SEAT_BINDINGS_KEY) ?? '[]');
+    return DEFAULT_ROLE_QUOTA_BINDINGS.map((d) => {
+      const s = saved.find((x) => x?.seatId === d.seatId);
+      if (!s) return d;
+      const merged = { ...d, primaryModel: s.primaryModel, fallbackModel: s.fallbackModel, effort: s.effort };
+      return validateSeatModelBinding(merged).length === 0 ? merged : d;
+    });
+  } catch {
+    return DEFAULT_ROLE_QUOTA_BINDINGS;
+  }
+}
+
 export function App() {
   const [edition, setEdition] = useState<EditionMode>('executive');
   const [locale, setLocale] = useState<LocaleCode>('zh-CN');
@@ -86,6 +105,16 @@ export function App() {
 
   // Orchestration, Hats & Dimensional Strike State
   const [pattern, setPattern] = useState<OrchestrationPattern>('directed_chain');
+  const [seatBindings, setSeatBindings] = useState<ModelChannelBinding[]>(loadSeatBindings);
+  const updateSeat = (seatId: string, patch: Partial<ModelChannelBinding>) => {
+    const next = seatBindings.map((b) => (b.seatId === seatId ? { ...b, ...patch } : b));
+    setSeatBindings(next);
+    localStorage.setItem(SEAT_BINDINGS_KEY, JSON.stringify(next));
+  };
+  const resetSeats = () => {
+    localStorage.removeItem(SEAT_BINDINGS_KEY);
+    setSeatBindings(DEFAULT_ROLE_QUOTA_BINDINGS);
+  };
   const [activeHat, setActiveHat] = useState<ThinkingHatColor>('purple');
   const [strikeMode, setStrikeMode] = useState<'elevate' | 'crush_peers' | 'giant_stress'>('giant_stress');
   const [activeBranch, setActiveBranch] = useState<'heavy' | 'light_mvp' | 'hybrid'>('light_mvp');
@@ -471,17 +500,28 @@ export function App() {
                 </div>
                 <span className="tag tag-ok">{ui.quota.maxBadge}</span>
               </div>
-              {DEFAULT_ROLE_QUOTA_BINDINGS.map((b) => (
-                <div key={b.seatId} className="mini-card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <div>
-                    <div style={{ fontSize: '12px', fontWeight: 600 }}>{b.seatLabel[locale]}</div>
-                    <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                      {ui.quota.primaryPrefix}: {b.primaryModel} · {ui.quota.fallbackPrefix}: {b.fallbackModel}
-                    </div>
+              {seatBindings.map((b) => (
+                <div key={b.seatId} className="mini-card">
+                  <div style={{ fontSize: '12px', fontWeight: 600, marginBottom: '4px' }}>{b.seatLabel[locale]}</div>
+                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', fontSize: '11px' }}>
+                    {(['primaryModel', 'fallbackModel'] as const).map((field) => (
+                      <label key={field}>
+                        {field === 'primaryModel' ? ui.quota.primaryPrefix : ui.quota.fallbackPrefix}{' '}
+                        <select value={b[field]} onChange={(e) => updateSeat(b.seatId, { [field]: e.target.value })}>
+                          {SEAT_MODEL_WHITELIST.map((m) => <option key={m} value={m}>{m}</option>)}
+                        </select>
+                      </label>
+                    ))}
+                    <label>
+                      {ui.quota.effortLabel}{' '}
+                      <select value={b.effort} onChange={(e) => updateSeat(b.seatId, { effort: e.target.value as ModelChannelBinding['effort'] })}>
+                        {EFFORT_LEVELS.map((lv) => <option key={lv} value={lv}>{lv.toUpperCase()}</option>)}
+                      </select>
+                    </label>
                   </div>
-                  <span className="tag tag-accent">{b.effort.toUpperCase()}</span>
                 </div>
               ))}
+              <button type="button" className="seg-btn" onClick={resetSeats}>{ui.quota.reset}</button>
             </section>
           </div>
 

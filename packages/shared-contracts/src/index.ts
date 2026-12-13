@@ -20,13 +20,25 @@ export type ThinkingHatColor =
 export type ScoringRegimeId = 'cashcow' | 'powerlaw' | 'blitz' | 'efficiency';
 export type VerdictSignal = 'CORE_CONVICTION' | 'CALL_OPTION_MVP' | 'LIMIT_ORDER_WATCH' | 'HARD_VETO_GRAVEYARD';
 
+/** 席位可选模型白名单：用户只能在这里面选，界面下拉框和 core-engine 校验都以此为准。 */
+export const SEAT_MODEL_WHITELIST = [
+  'claude-opus-5-5',                 // Claude.app / PPAI Opus 5.5
+  'gemini-carbon-max',               // Gemini.app Carbon
+  'gemini-4-neon',                   // Antigravity Neon
+  'deepseek-account/deepseek-flash', // DSH
+  'minimax-m4',                      // MiniMax Code / 豆包
+] as const;
+export type SeatModelId = (typeof SEAT_MODEL_WHITELIST)[number];
+export const EFFORT_LEVELS = ['max', 'xhigh', 'high'] as const;
+export type EffortLevel = (typeof EFFORT_LEVELS)[number];
+
 export interface ModelChannelBinding {
   seatId: string;
   seatLabel: Record<LocaleCode, string>;
-  primaryModel: string;
-  primarySource: 'claude_cli_ppai' | 'agy_neon' | 'gemini_app_carbon' | 'minimax_m4' | 'dsh_flash';
-  fallbackModel: string;
-  effort: 'max' | 'xhigh' | 'high';
+  primaryModel: SeatModelId;
+  primarySource: 'claude_cli_ppai' | 'agy_neon' | 'gemini_web' | 'minimax_m4' | 'dsh_flash';
+  fallbackModel: SeatModelId;
+  effort: EffortLevel;
   circuitState: 'CLOSED' | 'OPEN' | 'HALF_OPEN';
 }
 

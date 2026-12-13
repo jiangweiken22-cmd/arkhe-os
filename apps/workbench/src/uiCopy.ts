@@ -37,6 +37,8 @@ export interface WorkbenchUiCopy {
     maxBadge: string;
     primaryPrefix: string;
     fallbackPrefix: string;
+    effortLabel: string;
+    reset: string;
   };
   telemetry: {
     patterns: Record<OrchestrationPattern, string>;
@@ -189,6 +191,8 @@ export const UI_COPY: Record<LocaleCode, WorkbenchUiCopy> = {
       maxBadge: 'Max 思考档',
       primaryPrefix: '主',
       fallbackPrefix: '备',
+      effortLabel: '档位',
+      reset: '恢复默认',
     },
     telemetry: {
       patterns: {
@@ -362,6 +366,8 @@ export const UI_COPY: Record<LocaleCode, WorkbenchUiCopy> = {
       maxBadge: 'Max 思考檔',
       primaryPrefix: '主',
       fallbackPrefix: '備',
+      effortLabel: '檔位',
+      reset: '恢復預設',
     },
     telemetry: {
       patterns: {
@@ -535,6 +541,8 @@ export const UI_COPY: Record<LocaleCode, WorkbenchUiCopy> = {
       maxBadge: 'Max Effort',
       primaryPrefix: 'Primary',
       fallbackPrefix: 'Fallback',
+      effortLabel: 'Effort',
+      reset: 'Reset to defaults',
     },
     telemetry: {
       patterns: {
