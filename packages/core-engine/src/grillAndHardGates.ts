@@ -10,6 +10,11 @@ import { maskFounderProposal } from './integrityGateway.js';
 const INVALID_OWNER_PATTERNS =
   /(我\s*兼管|老板\s*兼管|创始人\s*兼任|老闆\s*兼管|創辦人\s*兼任|^待定$|^大家一起$|myself\s*part[-\s]?time|founder[\s()]*part[-\s]?time|^tbd$|^everyone$)/i;
 
+export function isValidDedicatedOwner(dedicatedOwner: string): boolean {
+  const trimmed = dedicatedOwner.trim();
+  return Boolean(trimmed) && !INVALID_OWNER_PATTERNS.test(trimmed);
+}
+
 function tr(locale: LocaleCode, zhCN: string, zhTW: string, enUS: string): string {
   if (locale === 'en-US') return enUS;
   if (locale === 'zh-TW') return zhTW;
@@ -37,7 +42,7 @@ export function evaluateProblemCharter(
     else if (len >= 6) earned += q.weight * 0.55;
   }
 
-  const validOwner = Boolean(dedicatedOwner.trim()) && !INVALID_OWNER_PATTERNS.test(dedicatedOwner.trim());
+  const validOwner = isValidDedicatedOwner(dedicatedOwner);
   const validLossCap = Number.isFinite(maxAcceptableLossAmount) && maxAcceptableLossAmount > 0;
 
   let clarityScore = Math.round((earned / totalWeight) * 80);

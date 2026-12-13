@@ -251,6 +251,46 @@ test('GET /api/sessions/:id：返回 SessionSnapshot（按 locale 取题）与�
   } finally { await s.close(); }
 });
 
+test('grillStatus.blockerCodes：与 redlineAssumptions 三个分支一一对应', async () => {
+  const f = fixtures.find(x => x.id === 'golden-01-go')!;
+  const s = await boot(new CassetteChannel(f));
+  try {
+    // 1) 全缺失：owner + stop_loss + clarity
+    const { body: { id: id1 } } = await s.api('POST', '/api/sessions', { edition: 'executive', locale: 'zh-CN', idea: f.idea });
+    const snap1 = await s.api('GET', `/api/sessions/${id1}`);
+    assert.deepEqual(snap1.body.grill.blockerCodes, ['owner', 'stop_loss', 'clarity']);
+    assert.equal(snap1.body.grill.blockers.length, 3);
+
+    // 2) 短回答导致清晰度卡住：仅 clarity
+    for (let i = 0; i < 5; i++) await s.api('POST', `/api/sessions/${id1}/grill`, { answer: '短' });
+    const onlyClarity = await s.api('POST', `/api/sessions/${id1}/grill`, { stopLossCny: 20000, owner: '林舟' });
+    assert.deepEqual(onlyClarity.body.blockerCodes, ['clarity']);
+    assert.equal(onlyClarity.body.blockers.length, 1);
+
+    // 3) 完整回答 + 有效责任人 + 止损为 0：仅 stop_loss
+    const { body: { id: id2 } } = await s.api('POST', '/api/sessions', { edition: f.edition, locale: f.locale, idea: f.idea });
+    for (const answer of f.grillAnswers) await s.api('POST', `/api/sessions/${id2}/grill`, { answer });
+    const onlyStopLoss = await s.api('POST', `/api/sessions/${id2}/grill`, { owner: f.owner });
+    assert.deepEqual(onlyStopLoss.body.blockerCodes, ['stop_loss']);
+    assert.equal(onlyStopLoss.body.blockers.length, 1);
+
+    // 4) 补上止损但换无效责任人：仅 owner，且 /run 409 带同样 blockerCodes
+    const onlyOwner = await s.api('POST', `/api/sessions/${id2}/grill`, { stopLossCny: f.stopLossCny, owner: '老板兼管' });
+    assert.deepEqual(onlyOwner.body.blockerCodes, ['owner']);
+    assert.equal(onlyOwner.body.blockers.length, 1);
+    const runBlocked = await s.api('POST', `/api/sessions/${id2}/run`);
+    assert.equal(runBlocked.status, 409);
+    assert.deepEqual(runBlocked.body.blockerCodes, ['owner']);
+
+    // 5) 改为有效责任人（含“我”可通过）：全部清空
+    const cleared = await s.api('POST', `/api/sessions/${id2}/grill`, { owner: '我' });
+    assert.deepEqual(cleared.body.blockerCodes, []);
+    assert.deepEqual(cleared.body.blockers, []);
+    const snap2 = await s.api('GET', `/api/sessions/${id2}`);
+    assert.deepEqual(snap2.body.grill.blockerCodes, []);
+  } finally { await s.close(); }
+});
+
 test('静态托管 /：托管 workbench 产物、SPA 回退、防路径穿越且不绕过 /api 鉴权', async () => {
   const f = fixtures[0];
   const dir = mkdtempSync(join(tmpdir(), 'arkhe-static-'));

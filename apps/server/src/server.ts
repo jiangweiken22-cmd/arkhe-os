@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'no
 import { extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { AddressInfo } from 'node:net';
-import { evaluateProblemCharter, validateSeatModelBinding } from '@arkhe/core-engine';
+import { evaluateProblemCharter, isValidDedicatedOwner, validateSeatModelBinding } from '@arkhe/core-engine';
 import { initOrchestration, step, type OrchestrationInput } from '@arkhe/core-engine/orchestrator';
 import type { ChannelBinding, ChannelId, Edition, Locale, SeatCallRequest, SeatChannel, SeatRole, ServerEvent } from '@arkhe/shared-contracts';
 import { AllChannelsDownError, CassetteChannel, ClaudeCliChannel, DshChannel, MODEL_CHANNEL, Router, type CaseFixture, type SeatModelChoice } from '@arkhe/seat-runtime';
@@ -25,6 +25,8 @@ const GRILL: Record<Locale, string>[] = [
   { 'zh-CN': '账期、发票和税务上有什么要求？', 'zh-TW': '帳期、發票和稅務上有什麼要求？', 'en-US': 'What payment terms, invoicing or tax requirements apply?' },
   { 'zh-CN': '预算多少？出现什么信号就停？', 'zh-TW': '預算多少？出現什麼訊號就停？', 'en-US': 'What is the budget, and which signal makes you stop?' },
 ];
+
+export type BlockerCode = 'owner' | 'stop_loss' | 'clarity';
 
 export const DEFAULT_BINDINGS: ChannelBinding[] = SEATS.map(role => ({
   role, primary: 'claude-cli', fallbacks: ['dsh'], model: 'claude-opus-5-5', timeoutMs: 120_000,
@@ -114,10 +116,17 @@ export function createApp(o: AppOptions): Server {
   function grillStatus(r: SessionRow) {
     const questions = GRILL.map((q, i) => ({ id: `g${i + 1}`, layer: 1 as const, weight: 20, prompt: { executive: q, spark: q }, answer: r.answers[i] }));
     const c = evaluateProblemCharter(r.idea, questions, r.stopLossCny, r.owner, r.locale);
+    const blockerCodes: BlockerCode[] = [];
+    if (!c.unlocked) {
+      if (!isValidDedicatedOwner(r.owner)) blockerCodes.push('owner');
+      if (!(Number.isFinite(r.stopLossCny) && r.stopLossCny > 0)) blockerCodes.push('stop_loss');
+      if (c.clarityScore < 85) blockerCodes.push('clarity');
+    }
     return {
       clarity: c.clarityScore / 100,
       nextQuestion: r.answers.length < GRILL.length ? GRILL[r.answers.length][r.locale] : null,
       blockers: c.unlocked ? [] : c.redlineAssumptions,
+      blockerCodes,
     };
   }
 
