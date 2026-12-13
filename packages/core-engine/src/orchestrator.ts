@@ -9,7 +9,7 @@ import { maskFounderProposal } from './integrityGateway.js';
 import { ECHO_MAX, quantScore, quarterKelly, strategicSharpe, toVerdict } from './kernel.js';
 import { seatPrompt, systemPrompt } from './prompts.js';
 import { REGIME_WEIGHTS } from './quantAndPnlEngine.js';
-import { redact } from './redact.js';
+import { redact, restore } from './redact.js';
 
 export type Effect = { kind: 'call_seat'; req: SeatCallRequest } | { kind: 'emit'; event: ServerEvent };
 
@@ -20,7 +20,7 @@ export type OrchestrationInput =
   | { type: 'resume'; now: number };
 
 type PromptArgs = Parameters<typeof seatPrompt>[0];
-interface Pending { attempt: 0 | 1 | 2; args: PromptArgs; req: SeatCallRequest }
+interface Pending { attempt: 0 | 1 | 2; args: PromptArgs; req: SeatCallRequest; redactMap?: Record<string, string> }
 
 /** 可序列化 JSON；step 不原地修改。 */
 export interface Orchestration {
@@ -81,12 +81,13 @@ class Ctx {
   }
   call(seat: SeatRole, attempt: 0 | 1 | 2, args: PromptArgs) {
     const s = this.s;
+    const { text: prompt, map } = redact(seatPrompt(args));
     const req: SeatCallRequest = {
       sessionId: s.sessionId, seat, anonProposalId: s.anonId!, round: s.round, attempt,
       system: systemPrompt(seat, s.locale, s.edition), // 静态模板，不含用户数据
-      prompt: redact(seatPrompt(args)).text,
+      prompt,
     };
-    s.pending[seat] = { attempt, args, req };
+    s.pending[seat] = { attempt, args, req, redactMap: map };
     this.send(seat);
   }
   callFresh(seat: SeatRole, extra?: string) {
@@ -151,8 +152,9 @@ export function step(s0: Orchestration, input: OrchestrationInput): { next: Orch
     ...(r.usage ? { tokens: r.usage.inputTokens + r.usage.outputTokens } : {}),
   });
   if (input.seat === 'steward') {
+    const map = p.redactMap ?? {};
     delete s.pending.steward;
-    finish(c, r.text);
+    finish(c, r.text, map);
     return { next: s, effects: c.effects };
   }
 
@@ -170,22 +172,33 @@ export function step(s0: Orchestration, input: OrchestrationInput): { next: Orch
 
   const raw = extractJson(r.text) as Partial<SeatReply> | undefined;
   const pick = reply ?? (raw && typeof raw === 'object' ? raw : {});
+  const map = p.redactMap ?? {};
+  const unredact = (t: string) => restore(t, map);
+  const restoredReply: SeatReply | undefined = reply ? {
+    ...reply,
+    claim: unredact(reply.claim),
+    evidence: reply.evidence.map(unredact),
+    flipCondition: unredact(reply.flipCondition),
+    ...(reply.veto ? { veto: { ruleIds: reply.veto.ruleIds.map(unredact), reason: unredact(reply.veto.reason) } } : {}),
+    ...(reply.subQuestions ? { subQuestions: reply.subQuestions.map(unredact) } : {}),
+    ...(reply.predictions ? { predictions: reply.predictions.map(pr => ({ ...pr, statement: unredact(pr.statement) })) } : {}),
+  } : undefined;
   const u: SeatUtterance = {
     id: `${input.seat}@${input.round}`, sessionId: s.sessionId, seq, round: input.round, seat: input.seat, attempt: input.attempt,
     stance: (['support', 'oppose', 'conditional'] as const).find(x => x === pick.stance) ?? 'conditional',
-    // 标红发言保留原文：schema 都不过时 claim 用原始输出
-    claim: typeof pick.claim === 'string' && pick.claim ? pick.claim : r.text,
-    evidence: Array.isArray(pick.evidence) ? pick.evidence.filter((x): x is string => typeof x === 'string') : [],
-    flipCondition: typeof pick.flipCondition === 'string' ? pick.flipCondition : '',
+    // 标红发言保留原文：schema 都不过时 claim 用原始输出；输出前还原本次调用的脱敏占位符
+    claim: unredact(typeof pick.claim === 'string' && pick.claim ? pick.claim : r.text),
+    evidence: Array.isArray(pick.evidence) ? pick.evidence.filter((x): x is string => typeof x === 'string').map(unredact) : [],
+    flipCondition: typeof pick.flipCondition === 'string' ? unredact(pick.flipCondition) : '',
     confidence: typeof pick.confidence === 'number' && Number.isFinite(pick.confidence) ? pick.confidence : 0,
-    ...(reply?.veto && report.passed ? { veto: reply.veto } : {}),
+    ...(restoredReply?.veto && report.passed ? { veto: restoredReply.veto } : {}),
     gate: report, channel: r.channel, model: r.model, createdAt: input.now,
   };
   s.seq = seq;
   s.utterances.push(u);
-  if (report.passed && reply) {
-    s.replies[u.id] = reply;
-    if (input.seat === 'ceo' && input.round === 1 && reply.subQuestions) s.subQuestions = [...reply.subQuestions];
+  if (report.passed && restoredReply) {
+    s.replies[u.id] = restoredReply;
+    if (input.seat === 'ceo' && input.round === 1 && restoredReply.subQuestions) s.subQuestions = [...restoredReply.subQuestions];
   }
   c.emit({ type: 'seat.done', utterance: u });
   delete s.pending[input.seat];
@@ -289,7 +302,7 @@ function summarize(c: Ctx) {
 }
 
 /** 过滤 steward 结论、兜底、出审计单与裁决令，state → issued */
-function finish(c: Ctx, stewardText: string | null) {
+function finish(c: Ctx, stewardText: string | null, redactMap: Record<string, string> = {}) {
   const s = c.s;
   const ids = new Set(s.utterances.map(u => u.id));
   const parsed = stewardText === null ? undefined : extractJson(stewardText) as { conclusion?: unknown } | undefined;
@@ -299,7 +312,7 @@ function finish(c: Ctx, stewardText: string | null) {
       if (!x || typeof x.sentence !== 'string' || !x.sentence.trim() || !Array.isArray(x.utteranceIds)) continue;
       const refs = x.utteranceIds as unknown[];
       if (refs.length === 0 || !refs.every(id => typeof id === 'string' && ids.has(id))) continue;
-      conclusion.push({ sentence: x.sentence, utteranceIds: [...refs as string[]] });
+      conclusion.push({ sentence: restore(x.sentence, redactMap), utteranceIds: [...refs as string[]] });
     }
   }
   if (conclusion.length === 0) {

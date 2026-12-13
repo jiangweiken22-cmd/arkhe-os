@@ -114,3 +114,52 @@ test('step 不原地修改输入；非法输入发 error 不抛', () => {
   assert.equal(bad.next, r.next);
   assert.ok(bad.effects.some(e => e.kind === 'emit' && e.event.type === 'error'));
 });
+
+test('脱敏还原：发往通道的 prompt 不含 ¥50万，seat.done 与 verdict 还原为 ¥50万（含挂起恢复）', () => {
+  const base = fixtures.find(x => x.id === 'golden-01-go')!;
+  const f: Fixture = structuredClone(base);
+  f.idea = `预算 ¥50万 启动：${f.idea}`;
+
+  const ceoReply = JSON.parse(f.replies['ceo:1:0']);
+  ceoReply.claim = `在 [AMOUNT_1] 预算内试点可行：${ceoReply.claim}`;
+  ceoReply.evidence = [`初始预算上限 [AMOUNT_1]`, ...ceoReply.evidence];
+  ceoReply.flipCondition = `若首月投入超过 [AMOUNT_1] 则改判：${ceoReply.flipCondition}`;
+  if (Array.isArray(ceoReply.predictions) && ceoReply.predictions[0]) {
+    ceoReply.predictions[0].statement = `三个月内在 [AMOUNT_1] 预算内达标`;
+  } else {
+    ceoReply.predictions = [{ statement: '三个月内在 [AMOUNT_1] 预算内达标', prob: 0.7, dueDays: 90 }];
+  }
+  f.replies['ceo:1:0'] = JSON.stringify(ceoReply);
+
+  const stewardReply = JSON.parse(f.replies['steward:1:0']);
+  stewardReply.conclusion[0].sentence = `围绕 [AMOUNT_1] 预算结论：${stewardReply.conclusion[0].sentence}`;
+  f.replies['steward:1:0'] = JSON.stringify(stewardReply);
+
+  // 在 ceo 席位触发一次 suspended → resume，同时验证 pending.redactMap 可随状态序列化保留
+  const { s, events, reqs } = drive(f, { suspendAt: 'ceo:1:0' });
+  assert.equal(s.state, 'issued');
+  assert.ok(s.path.includes('suspended'));
+
+  // 所有发给通道的 prompt 都不应泄露 ¥50万
+  assert.ok(reqs.length > 0);
+  for (const r of reqs) {
+    assert.ok(!r.prompt.includes('¥50万'), `${r.seat} prompt 泄露了原始金额`);
+    assert.ok(r.prompt.includes('[AMOUNT_1]'), `${r.seat} prompt 应包含脱敏占位符 [AMOUNT_1]`);
+  }
+
+  // seat.done 里的 claim / evidence / flipCondition 已还原为 ¥50万
+  const ceoDone = events.find(e => e.type === 'seat.done' && e.utterance.seat === 'ceo');
+  assert.ok(ceoDone && ceoDone.type === 'seat.done');
+  assert.ok(ceoDone.utterance.claim.includes('¥50万'));
+  assert.ok(ceoDone.utterance.evidence[0].includes('¥50万'));
+  assert.ok(ceoDone.utterance.flipCondition.includes('¥50万'));
+  assert.ok(!JSON.stringify(ceoDone).includes('[AMOUNT_1]'));
+
+  // verdict（含 predictions、flipThresholds、steward conclusion）均已还原为 ¥50万且无占位符残留
+  const verdict = events.find(e => e.type === 'verdict');
+  assert.ok(verdict && verdict.type === 'verdict');
+  assert.ok(verdict.order.predictions.some(p => p.statement.includes('¥50万')));
+  assert.ok(verdict.audit.conclusion[0].sentence.includes('¥50万'));
+  assert.ok(verdict.audit.flipThresholds.some(ft => ft.condition.includes('¥50万')));
+  assert.ok(!JSON.stringify(verdict).includes('[AMOUNT_1]'));
+});
