@@ -163,3 +163,50 @@ test('脱敏还原：发往通道的 prompt 不含 ¥50万，seat.done 与 verdi
   assert.ok(verdict.audit.flipThresholds.some(ft => ft.condition.includes('¥50万')));
   assert.ok(!JSON.stringify(verdict).includes('[AMOUNT_1]'));
 });
+
+test('三态现金进裁决令与审计单：golden 夹具与成本分析师一致，缺三态现金时为 null', () => {
+  // 1) golden-01-go（1 轮）与 golden-02-pilot-round2（2 轮，取最新第 2 轮成本分析师三态现金）
+  for (const [fid, replyKey, expectedSource] of [
+    ['golden-01-go', 'cost_analyst:1:0', 'cost_analyst@1'],
+    ['golden-02-pilot-round2', 'cost_analyst:2:0', 'cost_analyst@2'],
+  ] as const) {
+    const f = fixtures.find(x => x.id === fid)!;
+    const expectedCash = JSON.parse(f.replies[replyKey]).cash;
+    const { events } = drive(f);
+    const v = events.find(e => e.type === 'verdict');
+    assert.ok(v && v.type === 'verdict');
+    const expected = {
+      optimistic: expectedCash.optimistic,
+      base: expectedCash.base,
+      pessimistic: expectedCash.pessimistic,
+      stopLossCny: f.stopLossCny,
+      sourceUtteranceId: expectedSource,
+    };
+    assert.equal(v.order.cashflow?.optimistic.length, 12);
+    assert.equal(v.order.cashflow?.base.length, 12);
+    assert.equal(v.order.cashflow?.pessimistic.length, 12);
+    assert.deepEqual(v.order.cashflow, expected);
+    assert.deepEqual(v.audit.cashflow, expected);
+    assert.equal(v.audit.stopLossCny, f.stopLossCny);
+  }
+
+  // 2) adv-02-jargon（成本分析师门禁全败）→ cashflow 为 null，不编数据
+  const jargon = fixtures.find(x => x.id === 'adv-02-jargon')!;
+  const jargonVerdict = drive(jargon).events.find(e => e.type === 'verdict');
+  assert.ok(jargonVerdict && jargonVerdict.type === 'verdict');
+  assert.equal(jargonVerdict.order.cashflow, null);
+  assert.equal(jargonVerdict.audit.cashflow, null);
+  assert.equal(jargonVerdict.audit.stopLossCny, jargon.stopLossCny);
+
+  // 3) 成本分析师发言通过门禁但未给 cash 字段 → cashflow 为 null，strategicSharpe 为 null
+  const noCash: Fixture = structuredClone(fixtures.find(x => x.id === 'golden-01-go')!);
+  const costReply = JSON.parse(noCash.replies['cost_analyst:1:0']);
+  delete costReply.cash;
+  noCash.replies['cost_analyst:1:0'] = JSON.stringify(costReply);
+  const noCashVerdict = drive(noCash).events.find(e => e.type === 'verdict');
+  assert.ok(noCashVerdict && noCashVerdict.type === 'verdict');
+  assert.equal(noCashVerdict.order.cashflow, null);
+  assert.equal(noCashVerdict.audit.cashflow, null);
+  assert.equal(noCashVerdict.order.quant?.strategicSharpe, null);
+  assert.equal(noCashVerdict.audit.stopLossCny, noCash.stopLossCny);
+});

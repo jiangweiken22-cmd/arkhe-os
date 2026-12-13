@@ -1,7 +1,7 @@
 // 科层指挥链编排器：纯函数 reducer，I/O 由 server 执行。时间只来自 input.now。
 import { createHash } from 'node:crypto';
 import type {
-  AuditReport, ChannelId, Edition, Factor, Locale, Prediction, QuantResult, Regime, SeatCallRequest,
+  AuditReport, CashflowProjection, ChannelId, Edition, Factor, Locale, Prediction, QuantResult, Regime, SeatCallRequest,
   SeatCallResult, SeatModelId, SeatRole, SeatUtterance, ServerEvent, SessionState, Verdict, VerdictOrder,
 } from '@arkhe/shared-contracts';
 import { CHAIN_ORDER, FACTOR_KEYS, PARALLEL_SEATS, VETO_SEATS, extractJson, runGates, type SeatReply } from './gates.js';
@@ -335,19 +335,38 @@ function finish(c: Ctx, stewardText: string | null, redactMap: Record<string, st
     lockedAt: c.now, dueAt: c.now + p.dueDays * DAY,
   })));
 
+  let cashflow: CashflowProjection | null = null;
+  for (let i = passed.length - 1; i >= 0; i--) {
+    const u = passed[i];
+    const cash = u.seat === SOURCE.cash ? s.replies[u.id]?.cash : undefined;
+    if (cash) {
+      cashflow = {
+        optimistic: [...cash.optimistic],
+        base: [...cash.base],
+        pessimistic: [...cash.pessimistic],
+        stopLossCny: s.stopLossCny,
+        sourceUtteranceId: restore(u.id, redactMap),
+      };
+      break;
+    }
+  }
+
   c.go('issued');
   const audit: AuditReport = {
     sessionId: s.sessionId, path: [...s.path], rounds: s.round, ...s.counters,
     vetoes: passed.filter(u => u.veto).map(u => ({ seat: u.seat, ...u.veto!, utteranceId: u.id })),
     flipThresholds: passed.map(u => ({ seat: u.seat, condition: u.flipCondition, utteranceId: u.id })),
     dissents, conclusion, channels: s.channels,
+    stopLossCny: s.stopLossCny,
+    cashflow,
   };
   const iso = (ms: number) => new Date(ms).toISOString().slice(0, 10);
   const order: VerdictOrder = {
     sessionId: s.sessionId, verdict, quant: s.quant, stopLossCny: s.stopLossCny, owner: s.owner,
     reviewDates: { t30: iso(c.now + 30 * DAY), t90: iso(c.now + 90 * DAY) },
     dissents, predictions: s.predictions,
-    snapshotHash: createHash('sha256').update(canon({ verdict, quant: s.quant, utterances: s.utterances, predictions: s.predictions })).digest('hex'),
+    snapshotHash: createHash('sha256').update(canon({ verdict, quant: s.quant, cashflow, utterances: s.utterances, predictions: s.predictions })).digest('hex'),
+    cashflow,
   };
   s.audit = audit; s.order = order;
   c.emit({ type: 'verdict', order, audit });

@@ -45,6 +45,13 @@ export interface Factor {
   humanEdited?: { from: number; reason: string };
 }
 export interface CashScenario { label: 'optimistic' | 'base' | 'pessimistic'; monthlyNetAfterTax: number[] /* 12 个月 */ }
+export interface CashflowProjection {
+  optimistic: number[];   // 12 个月税后净现金流
+  base: number[];         // 12 个月税后净现金流
+  pessimistic: number[];  // 12 个月税后净现金流
+  stopLossCny: number;    // 止损线
+  sourceUtteranceId: string;
+}
 export interface QuantResult {
   regime: Regime; score: number; factors: Factor[]; strategicSharpe: number | null;
   kelly: { pLow: number; pHigh: number; b: number; fraction: number };
@@ -58,6 +65,7 @@ export interface VerdictOrder {
   sessionId: string; verdict: Verdict; quant: QuantResult | null; // blocked 时为 null
   stopLossCny: number; owner: string; reviewDates: { t30: string; t90: string };
   dissents: AuditReport['dissents']; predictions: Prediction[]; snapshotHash: string; // A2
+  cashflow?: CashflowProjection | null;
 }
 export type SessionState = 'draft' | 'grilling' | 'anonymizing' | 'decomposing' | 'deliberating'
   | 'veto_review' | 'scoring' | 'summarizing' | 'issued' | 'suspended';
@@ -69,6 +77,8 @@ export interface AuditReport {
   dissents: { seat: SeatRole; claim: string; utteranceId: string }[];
   conclusion: { sentence: string; utteranceIds: string[] }[]; // 每句至少 1 条溯源
   channels: { seat: SeatRole; channel: ChannelId; model: string; degradedFrom?: ChannelId | SeatModelId; latencyMs: number; tokens?: number }[];
+  stopLossCny?: number;
+  cashflow?: CashflowProjection | null;
 }
 export type ServerEvent =
   | { type: 'state'; from: SessionState; to: SessionState; at: number }
