@@ -267,7 +267,8 @@ export function buildThread(
     }
   }
 
-  const autoRun = !recs.length && snap.state === 'grilling' && items.at(-1)?.kind === 'ready';
+  const audienceMode = snap.audience?.mode ?? 'off';
+  const autoRun = !recs.length && snap.state === 'grilling' && items.at(-1)?.kind === 'ready' && audienceMode === 'off';
   if (!recs.length) return { items, composer: composer ?? { mode: 'running' }, autoRun, audience: null };
 
   const p: ProcessItem = {

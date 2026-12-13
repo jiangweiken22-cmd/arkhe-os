@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import type { SeatSpec } from '@arkhe/shared-contracts';
+import type { AudienceDraft, AudienceMode, PersonaSample, SeatSpec } from '@arkhe/shared-contracts';
 import type { StopLossItem, Thread } from './thread';
 import { copy } from './shellCopy';
 import { formatCny } from './format';
+import { AudienceChip } from './AudienceChip';
 import { ProcessCard } from './ProcessCard';
 import { VerdictCard } from './VerdictCard';
 import { RichText } from './RichText';
@@ -16,6 +17,15 @@ import { plainBlockerReason, plainSuspendReason } from './plainCopy';
 export interface ThreadViewProps {
   thread: Thread;
   seats?: readonly SeatSpec[];
+  answersCount?: number;
+  audienceDraft?: AudienceDraft | null;
+  savingAudience?: boolean;
+  onConfigureAudience?(body: {
+    mode: AudienceMode;
+    draft?: Partial<AudienceDraft>;
+    importedSamples?: Array<Partial<PersonaSample>>;
+  }): Promise<boolean>;
+  onStartRun?(): void;
   /** 责任人被拒时总管的那句解释（服务端 owner 红线原文）；兼容旧调用方，优先取 OwnerAskItem.reason */
   ownerRetryReason: string | null;
   /** 快照里的清晰度（0–1）；兼容旧调用方，优先取 ReadyItem.clarity */
@@ -37,6 +47,11 @@ export interface ThreadViewProps {
 export function ThreadView({
   thread,
   seats,
+  answersCount = 0,
+  audienceDraft = null,
+  savingAudience = false,
+  onConfigureAudience,
+  onStartRun,
   ownerRetryReason,
   clarity,
   elapsedMs,
@@ -55,6 +70,9 @@ export function ThreadView({
   const items = thread.items;
   // 责任人已经答过之后，“我自己”快捷按钮不再留着（mock.html：回答之后只剩那句追问）
   const ownerAnswered = items.some((it) => it.kind === 'user' && it.role === 'owner');
+  const hasProcess = items.some((it) => it.kind === 'process');
+  const isBlocked = items.some((it) => it.kind === 'blocked');
+  const showAudienceChip = answersCount >= 1 && !hasProcess && !isBlocked && Boolean(onConfigureAudience);
   const metaLine = (...parts: Array<string | null>) => parts.filter(Boolean).join(' · ');
   return (
     <>
@@ -117,10 +135,26 @@ export function ThreadView({
           }
           case 'ready': {
             const readyClarity = item.clarity ?? clarity;
+            const manualStart = !hasProcess && !thread.autoRun && Boolean(onStartRun);
             return (
               <div className="msg bot" key={item.id}>
                 <div className="meta">{metaLine(copy.thread.steward, readyClarity !== null ? copy.thread.clarity(Math.round(readyClarity * 100)) : null)}</div>
                 <p>{copy.thread.ready(item.seatTotal)}</p>
+                {manualStart && (
+                  <div className="row quick">
+                    <button
+                      type="button"
+                      className="btn primary"
+                      disabled={audienceDraft?.mode === 'draft'}
+                      onClick={onStartRun}
+                    >
+                      开始推演
+                    </button>
+                    {audienceDraft?.mode === 'draft' && (
+                      <span className="meta">请先确认或关闭下方目标人群模拟草稿</span>
+                    )}
+                  </div>
+                )}
               </div>
             );
           }
@@ -188,6 +222,11 @@ export function ThreadView({
             return null;
         }
       })}
+      {showAudienceChip && onConfigureAudience && (
+        <div className="msg bot" key="audience:chip">
+          <AudienceChip draft={audienceDraft} busy={savingAudience} onUpdate={onConfigureAudience} />
+        </div>
+      )}
     </>
   );
 }

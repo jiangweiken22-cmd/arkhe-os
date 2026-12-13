@@ -46,6 +46,7 @@ export interface RightPanelProps {
   bindings: readonly ModelChannelBinding[];
   thread: Thread | null;
   audienceDraft?: AudienceDraft | null;
+  calibrationOverride?: { k: number; n: number } | null;
   /** Commit 3 可选扩展：未开跑班子配置或校准入口 */
   seatsConfigSlot?: ReactNode;
   audienceFooterSlot?: ReactNode;
@@ -104,12 +105,25 @@ export function RightPanel({
   bindings,
   thread,
   audienceDraft,
+  calibrationOverride,
   seatsConfigSlot,
   audienceFooterSlot,
 }: RightPanelProps) {
   const verdict = thread?.items.find((i): i is VerdictItem => i.kind === 'verdict') ?? null;
   const process = thread?.items.find((i): i is ProcessItem => i.kind === 'process') ?? null;
-  const audience = thread?.audience ?? verdict?.order.audience ?? null;
+  const rawAudience = thread?.audience ?? verdict?.order.audience ?? null;
+  const audience =
+    rawAudience && calibrationOverride
+      ? {
+          ...rawAudience,
+          willingness: {
+            ...rawAudience.willingness,
+            k: calibrationOverride.k,
+            calibrationN: calibrationOverride.n,
+            calibratedLabel: `已用真实数据校准 ${calibrationOverride.n} 次`,
+          },
+        }
+      : rawAudience;
   const cashflow = verdict?.order.cashflow ?? null;
   const tabs = getAvailableTabs(thread);
   const effectiveTab: RightPanelTab = tabs.includes(activeTab) ? activeTab : (tabs[0] ?? 'seats');

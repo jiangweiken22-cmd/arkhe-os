@@ -144,10 +144,72 @@ export class CassetteChannel implements SeatChannel {
     const fail = this.fixture.failChannels?.[key];
     if (fail) throw new ChannelError(fail, `cassette ${key}: ${fail}`);
     const text = this.fixture.replies[key];
-    if (text === undefined) throw new ChannelError('exit', `cassette miss ${key}`);
-    onDelta?.(text);
-    return { channel: this.id, model, text, latencyMs: 0 };
+    if (text !== undefined) {
+      onDelta?.(text);
+      return { channel: this.id, model, text, latencyMs: 0 };
+    }
+    if (req.seat === 'guest:audience') {
+      const synth = buildOfflineAudienceBatchReply(req.prompt);
+      onDelta?.(synth);
+      return { channel: this.id, model, text: synth, latencyMs: 0 };
+    }
+    if (isGuestSeat(req.seat)) {
+      const synth = buildOfflineGuestReply(req.seat, req.round, req.attempt);
+      onDelta?.(synth);
+      return { channel: this.id, model, text: synth, latencyMs: 0 };
+    }
+    throw new ChannelError('exit', `cassette miss ${key}`);
   }
+}
+
+/** 夹具/离线模式下针对目标人群批量模拟的确定性兜底回包（仅在 replies 未命中时触发，不影响既有录制）。 */
+function buildOfflineAudienceBatchReply(prompt: string): string {
+  const ids = [...prompt.matchAll(/- (p-\d+):/g)].map((m) => m[1]);
+  const intents = ['certain', 'probable', 'maybe', 'unlikely', 'never'] as const;
+  const reasons = [
+    '价格落在工作日日常预算内且能直接省下通勤与排队时间，愿意首批试用',
+    '先看同事或周边真实反馈，如果交付准点率稳定会按月续订',
+    '目前用现有替代品勉强够用，除非首月体验价明显更划算才考虑切换',
+    '对品质一致性和售后响应存疑，短期内不会轻易更换现有供应商',
+    '不在当前高频刚需场景内，近期没有额外预算支出计划',
+  ];
+  const blockers = ['品质与准点稳定性', '首次试用门槛与退款规则', '替代品切换习惯成本', '发票与报销流程复杂度', '非当前高频需求'];
+  const switches = ['更换现有习惯需要磨合期', '团队成员需重新统一订购方式', '需要财务审批新增供应商', '已有储值卡未消耗完', '缺少口碑背书'];
+  return JSON.stringify(
+    ids.map((id, i) => {
+      const num = Number(id.replace(/\D+/g, '')) || i + 1;
+      const k = (num + i) % intents.length;
+      const base = 240 + (num % 7) * 35;
+      return {
+        id,
+        intent: intents[k],
+        reason: `${reasons[k]}（受访样本 ${id} 独立评估权重 #${num * 7 + i}）`,
+        trustBlocker: blockers[(num + i) % blockers.length],
+        switchingCost: switches[(num + i) % switches.length],
+        vw: {
+          tooCheap: base - 100,
+          bargain: base,
+          expensive: base + 140,
+          tooExpensive: base + 260,
+        },
+      };
+    }),
+  );
+}
+
+/** 夹具/离线模式下针对 M1.7 列席顾问的确定性兜底回包（仅在 replies 未命中时触发，且满足四字段与防回音门禁）。 */
+function buildOfflineGuestReply(seat: SeatId, round: 1 | 2, attempt: 0 | 1 | 2): string {
+  const slug = seat.replace(/^guest:/, '');
+  return JSON.stringify({
+    stance: 'conditional',
+    claim: `列席视角（${slug}，第 ${round} 轮第 ${attempt + 1} 次）：先按小批量阶梯价做两周对照实验，再根据真实复购曲线决定是否放量。`,
+    evidence: [
+      `从 ${slug} 专业维度看，首批价格锚点与替代品价差决定了试用转化效率。`,
+      '对照小测试能在投入触及止损线之前暴露隐性流失原因与履约瓶颈。',
+    ],
+    flipCondition: `若连续两周阶梯价对照组复购率高于 55% 且毛利不低于目标线，则从有条件转为明确支持（${slug}）。`,
+    confidence: 0.76,
+  });
 }
 
 /** 纯状态熔断器：时间全部由调用方传入。 */

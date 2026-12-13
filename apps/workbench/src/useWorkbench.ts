@@ -1,10 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { AudienceDraft, ModelChannelBinding, SeatId, SeatSpec } from '@arkhe/shared-contracts';
-import { createSession, getSession, grill, listSessions, resume, run, streamEvents, type SessionSummary } from './api';
+import type { AudienceDraft, AudienceMode, CoreSeat, ModelChannelBinding, PersonaSample, SeatId, SeatSpec } from '@arkhe/shared-contracts';
+import {
+  createSession,
+  getSession,
+  grill,
+  listSessions,
+  resume,
+  run,
+  saveSessionSeats,
+  streamEvents,
+  updateAudience,
+  updateAudienceCalibration,
+  type SessionSummary,
+} from './api';
 import { buildThread, type Deltas, type EventRecord, type ProcessItem, type SessionSnapshot, type Thread, type VerdictItem } from './thread';
 import { extractStopLoss } from './stopLoss';
 import { buildVerdictMarkdown } from './exportMarkdown';
 import type { SeatDetailView } from './RightPanel';
+import type { GuestDraft } from './SeatsConfigPanel';
 import { loadSeatBindings, resetSeatBindings, toServerSeatModels, updateSeatBinding, type SeatModelChoice } from './seatModels';
 import { readSessionId, writeSessionId } from './sessionHash';
 import { copy } from './shellCopy';
@@ -24,6 +37,10 @@ export interface Workbench {
   currentId: string | null;
   seats: readonly SeatSpec[];
   audienceDraft: AudienceDraft | null;
+  answersCount: number;
+  savingSeats: boolean;
+  savingAudience: boolean;
+  calibrationOverride: { k: number; n: number } | null;
   thread: Thread | null;
   ownerRetryReason: string | null;
   /** 快照里的清晰度（0–1），给“信息齐了”那条的元信息行用 */
@@ -35,6 +52,14 @@ export interface Workbench {
   newSession(): void;
   openSession(id: string): void;
   confirmStopLoss(amount: number): void;
+  saveSeats(payload: { coreFocus: Partial<Record<CoreSeat, string>>; guests: GuestDraft[] }): Promise<boolean>;
+  configureAudience(body: {
+    mode: AudienceMode;
+    draft?: Partial<AudienceDraft>;
+    importedSamples?: Array<Partial<PersonaSample>>;
+  }): Promise<boolean>;
+  startRun(): void;
+  calibrateAudience(payload: { observedRate: number; predictedUpper: number; n: number }): Promise<{ k: number; n: number } | null>;
   restartWithSameIdea(): void;
   resume(): void;
   resuming: boolean;
@@ -101,6 +126,9 @@ export function useWorkbench(): Workbench {
   const [busy, setBusy] = useState(false);
   const [resuming, setResuming] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [savingSeats, setSavingSeats] = useState(false);
+  const [savingAudience, setSavingAudience] = useState(false);
+  const [calibrationOverride, setCalibrationOverride] = useState<{ k: number; n: number } | null>(null);
   const [detailUtteranceId, setDetailUtteranceId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ id: number; text: string } | null>(null);
   const [bindings, setBindings] = useState<ModelChannelBinding[]>(() => loadSeatBindings());
@@ -197,6 +225,7 @@ export function useWorkbench(): Workbench {
       setRecords([]);
       setDeltas({});
       setDetailUtteranceId(null);
+      setCalibrationOverride(null);
       setResuming(false);
       writeSessionId(id);
       void (async () => {
@@ -223,6 +252,7 @@ export function useWorkbench(): Workbench {
     setRecords([]);
     setDeltas({});
     setDetailUtteranceId(null);
+    setCalibrationOverride(null);
     setResuming(false);
     writeSessionId(null);
   }, []);
@@ -420,6 +450,88 @@ export function useWorkbench(): Workbench {
     })();
   }, [snapshot, bindings, openSession, refreshList, pushToast]);
 
+  const saveSeats = useCallback(
+    async (payload: { coreFocus: Partial<Record<CoreSeat, string>>; guests: GuestDraft[] }): Promise<boolean> => {
+      const id = currentRef.current;
+      if (!id || savingSeats) return false;
+      setSavingSeats(true);
+      try {
+        await saveSessionSeats(id, {
+          coreFocus: payload.coreFocus,
+          guests: payload.guests.map((g) => ({
+            name: g.name.trim(),
+            ...(g.slug ? { slug: g.slug } : {}),
+            ...(g.focus?.trim() ? { focus: g.focus.trim() } : {}),
+            persona: g.persona,
+          })),
+        });
+        await refreshSnapshot(id);
+        pushToast('已保存班子与列席配置');
+        return true;
+      } catch (e) {
+        pushToast(errorText(e));
+        return false;
+      } finally {
+        setSavingSeats(false);
+      }
+    },
+    [savingSeats, refreshSnapshot, pushToast],
+  );
+
+  const configureAudience = useCallback(
+    async (body: {
+      mode: AudienceMode;
+      draft?: Partial<AudienceDraft>;
+      importedSamples?: Array<Partial<PersonaSample>>;
+    }): Promise<boolean> => {
+      const id = currentRef.current;
+      if (!id || savingAudience) return false;
+      setSavingAudience(true);
+      try {
+        await updateAudience(id, body);
+        await refreshSnapshot(id);
+        return true;
+      } catch (e) {
+        pushToast(errorText(e));
+        return false;
+      } finally {
+        setSavingAudience(false);
+      }
+    },
+    [savingAudience, refreshSnapshot, pushToast],
+  );
+
+  const startRun = useCallback(() => {
+    const id = currentRef.current;
+    if (!id || runAsked.current.has(id)) return;
+    runAsked.current.add(id);
+    void (async () => {
+      try {
+        askNotificationPermission();
+        await run(id);
+        void refreshList();
+      } catch (e) {
+        runAsked.current.delete(id);
+        pushToast(errorText(e));
+      }
+    })();
+  }, [refreshList, pushToast]);
+
+  const calibrateAudience = useCallback(
+    async (payload: { observedRate: number; predictedUpper: number; n: number }): Promise<{ k: number; n: number } | null> => {
+      try {
+        const res = await updateAudienceCalibration(payload);
+        setCalibrationOverride({ k: res.k, n: res.n });
+        pushToast(`校准系数已更新（k=${res.k.toFixed(2)}，累计 ${res.n} 次）`);
+        return { k: res.k, n: res.n };
+      } catch (e) {
+        pushToast(errorText(e));
+        return null;
+      }
+    },
+    [pushToast],
+  );
+
   const resumeRun = useCallback(() => {
     const id = currentRef.current;
     if (!id || resuming) return;
@@ -507,6 +619,10 @@ export function useWorkbench(): Workbench {
     currentId,
     seats: snapshot?.seats ?? [],
     audienceDraft: snapshot?.audience ?? null,
+    answersCount: snapshot?.answers.length ?? 0,
+    savingSeats,
+    savingAudience,
+    calibrationOverride,
     thread,
     ownerRetryReason,
     clarity: snapshot ? snapshot.grill.clarity : null,
@@ -516,6 +632,10 @@ export function useWorkbench(): Workbench {
     newSession,
     openSession,
     confirmStopLoss,
+    saveSeats,
+    configureAudience,
+    startRun,
+    calibrateAudience,
     restartWithSameIdea,
     resume: resumeRun,
     resuming,

@@ -123,6 +123,11 @@ export class Store {
       .run(audience ? JSON.stringify(audience) : null, updatedAt, id);
   }
 
+  saveSeats(id: string, seats: SeatSpec[], seatModels: Partial<Record<SeatId, SeatModelChoice>>, updatedAt = Date.now()) {
+    this.db.prepare('UPDATE sessions SET seats = ?, seat_models = ?, updated_at = ? WHERE id = ?')
+      .run(JSON.stringify(seats), JSON.stringify(seatModels), updatedAt, id);
+  }
+
   getAudienceCalibration(scope = 'global'): AudienceCalibrationRow {
     const row = this.db.prepare('SELECT scope, k, n, updated_at FROM audience_calibration WHERE scope = ?').get(scope) as {
       scope: string; k: number; n: number; updated_at: number;

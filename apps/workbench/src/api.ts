@@ -2,7 +2,21 @@
  * 本地推演服务的 HTTP / SSE 客户端。请求一律同源（/api/…），token 只从 sessionStorage 读。
  * 开发时由 vite 的 /api 代理转发到 127.0.0.1:8787；正式由服务端自己托管页面。
  */
-import type { AuditReport, Edition, Locale, SeatId, ServerEvent, SessionState, Verdict } from '@arkhe/shared-contracts';
+import type {
+  AudienceDraft,
+  AudienceMode,
+  AuditReport,
+  CoreSeat,
+  Edition,
+  Locale,
+  PersonaCard,
+  PersonaSample,
+  SeatId,
+  SeatSpec,
+  ServerEvent,
+  SessionState,
+  Verdict,
+} from '@arkhe/shared-contracts';
 import type { SessionSnapshot } from './thread';
 import type { SeatModelChoice } from './seatModels';
 
@@ -73,6 +87,48 @@ export function createSession(body: {
 /** 提交一个回答，或同步止损线 / 责任人。返回后调用方重新取快照，不在前端拼回答。 */
 export function grill(id: string, body: { answer?: string; stopLossCny?: number; owner?: string }): Promise<void> {
   return request(session(id) + '/grill', body);
+}
+
+export interface AudienceCalibration {
+  scope: string;
+  k: number;
+  n: number;
+  updatedAt: number;
+}
+
+export function saveSessionSeats(
+  id: string,
+  body: {
+    coreFocus?: Partial<Record<CoreSeat, string>>;
+    guests?: Array<{ name: string; slug?: string; focus?: string; persona?: PersonaCard }>;
+  },
+): Promise<{ seats: SeatSpec[] }> {
+  return request<{ seats: SeatSpec[] }>(session(id) + '/seats', body);
+}
+
+export function updateAudience(
+  id: string,
+  body: {
+    mode: AudienceMode;
+    draft?: Partial<AudienceDraft>;
+    importedSamples?: Array<Partial<PersonaSample>>;
+  },
+): Promise<AudienceDraft> {
+  return request<AudienceDraft>(session(id) + '/audience', body);
+}
+
+export function getAudienceCalibration(scope = 'global'): Promise<AudienceCalibration> {
+  return request<AudienceCalibration>(`/api/audience/calibration?scope=${encodeURIComponent(scope)}`);
+}
+
+export function updateAudienceCalibration(body: {
+  kObs?: number;
+  observedRate?: number;
+  predictedUpper?: number;
+  n: number;
+  scope?: string;
+}): Promise<AudienceCalibration> {
+  return request<AudienceCalibration>('/api/audience/calibration', body);
 }
 
 export function run(id: string): Promise<unknown> {

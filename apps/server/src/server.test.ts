@@ -633,3 +633,65 @@ test('M1.7 目标人群路由、60 人明细落盘(.arkhe)、校准持久化与�
     rmSync(audDir, { recursive: true, force: true });
   }
 });
+
+test('POST /api/sessions/:id/seats：开跑前可更新核心 focus 与列席顾问，校验长度/人数/人设限制，开跑后锁 409', async () => {
+  const f = fixtures.find(x => x.id === 'golden-01-go')!;
+  const s = await boot(new CassetteChannel(f));
+  try {
+    const { body: { id } } = await s.api('POST', '/api/sessions', { edition: f.edition, locale: f.locale, idea: f.idea });
+    // 超长 focus → 400
+    assert.equal(
+      (await s.api('POST', `/api/sessions/${id}/seats`, { coreFocus: { ceo: '字'.repeat(201) } })).status,
+      400,
+    );
+    // 超长 persona → 400
+    assert.equal(
+      (await s.api('POST', `/api/sessions/${id}/seats`, {
+        guests: [{
+          name: '超长人设',
+          persona: { mentalModel: 'a'.repeat(801), heuristics: '', redLines: '', tone: '', blindSpots: '' },
+        }],
+      })).status,
+      400,
+    );
+    // 超过 3 位列席 → 400
+    assert.equal(
+      (await s.api('POST', `/api/sessions/${id}/seats`, {
+        guests: [{ name: 'G1' }, { name: 'G2' }, { name: 'G3' }, { name: 'G4' }],
+      })).status,
+      400,
+    );
+    // 正常保存核心 focus + 1 位列席（使用 CassetteChannel 离线兜底回包）
+    const ok = await s.api('POST', `/api/sessions/${id}/seats`, {
+      coreFocus: { ceo: '重点检验企业团购复购率' },
+      guests: [{
+        name: '新品定价顾问',
+        slug: 'pricing-pro',
+        persona: {
+          mentalModel: '价格弹性与锚点对比',
+          heuristics: '先做阶梯价小测试',
+          redLines: '不做亏本补贴',
+          tone: '直接务实',
+          blindSpots: '对品牌溢价偏保守',
+          simulatedDisclaimer: true,
+        },
+      }],
+    });
+    assert.equal(ok.status, 200);
+    assert.equal(ok.body.seats.length, 10);
+    const snap = await s.api('GET', `/api/sessions/${id}`);
+    assert.equal(snap.body.seats.find((x: any) => x.id === 'ceo')?.focus, '重点检验企业团购复购率');
+    assert.equal(snap.body.seats.find((x: any) => x.id === 'guest:pricing-pro')?.persona?.simulatedDisclaimer, true);
+
+    for (const answer of f.grillAnswers) await s.api('POST', `/api/sessions/${id}/grill`, { answer });
+    await s.api('POST', `/api/sessions/${id}/grill`, { stopLossCny: f.stopLossCny, owner: f.owner });
+    assert.equal((await s.api('POST', `/api/sessions/${id}/run`)).status, 202);
+    // 开跑后锁死 409
+    assert.equal((await s.api('POST', `/api/sessions/${id}/seats`, { coreFocus: { ceo: '晚了' } })).status, 409);
+
+    const evs = (await s.events(id, e => e.type === 'verdict')).map(([, e]) => e);
+    assert.ok(evs.some(e => e.type === 'seat.done' && (e.utterance.seat as string) === 'guest:pricing-pro'));
+  } finally {
+    await s.close();
+  }
+});

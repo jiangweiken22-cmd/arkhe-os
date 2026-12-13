@@ -21,6 +21,9 @@ import {
   isCoreSeat,
   isGuestSeat,
   MAX_GUEST_SEATS,
+  MAX_PERSONA_TOTAL_LEN,
+  MAX_SEAT_FOCUS_LEN,
+  personaTextLength,
   type AudienceDraft,
   type AudienceMode,
   type AudiencePanelSummary,
@@ -313,6 +316,15 @@ export function createApp(o: AppOptions): Server {
       store.saveGrill(r.id, r.answers, r.stopLossCny, r.owner, now());
       return json(200, grillStatus(r));
     }
+    if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/seats$/))) {
+      const b = await body(req);
+      const r = session(g[1]);
+      if (r.orch) throw new HttpError(409, 'seats locked: session already running');
+      const { seats, guestModels } = parseSessionSeats(b, r.locale, r.edition);
+      const nextSeatModels = { ...r.seatModels, ...parseSeatModels(b.seatModels, seats), ...guestModels };
+      store.saveSeats(r.id, seats, nextSeatModels, now());
+      return json(200, { seats });
+    }
     if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/audience$/))) {
       const b = await body(req);
       const r = session(g[1]);
@@ -556,7 +568,7 @@ function parsePersonaCard(v: unknown, label: string): PersonaCard {
   if (o.simulatedDisclaimer !== undefined && typeof o.simulatedDisclaimer !== 'boolean') {
     throw new HttpError(400, `${label}: persona.simulatedDisclaimer must be boolean`);
   }
-  return {
+  const card: PersonaCard = {
     mentalModel: field('mentalModel'),
     heuristics: field('heuristics'),
     redLines: field('redLines'),
@@ -564,6 +576,10 @@ function parsePersonaCard(v: unknown, label: string): PersonaCard {
     blindSpots: field('blindSpots'),
     ...(o.simulatedDisclaimer ? { simulatedDisclaimer: true } : {}),
   };
+  if (personaTextLength(card) > MAX_PERSONA_TOTAL_LEN) {
+    throw new HttpError(400, `${label}: persona total length must be ≤ ${MAX_PERSONA_TOTAL_LEN} chars`);
+  }
+  return card;
 }
 
 function parseOptionalModel(v: unknown, label: string): SeatModelChoice | undefined {
@@ -596,6 +612,7 @@ function parseSessionSeats(
       if (!isCoreSeat(k)) throw new HttpError(400, `coreFocus: unknown core seat ${k}`);
       if (typeof v !== 'string') throw new HttpError(400, `coreFocus.${k} must be a string`);
       const trimmed = v.trim();
+      if (trimmed.length > MAX_SEAT_FOCUS_LEN) throw new HttpError(400, `coreFocus.${k} must be ≤ ${MAX_SEAT_FOCUS_LEN} chars`);
       if (trimmed) coreById.get(k)!.focus = trimmed;
     }
   }
@@ -613,6 +630,7 @@ function parseSessionSeats(
         if (item.focus !== undefined) {
           if (typeof item.focus !== 'string') throw new HttpError(400, `seats.${id}.focus must be a string`);
           const trimmed = item.focus.trim();
+          if (trimmed.length > MAX_SEAT_FOCUS_LEN) throw new HttpError(400, `seats.${id}.focus must be ≤ ${MAX_SEAT_FOCUS_LEN} chars`);
           if (trimmed) coreById.get(id)!.focus = trimmed;
         }
         const model = parseOptionalModel(item.model, `seats.${id}`);
@@ -651,6 +669,7 @@ function parseSessionSeats(
     if (g.focus !== undefined) {
       if (typeof g.focus !== 'string') throw new HttpError(400, `guests[${idx}].focus must be a string`);
       const trimmed = g.focus.trim();
+      if (trimmed.length > MAX_SEAT_FOCUS_LEN) throw new HttpError(400, `guests[${idx}].focus must be ≤ ${MAX_SEAT_FOCUS_LEN} chars`);
       if (trimmed) focus = trimmed;
     }
     const persona = g.persona !== undefined ? parsePersonaCard(g.persona, `guests[${idx}]`) : undefined;

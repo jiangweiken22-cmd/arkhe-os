@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { isGuestSeat } from '@arkhe/shared-contracts';
 import type { ErrorItem } from './thread';
+import { AudienceCalibrationForm } from './AudienceCalibrationForm';
 import { Composer } from './Composer';
 import { MenuIcon, MoonIcon, PanelRightIcon, SlidersIcon, SunIcon } from './icons';
 import { RightPanel, type RightPanelTab } from './RightPanel';
+import { SeatsConfigPanel } from './SeatsConfigPanel';
 import { Settings } from './Settings';
 import { Sidebar } from './Sidebar';
 import { ThreadView } from './ThreadView';
@@ -68,11 +71,16 @@ export function Shell({ wb }: { wb: Workbench }) {
   const stickRef = useRef(true);
   const flipFrom = useRef<{ rect: DOMRect; at: number } | null>(null);
   const prevHasProcessRef = useRef(false);
+  const prevHasAudienceRef = useRef(false);
   const prevOverlayRef = useRef(drawerOverlay);
 
   const isEmpty = wb.view === 'empty';
   const composerVisible = wb.composer.visible;
   const hasProcess = Boolean(wb.thread?.items.some((item) => item.kind === 'process'));
+  const verdictItem = wb.thread?.items.find((item) => item.kind === 'verdict') ?? null;
+  const audiencePanel = wb.thread?.audience ?? (verdictItem?.kind === 'verdict' ? verdictItem.order.audience ?? null : null);
+  const hasAudience = audiencePanel !== null;
+  const guestCount = wb.seats.filter((s) => isGuestSeat(s.id)).length;
 
   // 断点跨过 1024 时回到各自的默认（design.md §3）
   useEffect(() => {
@@ -86,6 +94,7 @@ export function Shell({ wb }: { wb: Workbench }) {
     setPanelOpen(false);
     setPanelTab('seats');
     prevHasProcessRef.current = false;
+    prevHasAudienceRef.current = false;
     const el = scrollRef.current;
     if (el) el.scrollTop = 0;
   }, [wb.currentId]);
@@ -95,10 +104,20 @@ export function Shell({ wb }: { wb: Workbench }) {
     const prev = prevHasProcessRef.current;
     prevHasProcessRef.current = hasProcess;
     if (!isEmpty && !prev && hasProcess && !drawerOverlay) {
-      setPanelTab('seats');
+      setPanelTab(hasAudience ? 'audience' : 'seats');
       setPanelOpen(true);
     }
-  }, [hasProcess, isEmpty, drawerOverlay]);
+  }, [hasProcess, hasAudience, isEmpty, drawerOverlay]);
+
+  // 收到 audience.panel 事件时，自动点亮右侧栏「人群」页签
+  useEffect(() => {
+    const prev = prevHasAudienceRef.current;
+    prevHasAudienceRef.current = hasAudience;
+    if (!isEmpty && !prev && hasAudience && !drawerOverlay) {
+      setPanelTab('audience');
+      setPanelOpen(true);
+    }
+  }, [hasAudience, isEmpty, drawerOverlay]);
 
   // 视口宽度跨过 1440px 断点时平滑同步：缩窄进入浮层时收起无详情的常驻栏
   useEffect(() => {
@@ -287,6 +306,19 @@ export function Shell({ wb }: { wb: Workbench }) {
             <MenuIcon />
           </button>
           <span className="title">{wb.title}</span>
+          {!isEmpty && !hasProcess && (
+            <button
+              type="button"
+              className={`btn ghost rp-topbar-seats${effectivePanelOpen && panelTab === 'seats' ? ' active' : ''}`}
+              onClick={() => {
+                wb.clearSeatDetail();
+                setPanelTab('seats');
+                setPanelOpen(true);
+              }}
+            >
+              班子与列席{guestCount > 0 ? ` · +${guestCount}` : ''}
+            </button>
+          )}
           <button className="icon-btn" aria-label={theme === 'dark' ? copy.topbar.toLight : copy.topbar.toDark} onClick={toggleTheme}>
             {theme === 'dark' ? <SunIcon /> : <MoonIcon />}
           </button>
@@ -312,6 +344,11 @@ export function Shell({ wb }: { wb: Workbench }) {
               <ThreadView
                 thread={wb.thread}
                 seats={wb.seats}
+                answersCount={wb.answersCount}
+                audienceDraft={wb.audienceDraft}
+                savingAudience={wb.savingAudience}
+                onConfigureAudience={wb.configureAudience}
+                onStartRun={wb.startRun}
                 ownerRetryReason={wb.ownerRetryReason}
                 clarity={wb.clarity}
                 elapsedMs={wb.elapsedMs}
@@ -387,6 +424,17 @@ export function Shell({ wb }: { wb: Workbench }) {
         bindings={wb.bindings}
         thread={wb.thread}
         audienceDraft={wb.audienceDraft}
+        calibrationOverride={wb.calibrationOverride}
+        seatsConfigSlot={
+          !hasProcess && wb.thread ? (
+            <SeatsConfigPanel seats={wb.seats} saving={wb.savingSeats} onSave={wb.saveSeats} />
+          ) : undefined
+        }
+        audienceFooterSlot={
+          audiencePanel ? (
+            <AudienceCalibrationForm panel={audiencePanel} onCalibrate={wb.calibrateAudience} />
+          ) : undefined
+        }
       />
       {scrimOpen && (
         <div

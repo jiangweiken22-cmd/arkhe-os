@@ -554,3 +554,175 @@ test('质检回归：止损确认片“改一下”支持中文金额，且责�
     await srv.close();
   }
 });
+
+test('用例 9（M1.5+ 常驻右侧栏与账本 SVG 专项）：1440 常驻、三页签动态显现、SVG 账本、Esc/返回、⌘./Ctrl+. 与 1280 浮层降级', async () => {
+  const srv = await startRealServer('fixtures/golden/golden-01-go.json');
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await context.newPage();
+  const pageErrors = [];
+  const consoleErrors = [];
+  const failedApiOrAsset = [];
+  page.on('pageerror', (e) => pageErrors.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text()); });
+  page.on('response', (res) => { if (res.status() >= 400) failedApiOrAsset.push(`${res.status()} ${res.url()}`); });
+
+  try {
+    await withFailureShot(page, 'm15-right-panel-ledger', async () => {
+      await page.goto(srv.url, { waitUntil: 'networkidle' });
+
+      // 1) 空状态右栏默认隐藏
+      const emptyClosed = await page.locator('aside.drawer').evaluate((el) => el.classList.contains('closed'));
+      assert.equal(emptyClosed, true, '空状态下右侧栏应默认隐藏');
+
+      // 2) 走完 Grill 并开跑，1440×900 下自动展开常驻并默认激活「席位」页签
+      await driveGrillKeyboardOnly(page, goldenGo);
+      await page.locator('.card.verdict').waitFor({ state: 'visible', timeout: 15_000 });
+      await page.locator('aside.drawer:not(.closed)').waitFor({ state: 'visible', timeout: 5_000 });
+
+      const seatsTabSelected = await page.locator('aside.drawer [data-tab="seats"]').getAttribute('aria-selected');
+      assert.equal(seatsTabSelected, 'true', '出裁决后默认应激活「席位」页签');
+
+      // 3) mode='off' 时显示「席位 / 账本 / 审计」三页签，「人群」页签绝不出现
+      assert.equal(await page.locator('aside.drawer [data-tab="seats"]').count(), 1);
+      assert.equal(await page.locator('aside.drawer [data-tab="ledger"]').count(), 1);
+      assert.equal(await page.locator('aside.drawer [data-tab="audit"]').count(), 1);
+      assert.equal(await page.locator('aside.drawer [data-tab="audience"]').count(), 0, '未开人群模拟时不应渲染「人群」页签');
+
+      // 4) 切到「账本」：断言三格 tabular-nums 与纯手写 SVG 曲线（<svg> / <path>）
+      await page.locator('aside.drawer [data-tab="ledger"]').click();
+      await page.locator('aside.drawer svg.ledger-svg').waitFor({ state: 'visible', timeout: 5_000 });
+      const kpiCount = await page.locator('aside.drawer .rp-kpis .rp-kpi-val.num').count();
+      assert.equal(kpiCount, 3, '账本顶部应有 3 格 tabular-nums 指标');
+      const pathCount = await page.locator('aside.drawer svg.ledger-svg path').count();
+      assert.ok(pathCount >= 2, `SVG 账本应渲染区间色带与基准曲线，实际 path 数量：${pathCount}`);
+
+      // 5) 切回「席位」点某席位进详情模式 → 点 ‹ 返回 → 再进详情按 Esc 退回页签
+      await page.locator('aside.drawer [data-tab="seats"]').click();
+      await page.locator('aside.drawer button.rp-seat-row').first().click();
+      await page.locator('aside.drawer .rp-back').waitFor({ state: 'visible', timeout: 5_000 });
+      await page.locator('aside.drawer .rp-back').click();
+      await page.locator('aside.drawer [data-tab="seats"]').waitFor({ state: 'visible', timeout: 5_000 });
+
+      await page.locator('aside.drawer button.rp-seat-row').first().click();
+      await page.locator('aside.drawer .rp-back').waitFor({ state: 'visible', timeout: 5_000 });
+      await page.keyboard.press('Escape');
+      await page.locator('aside.drawer [data-tab="seats"]').waitFor({ state: 'visible', timeout: 5_000 });
+      const stillOpenAfterEsc = await page.locator('aside.drawer').evaluate((el) => !el.classList.contains('closed'));
+      assert.equal(stillOpenAfterEsc, true, '1440px 下按 Esc 应退回页签并保持常驻右栏展开');
+
+      // 6) 快捷键 Ctrl+. 收起与展开右栏
+      await page.keyboard.press('Control+.');
+      const collapsed = await page.locator('aside.drawer').evaluate((el) => el.classList.contains('closed'));
+      assert.equal(collapsed, true, '按 Ctrl+. 应收起右侧栏');
+      await page.keyboard.press('Control+.');
+      const reopened = await page.locator('aside.drawer').evaluate((el) => !el.classList.contains('closed'));
+      assert.equal(reopened, true, '再次按 Ctrl+. 应重新展开右侧栏');
+
+      // 7) 切到 1280×800 验证浮层抽屉降级（position: fixed + scrim）
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await page.locator('.topbar .rp-toggle-btn').click();
+      await page.locator('aside.drawer:not(.closed)').waitFor({ state: 'visible', timeout: 5_000 });
+      const overlayStyle = await page.locator('aside.drawer').evaluate((el) => {
+        const cs = getComputedStyle(el);
+        return { position: cs.position, boxShadow: cs.boxShadow };
+      });
+      assert.equal(overlayStyle.position, 'fixed', '1280×800 下右栏应降级为 fixed 浮层抽屉');
+      assert.notEqual(overlayStyle.boxShadow, 'none', '1280×800 浮层抽屉应有阴影');
+      assert.equal(await page.locator('.scrim').count(), 1, '1280×800 展开抽屉应出现遮罩');
+      await page.keyboard.press('Escape');
+      const closedOnNarrow = await page.locator('aside.drawer').evaluate((el) => el.classList.contains('closed'));
+      assert.equal(closedOnNarrow, true, '窄屏按 Esc 应关闭浮层抽屉');
+
+      assert.deepEqual(failedApiOrAsset, [], `存在 4xx/5xx 请求：${failedApiOrAsset.join('; ')}`);
+      assert.deepEqual(pageErrors, [], `页面未捕获异常：${pageErrors.join('; ')}`);
+      assert.deepEqual(consoleErrors, [], `控制台报错：${consoleErrors.join('; ')}`);
+    });
+  } finally {
+    await context.close();
+    await srv.close();
+  }
+});
+
+test('用例 10（M1.7 列席顾问模板 + 目标人群模拟全链路）：预设模板保存、零表单人群开启、列席与人群页签渲染', async () => {
+  const srv = await startRealServer('fixtures/golden/golden-01-go.json');
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await context.newPage();
+  const pageErrors = [];
+  const consoleErrors = [];
+  const failedApiOrAsset = [];
+  page.on('pageerror', (e) => pageErrors.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text()); });
+  page.on('response', (res) => { if (res.status() >= 400) failedApiOrAsset.push(`${res.status()} ${res.url()}`); });
+
+  try {
+    await withFailureShot(page, 'm17-guests-and-audience', async () => {
+      await page.goto(srv.url, { waitUntil: 'networkidle' });
+
+      // 1) 输入点子并答完 5 问（绝无第 6 问）
+      await typeAndEnter(page, goldenGo.idea);
+      for (let i = 0; i < 5; i++) {
+        await page.locator(`.msg.bot .meta:has-text("第 ${i + 1}/5 问")`).waitFor({ state: 'visible', timeout: 10_000 });
+        await typeAndEnter(page, goldenGo.grillAnswers[i]);
+      }
+
+      // 2) 点开「班子与列席」套用「新品定价组」模板并保存
+      await page.locator('.topbar button:has-text("班子与列席")').click();
+      await page.locator('aside.drawer:not(.closed)').waitFor({ state: 'visible', timeout: 5_000 });
+      await page.locator('aside.drawer button.rp-preset-btn:has-text("新品定价组")').click();
+      await page.locator('aside.drawer button:has-text("保存班子配置")').click();
+      await page.locator('.topbar button:has-text("班子与列席 · +1")').waitFor({ state: 'visible', timeout: 5_000 });
+
+      // 3) 零表单目标人群模拟确认片：生成画像草稿 → 确认开启 simulate
+      const audOpenBtn = page.locator('.aud-chip button:has-text("生成人群画像并开启模拟")');
+      await audOpenBtn.waitFor({ state: 'visible', timeout: 10_000 });
+      await audOpenBtn.click();
+      await page.locator('.aud-chip .rp-est-tag:has-text("估算")').first().waitFor({ state: 'visible', timeout: 10_000 });
+      await page.locator('.aud-chip button:has-text("确认开启人群模拟")').click();
+      await page.locator('.aud-chip:has-text("已开启")').waitFor({ state: 'visible', timeout: 10_000 });
+
+      // 4) 确认止损线与责任人 → 点「开始推演」
+      await page.locator('.card.confirm, .msg.bot:has-text("这件事最多能亏多少钱")').first().waitFor({ state: 'visible', timeout: 10_000 });
+      await typeAndEnter(page, String(goldenGo.stopLossCny));
+      await page.locator('.msg.bot:has-text("这件事谁来负责？")').waitFor({ state: 'visible', timeout: 10_000 });
+      await typeAndEnter(page, goldenGo.owner);
+
+      const startBtn = page.locator('.msg.bot button:has-text("开始推演")');
+      await startBtn.waitFor({ state: 'visible', timeout: 10_000 });
+      await startBtn.click();
+
+      // 5) 等裁决完结，验证右侧栏「人群」页签动态点亮并展示模拟免责、意愿区间与价格敏感度区间
+      await page.locator('.card.verdict').waitFor({ state: 'visible', timeout: 20_000 });
+      const audTab = page.locator('aside.drawer [data-tab="audience"]');
+      await audTab.waitFor({ state: 'visible', timeout: 10_000 });
+      await audTab.click();
+      const audBodyText = (await page.locator('aside.drawer .rp-body').textContent()) ?? '';
+      assert.ok(audBodyText.includes('模拟，非实证'), `人群页签应包含「模拟，非实证」提示，实际：${audBodyText.slice(0, 120)}`);
+      assert.ok(audBodyText.includes('折算购买意愿区间') && audBodyText.includes('%'), '人群页签应展示购买意愿区间');
+      assert.ok(audBodyText.includes('Van Westendorp') && audBodyText.includes('最优价格点'), '人群页签应展示 Van Westendorp 价格区间');
+
+      // 6) 测试校准小入口：提交真实小测试数据，刷新校准提示
+      await page.locator('aside.drawer button:has-text("填入真实小测试转化数据校准系数")').click();
+      await page.locator('aside.drawer button:has-text("更新贝叶斯系数")').click();
+      await page.locator('aside.drawer .rp-notice:has-text("已用真实数据校准")').waitFor({ state: 'visible', timeout: 5_000 });
+
+      // 7) 切到「席位」页签：验证「列席」分组、列席名与「风格模拟，非本人观点」标记
+      await page.locator('aside.drawer [data-tab="seats"]').click();
+      const seatsText = (await page.locator('aside.drawer .rp-body').textContent()) ?? '';
+      assert.ok(seatsText.includes('列席（1）'), `席位页签应显示列席分组，实际：${seatsText.slice(0, 200)}`);
+      assert.ok(seatsText.includes('消费品定价专家'), '席位页签应显示列席顾问名称');
+      assert.ok(seatsText.includes('风格模拟，非本人观点'), '列席顾问应显示「风格模拟，非本人观点」标记');
+
+      // 点击列席行进入详情视图
+      await page.locator('aside.drawer button.rp-seat-row:has-text("消费品定价专家")').click();
+      const detailText = (await page.locator('aside.drawer .rp-body').textContent()) ?? '';
+      assert.ok(detailText.includes('风格模拟，非本人观点'), '列席详情页应展示风格模拟标记');
+
+      assert.deepEqual(failedApiOrAsset, [], `存在 4xx/5xx 请求：${failedApiOrAsset.join('; ')}`);
+      assert.deepEqual(pageErrors, [], `页面未捕获异常：${pageErrors.join('; ')}`);
+      assert.deepEqual(consoleErrors, [], `控制台报错：${consoleErrors.join('; ')}`);
+    });
+  } finally {
+    await context.close();
+    await srv.close();
+  }
+});
