@@ -106,7 +106,9 @@ export function VerdictCard({ item, seats, onOpenSeat, onOpenAudit, onRerun, onE
           ? copy.verdict.noDissents
           : item.dissents.slice(0, 2).map((d) => (
               <p key={d.utteranceId}>
-                <b>{seatName(d.seat, seats)}</b>：<RichText text={d.claim} />
+                <button type="button" className="dissent-btn" onClick={() => onOpenSeat(d.utteranceId)}>
+                  <b>{seatName(d.seat, seats)}</b>：<RichText text={d.claim} />
+                </button>
               </p>
             ))}
       </div>

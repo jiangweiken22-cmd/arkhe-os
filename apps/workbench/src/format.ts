@@ -1,9 +1,10 @@
 /** 金额、时长、日期的显示格式。 */
 import type { LocaleCode } from '@arkhe/shared-contracts';
 
-/** ¥20,000 */
+/** ¥20,000 / -¥20,000 */
 export function formatCny(amount: number): string {
-  return `¥${Math.round(amount).toLocaleString('zh-CN')}`;
+  const n = Math.round(amount);
+  return n < 0 ? `-¥${Math.abs(n).toLocaleString('zh-CN')}` : `¥${n.toLocaleString('zh-CN')}`;
 }
 
 /** 2:14（进行中的计时） */

@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ErrorItem } from './thread';
 import { Composer } from './Composer';
-import { DetailDrawer } from './DetailDrawer';
-import { MenuIcon, MoonIcon, SlidersIcon, SunIcon } from './icons';
+import { MenuIcon, MoonIcon, PanelRightIcon, SlidersIcon, SunIcon } from './icons';
+import { RightPanel, type RightPanelTab } from './RightPanel';
 import { Settings } from './Settings';
 import { Sidebar } from './Sidebar';
 import { ThreadView } from './ThreadView';
@@ -53,6 +53,8 @@ export function Shell({ wb }: { wb: Workbench }) {
   const narrow = useMedia('(max-width: 1023px)');
   const drawerOverlay = useMedia('(max-width: 1439px)');
   const [sidebarOpen, setSidebarOpen] = useState(() => !matchMedia('(max-width: 1023px)').matches);
+  const [panelOpen, setPanelOpen] = useState(false);
+  const [panelTab, setPanelTab] = useState<RightPanelTab>('seats');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [draft, setDraft] = useState('');
   const [rerunFocusTick, setRerunFocusTick] = useState(0);
@@ -65,22 +67,74 @@ export function Shell({ wb }: { wb: Workbench }) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);
   const flipFrom = useRef<{ rect: DOMRect; at: number } | null>(null);
+  const prevHasProcessRef = useRef(false);
+  const prevOverlayRef = useRef(drawerOverlay);
 
   const isEmpty = wb.view === 'empty';
   const composerVisible = wb.composer.visible;
+  const hasProcess = Boolean(wb.thread?.items.some((item) => item.kind === 'process'));
 
   // 断点跨过 1024 时回到各自的默认（design.md §3）
   useEffect(() => {
     setSidebarOpen(!narrow);
   }, [narrow]);
 
-  // 换会话：回到顶部并恢复“跟随底部”
+  // 换会话：回到顶部、恢复“跟随底部”，重置右侧栏为隐藏（已开跑会话会在事件到达后自动常驻）
   useEffect(() => {
     stickRef.current = true;
     setHasNew(false);
+    setPanelOpen(false);
+    setPanelTab('seats');
+    prevHasProcessRef.current = false;
     const el = scrollRef.current;
     if (el) el.scrollTop = 0;
   }, [wb.currentId]);
+
+  // 一开跑（或打开已开跑/已完结会话）：≥ 1440px 下自动展开常驻并默认激活「席位」页签
+  useEffect(() => {
+    const prev = prevHasProcessRef.current;
+    prevHasProcessRef.current = hasProcess;
+    if (!isEmpty && !prev && hasProcess && !drawerOverlay) {
+      setPanelTab('seats');
+      setPanelOpen(true);
+    }
+  }, [hasProcess, isEmpty, drawerOverlay]);
+
+  // 视口宽度跨过 1440px 断点时平滑同步：缩窄进入浮层时收起无详情的常驻栏
+  useEffect(() => {
+    const wasOverlay = prevOverlayRef.current;
+    prevOverlayRef.current = drawerOverlay;
+    if (!wasOverlay && drawerOverlay && !wb.seatDetail) {
+      setPanelOpen(false);
+    }
+  }, [drawerOverlay, wb.seatDetail]);
+
+  const handleOpenSeat = useCallback(
+    (utteranceId: string) => {
+      wb.openSeat(utteranceId);
+      setPanelOpen(true);
+    },
+    [wb],
+  );
+
+  const handleOpenAudit = useCallback(() => {
+    wb.clearSeatDetail();
+    setPanelTab('audit');
+    setPanelOpen(true);
+  }, [wb]);
+
+  const handleClosePanel = useCallback(() => {
+    wb.clearSeatDetail();
+    setPanelOpen(false);
+  }, [wb]);
+
+  const handleTogglePanel = useCallback(() => {
+    if (isEmpty) return;
+    setPanelOpen((open) => {
+      if (open) wb.clearSeatDetail();
+      return !open;
+    });
+  }, [isEmpty, wb]);
 
   // 只有本来就在底部时才跟随（design.md §5）。内容变高包括新消息和流式文字。
   useEffect(() => {
@@ -168,7 +222,10 @@ export function Shell({ wb }: { wb: Workbench }) {
       const current = wbRef.current;
       if (e.key === 'Escape') {
         if (settingsOpen) setSettingsOpen(false);
-        else if (current.drawer) current.closeDrawer();
+        else if (current.seatDetail) {
+          current.clearSeatDetail();
+          if (drawerOverlay) setPanelOpen(false);
+        } else if (drawerOverlay && panelOpen) setPanelOpen(false);
         else if (narrow && sidebarOpen) setSidebarOpen(false);
         return;
       }
@@ -179,11 +236,19 @@ export function Shell({ wb }: { wb: Workbench }) {
       } else if (e.key === '\\') {
         e.preventDefault();
         setSidebarOpen((open) => !open);
+      } else if (e.key === '.') {
+        if (current.view !== 'empty') {
+          e.preventDefault();
+          setPanelOpen((open) => {
+            if (open) current.clearSeatDetail();
+            return !open;
+          });
+        }
       }
     };
     addEventListener('keydown', onKey);
     return () => removeEventListener('keydown', onKey);
-  }, [settingsOpen, narrow, sidebarOpen]);
+  }, [settingsOpen, narrow, sidebarOpen, drawerOverlay, panelOpen]);
 
   const dismissError = useCallback((id: string) => {
     setDismissed((prev) => new Set(prev).add(id));
@@ -192,7 +257,8 @@ export function Shell({ wb }: { wb: Workbench }) {
     (item) => !dismissed.has(item.id),
   );
 
-  const scrimOpen = (wb.drawer !== null && drawerOverlay) || (narrow && sidebarOpen);
+  const effectivePanelOpen = !isEmpty && panelOpen;
+  const scrimOpen = (effectivePanelOpen && drawerOverlay) || (narrow && sidebarOpen);
 
   return (
     <div className="app" data-sidebar={sidebarOpen ? 'open' : 'closed'}>
@@ -227,6 +293,17 @@ export function Shell({ wb }: { wb: Workbench }) {
           <button className="icon-btn" aria-label={copy.topbar.settings} onClick={() => setSettingsOpen(true)}>
             <SlidersIcon />
           </button>
+          {!isEmpty && (
+            <button
+              className={`icon-btn rp-toggle-btn${effectivePanelOpen ? ' active' : ''}`}
+              aria-label={effectivePanelOpen ? '收起右侧栏（⌘.）' : '展开右侧栏（⌘.）'}
+              aria-pressed={effectivePanelOpen}
+              title="右侧上下文栏（⌘.）"
+              onClick={handleTogglePanel}
+            >
+              <PanelRightIcon />
+            </button>
+          )}
         </div>
 
         <div className="scroll" ref={scrollRef} hidden={isEmpty} onScroll={onScroll}>
@@ -238,15 +315,15 @@ export function Shell({ wb }: { wb: Workbench }) {
                 ownerRetryReason={wb.ownerRetryReason}
                 clarity={wb.clarity}
                 elapsedMs={wb.elapsedMs}
-                selectedUtteranceId={wb.drawer?.kind === 'seat' ? wb.drawer.utterance.id : null}
+                selectedUtteranceId={wb.seatDetail?.utterance.id ?? null}
                 resuming={wb.resuming}
                 exporting={wb.exporting}
                 onConfirmStopLoss={wb.confirmStopLoss}
                 onQuickOwner={() => void wb.send(copy.thread.ownerMe).then((sent) => sent && setDraft(''))}
                 onRestart={wb.restartWithSameIdea}
                 onResume={wb.resume}
-                onOpenSeat={wb.openSeat}
-                onOpenAudit={wb.openAudit}
+                onOpenSeat={handleOpenSeat}
+                onOpenAudit={handleOpenAudit}
                 onRerun={handleRerun}
                 onExport={wb.exportAudit}
               />
@@ -295,12 +372,27 @@ export function Shell({ wb }: { wb: Workbench }) {
         )}
       </main>
 
-      <DetailDrawer view={wb.drawer} seats={wb.seats} onClose={wb.closeDrawer} />
+      <RightPanel
+        open={effectivePanelOpen}
+        overlay={drawerOverlay}
+        activeTab={panelTab}
+        onTabChange={setPanelTab}
+        onClose={handleClosePanel}
+        detail={wb.seatDetail}
+        onBackFromDetail={wb.clearSeatDetail}
+        onOpenSeat={handleOpenSeat}
+        onExport={wb.exportAudit}
+        exporting={wb.exporting}
+        seats={wb.seats}
+        bindings={wb.bindings}
+        thread={wb.thread}
+        audienceDraft={wb.audienceDraft}
+      />
       {scrimOpen && (
         <div
           className="scrim"
           onClick={() => {
-            if (wb.drawer) wb.closeDrawer();
+            if (effectivePanelOpen && drawerOverlay) handleClosePanel();
             else setSidebarOpen(false);
           }}
         />

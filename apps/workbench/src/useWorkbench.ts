@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { ModelChannelBinding, SeatId, SeatSpec } from '@arkhe/shared-contracts';
+import type { AudienceDraft, ModelChannelBinding, SeatId, SeatSpec } from '@arkhe/shared-contracts';
 import { createSession, getSession, grill, listSessions, resume, run, streamEvents, type SessionSummary } from './api';
 import { buildThread, type Deltas, type EventRecord, type ProcessItem, type SessionSnapshot, type Thread, type VerdictItem } from './thread';
 import { extractStopLoss } from './stopLoss';
 import { buildVerdictMarkdown } from './exportMarkdown';
-import type { DrawerView } from './DetailDrawer';
+import type { SeatDetailView } from './RightPanel';
 import { loadSeatBindings, resetSeatBindings, toServerSeatModels, updateSeatBinding, type SeatModelChoice } from './seatModels';
 import { readSessionId, writeSessionId } from './sessionHash';
 import { copy } from './shellCopy';
@@ -23,6 +23,7 @@ export interface Workbench {
   sessions: readonly SessionSummary[];
   currentId: string | null;
   seats: readonly SeatSpec[];
+  audienceDraft: AudienceDraft | null;
   thread: Thread | null;
   ownerRetryReason: string | null;
   /** 快照里的清晰度（0–1），给“信息齐了”那条的元信息行用 */
@@ -38,11 +39,10 @@ export interface Workbench {
   resume(): void;
   resuming: boolean;
   openSeat(utteranceId: string): void;
-  openAudit(): void;
+  clearSeatDetail(): void;
+  seatDetail: SeatDetailView | null;
   exportAudit(): void;
   exporting: boolean;
-  drawer: DrawerView | null;
-  closeDrawer(): void;
   bindings: readonly ModelChannelBinding[];
   updateBinding(seatId: string, patch: Partial<SeatModelChoice>): void;
   resetBindings(): void;
@@ -101,7 +101,7 @@ export function useWorkbench(): Workbench {
   const [busy, setBusy] = useState(false);
   const [resuming, setResuming] = useState(false);
   const [exporting, setExporting] = useState(false);
-  const [drawerKey, setDrawerKey] = useState<string | null>(null);
+  const [detailUtteranceId, setDetailUtteranceId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ id: number; text: string } | null>(null);
   const [bindings, setBindings] = useState<ModelChannelBinding[]>(() => loadSeatBindings());
   const [now, setNow] = useState(() => Date.now());
@@ -196,7 +196,7 @@ export function useWorkbench(): Workbench {
       setSnapshot(null);
       setRecords([]);
       setDeltas({});
-      setDrawerKey(null);
+      setDetailUtteranceId(null);
       setResuming(false);
       writeSessionId(id);
       void (async () => {
@@ -222,7 +222,7 @@ export function useWorkbench(): Workbench {
     setSnapshot(null);
     setRecords([]);
     setDeltas({});
-    setDrawerKey(null);
+    setDetailUtteranceId(null);
     setResuming(false);
     writeSessionId(null);
   }, []);
@@ -458,10 +458,9 @@ export function useWorkbench(): Workbench {
     }
   }, [thread, snapshot, exporting, pushToast]);
 
-  const drawer = useMemo<DrawerView | null>(() => {
-    if (!thread || !drawerKey) return null;
+  const seatDetail = useMemo<SeatDetailView | null>(() => {
+    if (!thread || !detailUtteranceId) return null;
     const verdict = thread.items.find((item): item is VerdictItem => item.kind === 'verdict');
-    if (drawerKey === 'audit') return verdict ? { kind: 'audit', item: verdict } : null;
     const proc = thread.items.find((item): item is ProcessItem => item.kind === 'process');
     if (!proc) return null;
     // rewrite 备注归属它之前最近一条同席位行（buildThread 在 gate.reject 时把备注排在当前行之后）。
@@ -480,7 +479,7 @@ export function useWorkbench(): Workbench {
       }
     }
     for (const entry of proc.entries) {
-      if (entry.type !== 'seat' || entry.utterance?.id !== drawerKey) continue;
+      if (entry.type !== 'seat' || entry.utterance?.id !== detailUtteranceId) continue;
       const seat = entry.utterance.seat;
       const tokens = verdict
         ? verdict.audit.channels.filter((c) => c.seat === seat).reduce((sum, c) => sum + (c.tokens ?? 0), 0)
@@ -495,7 +494,7 @@ export function useWorkbench(): Workbench {
       };
     }
     return null;
-  }, [thread, drawerKey]);
+  }, [thread, detailUtteranceId]);
 
   const title = sessions.find((s) => s.id === currentId)?.idea ?? snapshot?.idea ?? copy.topbar.newTitle;
   const ownerIndex = snapshot ? snapshot.grill.blockerCodes.indexOf('owner') : -1;
@@ -507,6 +506,7 @@ export function useWorkbench(): Workbench {
     sessions,
     currentId,
     seats: snapshot?.seats ?? [],
+    audienceDraft: snapshot?.audience ?? null,
     thread,
     ownerRetryReason,
     clarity: snapshot ? snapshot.grill.clarity : null,
@@ -519,12 +519,11 @@ export function useWorkbench(): Workbench {
     restartWithSameIdea,
     resume: resumeRun,
     resuming,
-    openSeat: setDrawerKey,
-    openAudit: () => setDrawerKey('audit'),
+    openSeat: setDetailUtteranceId,
+    clearSeatDetail: () => setDetailUtteranceId(null),
+    seatDetail,
     exportAudit,
     exporting,
-    drawer,
-    closeDrawer: () => setDrawerKey(null),
     bindings,
     updateBinding: (seatId, patch) => setBindings((prev) => updateSeatBinding(prev, seatId, patch)),
     resetBindings: () => setBindings(resetSeatBindings()),
