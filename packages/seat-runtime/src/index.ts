@@ -3,9 +3,10 @@ import { readFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type {
-  BreakerState, ChannelBinding, ChannelHealth, ChannelId, Edition, Locale,
-  SeatCallRequest, SeatCallResult, SeatChannel, Verdict,
+  BreakerState, ChannelBinding, ChannelHealth, ChannelId, EffortLevel, Edition, Locale,
+  SeatCallRequest, SeatCallResult, SeatChannel, SeatModelId, SeatRole, Verdict,
 } from '@arkhe/shared-contracts';
+import { validateSeatModelBinding } from '@arkhe/core-engine';
 
 /** docs/M1_SEAT_REPLY.md §3 */
 export interface CaseFixture {
@@ -205,6 +206,17 @@ export class AllChannelsDownError extends Error {
   }
 }
 
+/** 用户在席位面板自选的模型（白名单内）。 */
+export interface SeatModelChoice { primaryModel: SeatModelId; fallbackModel: SeatModelId; effort: EffortLevel }
+
+/** 白名单模型由哪个通道承载。gemini-4-neon 还没有通道，选了它会记 no channel 并跳到下一个。 */
+export const MODEL_CHANNEL: Partial<Record<SeatModelId, ChannelId>> = {
+  'claude-opus-5-5': 'claude-cli',
+  'deepseek-account/deepseek-flash': 'dsh',
+  'minimax-m4': 'minimax-api',
+  'gemini-carbon-max': 'gemini-web',
+};
+
 export class Router {
   private breakers = new Map<ChannelId, Breaker>();
   private limits = new Map<ChannelId, ReturnType<typeof limiter>>();
@@ -215,7 +227,13 @@ export class Router {
     private bindings: ChannelBinding[],
     private now: () => number = Date.now,
     private fallbackModels: Partial<Record<ChannelId, string>> = { 'claude-cli': 'claude-opus-5-5', dsh: 'deepseek-account/deepseek-flash' },
+    /** 用户自选模型；有选择的席位按「主模型 → 备用模型」走各自的通道，覆盖 bindings 里的通道和模型。 */
+    private seatModels: Partial<Record<SeatRole, SeatModelChoice>> = {},
   ) {
+    for (const [seat, c] of Object.entries(seatModels)) {
+      const errors = validateSeatModelBinding(c);
+      if (errors.length) throw new Error(`invalid seat model for ${seat}: ${errors.join('; ')}`);
+    }
     for (const id of channels.keys()) {
       this.breakers.set(id, new Breaker(id, now()));
       this.limits.set(id, limiter(2));
@@ -227,8 +245,13 @@ export class Router {
     const b = this.bindings.find((x) => x.role === req.seat);
     if (!b) throw new Error(`no channel binding for seat ${req.seat}`);
     const errors: string[] = [];
-    for (const id of [b.primary, ...b.fallbacks]) {
-      const model = id === b.primary ? b.model : this.fallbackModels[id];
+    const choice = this.seatModels[req.seat];
+    const plan: { id?: ChannelId; model?: string }[] = choice
+      ? [...new Set([choice.primaryModel, choice.fallbackModel])].map((m) => ({ id: MODEL_CHANNEL[m], model: m }))
+      : [b.primary, ...b.fallbacks].map((id) => ({ id, model: id === b.primary ? b.model : this.fallbackModels[id] }));
+    const primary = plan[0].id;
+    for (const { id, model } of plan) {
+      if (!id) { errors.push(`${model}: no channel`); continue; }
       if (!model) { errors.push(`${id}: no model`); continue; } // 在 allow() 之前跳过，不占 half_open 探测名额
       const ch = this.channels.get(id), br = this.breakers.get(id);
       if (!ch || !br || !br.allow(this.now())) { errors.push(`${id}: unavailable`); continue; }
@@ -236,7 +259,7 @@ export class Router {
         // 超时计时从拿到并发名额开始，排队时间不算。
         const result = await this.limits.get(id)!(() => ch.call(req, model, AbortSignal.any([signal, AbortSignal.timeout(b.timeoutMs)]), onDelta));
         br.success(this.now());
-        return id === b.primary ? { result } : { result, degradedFrom: b.primary };
+        return id === primary || !primary ? { result } : { result, degradedFrom: primary };
       } catch (e: any) {
         if (signal.aborted) { br.cancel(); throw e; } // 调用方取消，不算通道故障，也不降级
         const msg = e?.message ?? String(e);
