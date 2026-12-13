@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import type { SeatCallRequest, ServerEvent } from '@arkhe/shared-contracts';
+import type { SeatCallRequest, SeatId, SeatSpec, ServerEvent } from '@arkhe/shared-contracts';
 import { initOrchestration, step, type Orchestration, type OrchestrationInput } from './orchestrator.js';
 
 interface Fixture {
@@ -17,10 +17,10 @@ const fixtures: Fixture[] = ['golden', 'adversarial'].flatMap(d =>
 const NOW = Date.UTC(2026, 11, 13);
 
 /** 脚本化驱动：按 `${seat}:${round}:${attempt}` 回放；suspendAt 命中的那次调用报全通道 open，随后 resume */
-function drive(f: Fixture, opts: { suspendAt?: string } = {}) {
-  let s: Orchestration = initOrchestration({ sessionId: `S-${f.id}`, edition: f.edition, locale: f.locale, idea: f.idea, stopLossCny: f.stopLossCny, owner: f.owner, grillAnswers: f.grillAnswers });
-  const events: ServerEvent[] = [];
-  const reqs: SeatCallRequest[] = [];
+function drive(f: Fixture, opts: { suspendAt?: string; seats?: SeatSpec[] } = {}) {
+  let s: Orchestration = initOrchestration({ sessionId: `S-${f.id}`, edition: f.edition, locale: f.locale, idea: f.idea, stopLossCny: f.stopLossCny, owner: f.owner, grillAnswers: f.grillAnswers, seats: opts.seats });
+  const events: ServerEvent<SeatId>[] = [];
+  const reqs: SeatCallRequest<SeatId>[] = [];
   let t = NOW, suspended = false;
   const queue: OrchestrationInput[] = [{ type: 'start', now: t }];
   for (let guard = 0; queue.length; guard++) {
@@ -235,4 +235,61 @@ test('默认白话：gate.reject 带 uiReasons、missing_factors 白话映射、
   assert.ok(fb && fb.type === 'verdict');
   assert.ok(fb.audit.conclusion.some(c => c.sentence.startsWith('CEO 战略官：')));
   assert.ok(fb.audit.conclusion.every(c => !/^cost_analyst：|^legal_ip：/.test(c.sentence)));
+});
+
+test('M1.7 列席顾问编排：并行调用、越权重写、反对票进不同意见且不改变 5 因子量化分', () => {
+  const base = fixtures.find(x => x.id === 'golden-01-go')!;
+  const baseRun = drive(base);
+  const baseScore = baseRun.s.order!.quant!.score;
+
+  const fx: Fixture = structuredClone(base);
+  // 第 0 次尝试越权填 veto 被门禁打回，第 1 次尝试改写成独立反对意见且试图塞入虚假 factors（绝不计入打分）
+  fx.replies['guest:pricing:1:0'] = JSON.stringify({
+    stance: 'oppose',
+    claim: '咖啡加价方案复购太弱',
+    evidence: ['同类写字楼门店月卡续费率仅 18%'],
+    flipCondition: '连续两周预售月卡超过 60 张',
+    confidence: 0.72,
+    veto: { ruleIds: ['FAKE'], reason: '我要一票否决' },
+  });
+  fx.replies['guest:pricing:1:1'] = JSON.stringify({
+    stance: 'oppose',
+    claim: '订阅定价偏高会导致次月流失翻倍，建议改为按次阶梯卡',
+    evidence: ['周边三栋写字楼白领日均咖啡消费 21 元'],
+    flipCondition: '实测次月留存率高于 55%',
+    confidence: 0.76,
+    factors: { demand: 1, moat: 1, cash_safety: 1, odds: 1, org_fit: 1 },
+  });
+  // 第 2 轮触发时（若有）也给出列席顾问回复，确保不缺席
+  fx.replies['guest:pricing:2:0'] = fx.replies['guest:pricing:1:1'];
+  for (const core of ['ceo', 'hrd', 'cost_analyst', 'cpa', 'legal_ip', 'industry_compliance', 'intl_trade_legal', 'cto', 'steward']) {
+    if (!fx.replies[`${core}:2:0`]) fx.replies[`${core}:2:0`] = fx.replies[`${core}:1:0`];
+  }
+
+  const seats: SeatSpec[] = [
+    {
+      id: 'guest:pricing',
+      name: '定价顾问',
+      focus: '只盯复购率与客单价弹性',
+      persona: {
+        mentalModel: '价格锚点与边际留存',
+        heuristics: '看次月留存而非首单转化',
+        redLines: '毛利低于 40% 不做',
+        tone: '冷静克制',
+        blindSpots: '偏重数据忽略品牌溢价',
+      },
+    },
+  ];
+  const res = drive(fx, { seats });
+  assert.equal(res.s.state, 'issued');
+  // 越权填 veto 触发门禁打回重写
+  assert.ok(res.events.some(e => e.type === 'gate.reject' && e.seat === 'guest:pricing' && e.attempt === 0));
+  // 列席顾问发言通过并进入总管证据池
+  const stewardReq = res.reqs.find(r => r.seat === 'steward');
+  assert.ok(stewardReq?.prompt.includes('guest:pricing@'));
+  // 5 因子量化分与无列席时完全一致（列席塞入的 factors=1 绝不参与计分）
+  assert.equal(res.s.order!.quant!.score, baseScore);
+  // 列席顾问反对票进入不同意见，且无权触发 veto
+  assert.equal(res.s.audit!.vetoes.length, 0);
+  assert.ok(res.s.order!.dissents.some(d => d.seat === 'guest:pricing'));
 });

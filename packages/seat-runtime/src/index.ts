@@ -2,9 +2,10 @@ import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type {
-  BreakerState, ChannelBinding, ChannelHealth, ChannelId, EffortLevel, Edition, Locale,
-  SeatCallRequest, SeatCallResult, SeatChannel, SeatModelId, SeatRole, Verdict,
+import {
+  isGuestSeat,
+  type BreakerState, type ChannelBinding, type ChannelHealth, type ChannelId, type EffortLevel, type Edition, type Locale,
+  type SeatCallRequest, type SeatCallResult, type SeatChannel, type SeatId, type SeatModelId, type Verdict,
 } from '@arkhe/shared-contracts';
 import { validateSeatModelBinding } from '@arkhe/core-engine';
 
@@ -228,9 +229,10 @@ export class Router {
     private now: () => number = Date.now,
     private fallbackModels: Partial<Record<ChannelId, string>> = { 'claude-cli': 'claude-opus-5-5', dsh: 'deepseek-account/deepseek-flash' },
     /** 用户自选模型；有选择的席位按「主模型 → 备用模型」走各自的通道，覆盖 bindings 里的通道和模型。 */
-    private seatModels: Partial<Record<SeatRole, SeatModelChoice>> = {},
+    private seatModels: Partial<Record<SeatId, SeatModelChoice>> = {},
   ) {
     for (const [seat, c] of Object.entries(seatModels)) {
+      if (!c) continue;
       const errors = validateSeatModelBinding(c);
       if (errors.length) throw new Error(`invalid seat model for ${seat}: ${errors.join('; ')}`);
     }
@@ -243,7 +245,8 @@ export class Router {
   /** 每次都从 primary 开始试（breaker 放行即可），所以主通道恢复后自动切回。 */
   /** choice：本次会话的席位自选模型，优先于构造时的 seatModels；调用方负责先过白名单校验。 */
   async call(req: SeatCallRequest, signal: AbortSignal, onDelta?: (t: string) => void, choice: SeatModelChoice | undefined = this.seatModels[req.seat]): Promise<{ result: SeatCallResult; degradedFrom?: ChannelId | SeatModelId }> {
-    const b = this.bindings.find((x) => x.role === req.seat);
+    const b = this.bindings.find((x) => x.role === req.seat)
+      ?? (isGuestSeat(req.seat) ? (this.bindings.find((x) => x.role === 'ceo') ?? this.bindings[0]) : undefined);
     if (!b) throw new Error(`no channel binding for seat ${req.seat}`);
     const errors: string[] = [];
     const plan: { id?: ChannelId; model?: string }[] = choice

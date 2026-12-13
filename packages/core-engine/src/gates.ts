@@ -1,4 +1,13 @@
-import type { CHAIN_ORDER as ContractChain, VETO_SEATS as ContractVeto, GateReport, Regime, SeatRole, SeatUtterance } from '@arkhe/shared-contracts';
+import {
+  dutyOf,
+  type CHAIN_ORDER as ContractChain,
+  type VETO_SEATS as ContractVeto,
+  type GateReport,
+  type Regime,
+  type SeatId,
+  type SeatRole,
+  type SeatUtterance,
+} from '@arkhe/shared-contracts';
 import { JARGON_REPLACEMENTS } from './integrityGateway.js';
 import { echoGate, ECHO_MAX } from './kernel.js';
 
@@ -39,9 +48,10 @@ const isStr = (v: unknown): v is string => typeof v === 'string' && v.trim().len
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const isStrArr = (v: unknown) => Array.isArray(v) && v.every(isStr);
 
-/** 校验 M1_SEAT_REPLY 第 1 节；返回人话错误列表（空 = 通过） */
-export function validateSeatReply(v: unknown, seat: SeatRole): string[] {
+/** 校验 M1_SEAT_REPLY 第 1 节与职责表 DUTIES；返回人话错误列表（空 = 通过） */
+export function validateSeatReply(v: unknown, seat: SeatId): string[] {
   if (!isObj(v)) return ['回复不是一个 JSON 对象'];
+  const duty = dutyOf(seat);
   const e: string[] = [];
   if (!['support', 'oppose', 'conditional'].includes(v.stance as string)) e.push('stance 必须是 support / oppose / conditional');
   if (!isStr(v.claim)) e.push('claim 不能为空');
@@ -49,7 +59,7 @@ export function validateSeatReply(v: unknown, seat: SeatRole): string[] {
   if (!isStr(v.flipCondition)) e.push('flipCondition 不能为空，写清什么数据出现会改判');
   if (!isNum(v.confidence) || v.confidence < 0 || v.confidence > 1) e.push('confidence 必须是 0–1 的数字');
   if (v.veto !== undefined) {
-    if (!(VETO_SEATS as readonly string[]).includes(seat)) e.push(`${seat} 席位无否决权，不能填 veto`);
+    if (!duty.veto) e.push(`${seat} 席位无否决权，不能填 veto`);
     else if (!isObj(v.veto) || !isStrArr(v.veto.ruleIds) || (v.veto.ruleIds as unknown[]).length < 1 || !isStr(v.veto.reason)) e.push('veto 需要 ruleIds（≥1）和 reason');
   }
   if (v.factors !== undefined) {
@@ -78,10 +88,10 @@ export function validateSeatReply(v: unknown, seat: SeatRole): string[] {
   return e;
 }
 
-type Prior = Pick<SeatUtterance, 'id' | 'seq' | 'seat' | 'claim'>;
+type Prior = Pick<SeatUtterance<SeatId>, 'id' | 'seq' | 'seat' | 'claim'>;
 
 /** 三道门禁：schema、回音室、黑话。prior = 本会话已通过门禁的其它席位发言。 */
-export function runGates(text: string, seat: SeatRole, seq: number, prior: readonly Prior[]): { reply?: SeatReply; report: GateReport } {
+export function runGates(text: string, seat: SeatId, seq: number, prior: readonly Prior[]): { reply?: SeatReply; report: GateReport } {
   const json = extractJson(text);
   const schemaErrors = json === undefined ? ['输出不是合法 JSON（只允许一个 JSON 对象，可用 ```json 包裹）'] : validateSeatReply(json, seat);
   const schemaOk = schemaErrors.length === 0;

@@ -4,7 +4,8 @@ import {
   type AuditReport,
   type Edition,
   type Locale,
-  type SeatRole,
+  type SeatId,
+  type SeatSpec,
   type ServerEvent,
   type SessionSource,
   type SessionState,
@@ -24,6 +25,7 @@ export interface SessionSnapshot {
   owner: string;
   state: SessionState;
   source: SessionSource;
+  seats?: SeatSpec[];
   grill: {
     clarity: number;
     nextQuestion: string | null;
@@ -34,7 +36,7 @@ export interface SessionSnapshot {
 
 export interface EventRecord {
   id: number;
-  ev: ServerEvent;
+  ev: ServerEvent<SeatId>;
 }
 
 const PHASE_NAMES: Record<SessionState, string> = {
@@ -150,8 +152,9 @@ export function formatProgress(snap: SessionSnapshot, records: readonly EventRec
   let state: SessionState = snap.state;
   let rounds: 1 | 2 = 1;
   let downReason = '';
-  const seatStatus = new Map<string, { seat: SeatRole; round: number; status: 'running' | 'rewriting' | 'waiting' | 'done' | 'absent' }>();
-  const lastSeat = new Map<SeatRole, { seat: SeatRole; round: number; status: 'running' | 'rewriting' | 'waiting' | 'done' | 'absent' }>();
+  const seatTotal = snap.seats?.length ?? SEAT_TOTAL;
+  const seatStatus = new Map<string, { seat: SeatId; round: number; status: 'running' | 'rewriting' | 'waiting' | 'done' | 'absent' }>();
+  const lastSeat = new Map<SeatId, { seat: SeatId; round: number; status: 'running' | 'rewriting' | 'waiting' | 'done' | 'absent' }>();
 
   for (const { ev } of records) {
     if (ev.type === 'state') {
@@ -177,7 +180,7 @@ export function formatProgress(snap: SessionSnapshot, records: readonly EventRec
       const row = lastSeat.get(ev.utterance.seat);
       if (row) row.status = 'done';
     } else if (ev.type === 'error' && ev.code === 'seat_failed') {
-      const seat = ev.message.split(' ')[0] as SeatRole;
+      const seat = ev.message.split(' ')[0] as SeatId;
       const row = lastSeat.get(seat);
       if (row) row.status = 'absent';
     }
@@ -187,11 +190,11 @@ export function formatProgress(snap: SessionSnapshot, records: readonly EventRec
   const seatsDone = rows.filter((r) => r.round === rounds && r.status === 'done').length;
   const busy = rows.filter((r) => r.status === 'running' || r.status === 'rewriting');
 
-  const seatName = (seat: string) => seatDisplayName(seat, snap.locale, snap.edition);
+  const seatName = (seat: string) => seatDisplayName(seat, snap.locale, snap.edition, snap.seats);
 
   if (state === 'suspended') {
     return [
-      `状态：已暂停（已完成 ${seatsDone}/${SEAT_TOTAL} 位）`,
+      `状态：已暂停（已完成 ${seatsDone}/${seatTotal} 位）`,
       downReason ? `原因：${downReason}` : '本机模型通道暂时连不上，恢复后可以在完整页面里接着跑。',
       `完整页面：${link}`,
     ].join('\n');
@@ -204,7 +207,7 @@ export function formatProgress(snap: SessionSnapshot, records: readonly EventRec
     : PHASE_NAMES[state];
 
   return [
-    `推演中：${stepLabel} · 第 ${rounds} 轮 · ${seatsDone}/${SEAT_TOTAL} 位`,
+    `推演中：${stepLabel} · 第 ${rounds} 轮 · ${seatsDone}/${seatTotal} 位`,
     '还在讨论中，过一会儿再看最新进度或最终结论。',
     `完整过程：${link}`,
   ].join('\n');
@@ -212,11 +215,11 @@ export function formatProgress(snap: SessionSnapshot, records: readonly EventRec
 
 export function formatVerdictMarkdown(
   snap: SessionSnapshot,
-  order: VerdictOrder,
-  audit: AuditReport,
+  order: VerdictOrder<SeatId>,
+  audit: AuditReport<SeatId>,
   baseUrl: string,
 ): string {
-  const seatName = (seat: string) => seatDisplayName(seat, snap.locale, snap.edition);
+  const seatName = (seat: string) => seatDisplayName(seat, snap.locale, snap.edition, snap.seats);
   const verdictName = verdictDisplayName(order.verdict, snap.locale);
   const veto = order.verdict === 'blocked' ? audit.vetoes[0] ?? null : null;
   const headline =

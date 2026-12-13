@@ -1,11 +1,73 @@
 // ArkheOS M1 runtime contract. Source: docs/M1_BLUEPRINT_OPUS.md §三[2]. Locked at tag contracts-m1; read-only afterwards.
-import type { SeatModelId } from './index.js';
+import type { EffortLevel, SeatModelId } from './index.js';
 export type Edition = 'executive' | 'spark';
 export type Locale = 'zh-CN' | 'zh-TW' | 'en-US';
 export type SessionSource = 'web' | 'mcp';
 export type ChannelId = 'claude-cli' | 'dsh' | 'minimax-api' | 'gemini-web'; // M1 只实现前两个
-export type SeatRole = 'steward' | 'ceo' | 'hrd' | 'cost_analyst'
-  | 'cpa' | 'legal_ip' | 'industry_compliance' | 'intl_trade_legal' | 'cto';
+export const CORE_SEATS = [
+  'steward', 'ceo', 'hrd', 'cost_analyst',
+  'cpa', 'legal_ip', 'industry_compliance', 'intl_trade_legal', 'cto',
+] as const;
+export type CoreSeat = (typeof CORE_SEATS)[number];
+/** 向后兼容别名：严格保留为 9 个核心席位（CoreSeat）。 */
+export type SeatRole = CoreSeat;
+export type GuestId = `guest:${string}`;
+export type SeatId = CoreSeat | GuestId;
+
+export const GUEST_ID_RE = /^guest:[a-z0-9]+(?:-[a-z0-9]+)*$/;
+export const MAX_GUEST_SEATS = 3;
+export const MAX_SEAT_FOCUS_LEN = 200;
+export const MAX_PERSONA_TOTAL_LEN = 800;
+
+export function isCoreSeat(id: string): id is CoreSeat {
+  return (CORE_SEATS as readonly string[]).includes(id);
+}
+export function isGuestSeat(id: string): id is GuestId {
+  return GUEST_ID_RE.test(id);
+}
+
+export interface Duty {
+  readonly fields: readonly string[];
+  readonly veto: boolean;
+  readonly phase: 'chain' | 'parallel' | 'summary';
+}
+export const DUTIES: Record<CoreSeat, Duty> = {
+  steward: { fields: ['conclusion'], veto: false, phase: 'summary' },
+  ceo: { fields: ['demand', 'moat', 'regime', 'subQuestions'], veto: false, phase: 'chain' },
+  hrd: { fields: ['org_fit'], veto: false, phase: 'chain' },
+  cost_analyst: { fields: ['cash_safety', 'odds', 'kelly', 'cash'], veto: false, phase: 'chain' },
+  cpa: { fields: [], veto: true, phase: 'chain' },
+  legal_ip: { fields: [], veto: true, phase: 'parallel' },
+  industry_compliance: { fields: [], veto: true, phase: 'parallel' },
+  intl_trade_legal: { fields: [], veto: true, phase: 'parallel' },
+  cto: { fields: [], veto: true, phase: 'parallel' },
+};
+export const GUEST_DUTY: Duty = { fields: [], veto: false, phase: 'parallel' };
+export function dutyOf(id: SeatId): Duty {
+  return isCoreSeat(id) ? DUTIES[id] : GUEST_DUTY;
+}
+
+export interface PersonaCard {
+  mentalModel: string;          // 心智模型
+  heuristics: string;           // 决策启发式
+  redLines: string;             // 底线
+  tone: string;                 // 表达方式
+  blindSpots: string;           // 盲区
+  simulatedDisclaimer?: boolean;
+}
+export interface SeatSpecModelChoice {
+  primaryModel: SeatModelId;
+  fallbackModel: SeatModelId;
+  effort: EffortLevel;
+}
+export interface SeatSpec {
+  id: SeatId;
+  name: string;
+  focus?: string;
+  persona?: PersonaCard;
+  model?: SeatSpecModelChoice;
+}
+
 export const CHAIN_ORDER = ['ceo', 'hrd', 'cost_analyst', 'cpa'] as const satisfies readonly SeatRole[];
 export const VETO_SEATS = ['legal_ip', 'cpa', 'industry_compliance', 'intl_trade_legal', 'cto'] as const satisfies readonly SeatRole[];
 
@@ -13,8 +75,8 @@ export interface ChannelBinding { role: SeatRole; primary: ChannelId; fallbacks:
 export type BreakerState = 'closed' | 'open' | 'half_open';
 export interface ChannelHealth { id: ChannelId; state: BreakerState; failures: number; since: number; lastError?: string }
 
-export interface SeatCallRequest {
-  sessionId: string; seat: SeatRole; anonProposalId: `ANON-PROP-${string}`;
+export interface SeatCallRequest<S extends SeatId = SeatId> {
+  sessionId: string; seat: S; anonProposalId: `ANON-PROP-${string}`;
   system: string; prompt: string; /* 已脱敏 */ round: 1 | 2; attempt: 0 | 1 | 2;
 }
 export interface SeatCallResult {
@@ -32,11 +94,11 @@ export interface GateReport {
   jargonHits: string[]; passed: boolean; reasons: string[];
   uiReasons?: string[];
 }
-export interface SeatUtterance {
+export interface SeatUtterance<S extends SeatId = SeatRole> {
   id: string; sessionId: string; seq: number; // 会话内单调递增，零前视的唯一时钟
-  round: 1 | 2; seat: SeatRole; attempt: 0 | 1 | 2;
+  round: 1 | 2; seat: S; attempt: 0 | 1 | 2;
   stance: Stance; claim: string; evidence: string[]; flipCondition: string; // 四字段
-  confidence: number; veto?: { ruleIds: string[]; reason: string };         // 仅 VETO_SEATS 可以填
+  confidence: number; veto?: { ruleIds: string[]; reason: string };         // 仅 dutyOf(seat).veto 为真时可以填
   gate: GateReport; channel: ChannelId; model: string; createdAt: number;
 }
 
@@ -59,37 +121,37 @@ export interface QuantResult {
   kelly: { pLow: number; pHigh: number; b: number; fraction: number };
   disclaimer: 'not_investment_advice';
 }
-export interface Prediction {
-  id: string; sessionId: string; seat?: SeatRole; statement: string; prob: number;
+export interface Prediction<S extends SeatId = SeatRole> {
+  id: string; sessionId: string; seat?: S; statement: string; prob: number;
   lockedAt: number; dueAt: number; outcome?: 0 | 1; resolvedAt?: number;
 }
-export interface VerdictOrder {
+export interface VerdictOrder<S extends SeatId = SeatRole> {
   sessionId: string; verdict: Verdict; quant: QuantResult | null; // blocked 时为 null
   stopLossCny: number; owner: string; reviewDates: { t30: string; t90: string };
-  dissents: AuditReport['dissents']; predictions: Prediction[]; snapshotHash: string; // A2
+  dissents: AuditReport<S>['dissents']; predictions: Prediction<S>[]; snapshotHash: string; // A2
   cashflow?: CashflowProjection | null;
 }
 export type SessionState = 'draft' | 'grilling' | 'anonymizing' | 'decomposing' | 'deliberating'
   | 'veto_review' | 'scoring' | 'summarizing' | 'issued' | 'suspended';
-export interface AuditReport {
+export interface AuditReport<S extends SeatId = SeatRole> {
   sessionId: string; path: SessionState[]; rounds: number;
   echoBlocks: number; rewrites: number; failedGates: number;
-  vetoes: { seat: SeatRole; ruleIds: string[]; reason: string; utteranceId: string }[];
-  flipThresholds: { seat: SeatRole; condition: string; utteranceId: string }[];
-  dissents: { seat: SeatRole; claim: string; utteranceId: string }[];
+  vetoes: { seat: CoreSeat; ruleIds: string[]; reason: string; utteranceId: string }[];
+  flipThresholds: { seat: S; condition: string; utteranceId: string }[];
+  dissents: { seat: S; claim: string; utteranceId: string }[];
   conclusion: { sentence: string; utteranceIds: string[] }[]; // 每句至少 1 条溯源
-  channels: { seat: SeatRole; channel: ChannelId; model: string; degradedFrom?: ChannelId | SeatModelId; latencyMs: number; tokens?: number }[];
+  channels: { seat: S; channel: ChannelId; model: string; degradedFrom?: ChannelId | SeatModelId; latencyMs: number; tokens?: number }[];
   stopLossCny?: number;
   cashflow?: CashflowProjection | null;
 }
-export type ServerEvent =
+export type ServerEvent<S extends SeatId = SeatRole> =
   | { type: 'state'; from: SessionState; to: SessionState; at: number }
-  | { type: 'seat.start'; seat: SeatRole; round: number; channel: ChannelId | SeatModelId } // 主模型没有通道时是模型名
-  | { type: 'seat.delta'; seat: SeatRole; text: string }
-  | { type: 'seat.done'; utterance: SeatUtterance }
-  | { type: 'gate.reject'; seat: SeatRole; attempt: number; reasons: string[]; uiReasons?: string[] }
-  | { type: 'channel.degraded'; seat: SeatRole; from: ChannelId | SeatModelId; to: ChannelId | null; reason: string; userReason?: string }
-  | { type: 'verdict'; order: VerdictOrder; audit: AuditReport }
+  | { type: 'seat.start'; seat: S; round: number; channel: ChannelId | SeatModelId } // 主模型没有通道时是模型名
+  | { type: 'seat.delta'; seat: S; text: string }
+  | { type: 'seat.done'; utterance: SeatUtterance<S> }
+  | { type: 'gate.reject'; seat: S; attempt: number; reasons: string[]; uiReasons?: string[] }
+  | { type: 'channel.degraded'; seat: S; from: ChannelId | SeatModelId; to: ChannelId | null; reason: string; userReason?: string }
+  | { type: 'verdict'; order: VerdictOrder<S>; audit: AuditReport<S> }
   | { type: 'error'; code: string; message: string };
 
 export const SEAT_DISPLAY_NAMES: Record<Edition, Record<Locale, Record<SeatRole, string>>> = {
@@ -207,6 +269,18 @@ export const VERDICT_DISPLAY_NAMES: Record<Locale, Record<Verdict, string>> = {
     blocked: 'Vetoed by specialist seat',
   },
 };
+
+export function defaultCoreSeats(locale: Locale = 'zh-CN', edition: Edition = 'executive'): SeatSpec[] {
+  return CORE_SEATS.map((id) => ({ id, name: seatDisplayName(id, locale, edition) }));
+}
+
+export function personaTextLength(p: PersonaCard): number {
+  return (p.mentalModel?.length ?? 0)
+    + (p.heuristics?.length ?? 0)
+    + (p.redLines?.length ?? 0)
+    + (p.tone?.length ?? 0)
+    + (p.blindSpots?.length ?? 0);
+}
 
 export function verdictDisplayName(verdict: Verdict, locale: Locale = 'zh-CN'): string {
   return (VERDICT_DISPLAY_NAMES[locale] ?? VERDICT_DISPLAY_NAMES['zh-CN'])[verdict];

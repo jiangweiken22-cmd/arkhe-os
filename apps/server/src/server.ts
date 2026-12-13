@@ -8,7 +8,27 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { AddressInfo } from 'node:net';
 import { evaluateProblemCharter, isValidDedicatedOwner, validateSeatModelBinding } from '@arkhe/core-engine';
 import { initOrchestration, step, type OrchestrationInput } from '@arkhe/core-engine/orchestrator';
-import type { ChannelBinding, ChannelId, Edition, Locale, SeatCallRequest, SeatChannel, SeatRole, ServerEvent, SessionSource } from '@arkhe/shared-contracts';
+import {
+  CORE_SEATS,
+  defaultCoreSeats,
+  isCoreSeat,
+  isGuestSeat,
+  MAX_GUEST_SEATS,
+  type ChannelBinding,
+  type ChannelId,
+  type CoreSeat,
+  type Edition,
+  type GuestId,
+  type Locale,
+  type PersonaCard,
+  type SeatCallRequest,
+  type SeatChannel,
+  type SeatId,
+  type SeatRole,
+  type SeatSpec,
+  type ServerEvent,
+  type SessionSource,
+} from '@arkhe/shared-contracts';
 import { AllChannelsDownError, CassetteChannel, ClaudeCliChannel, DshChannel, MODEL_CHANNEL, Router, type CaseFixture, type SeatModelChoice } from '@arkhe/seat-runtime';
 import { Store, type SessionRow } from './store.js';
 
@@ -68,11 +88,11 @@ export function createApp(o: AppOptions): Server {
   const bindings = o.bindings ?? DEFAULT_BINDINGS;
   const now = o.now ?? Date.now;
   const origins = new Set(o.origins ?? ['http://localhost:5178', 'http://127.0.0.1:5178']);
-  const subs = new Map<string, Set<(id: number | null, ev: ServerEvent) => void>>();
+  const subs = new Map<string, Set<(id: number | null, ev: ServerEvent<SeatId>) => void>>();
   const abort = new AbortController();
 
-  const publish = (sid: string, id: number | null, ev: ServerEvent) => { for (const f of subs.get(sid) ?? []) f(id, ev); };
-  const record = (sid: string, ev: ServerEvent) => publish(sid, store.append(sid, ev), ev);
+  const publish = (sid: string, id: number | null, ev: ServerEvent<SeatId>) => { for (const f of subs.get(sid) ?? []) f(id, ev); };
+  const record = (sid: string, ev: ServerEvent<SeatId>) => publish(sid, store.append(sid, ev), ev);
 
   /** step → 落库（同一事务）→ 推流 → 执行 call_seat。node:sqlite 同步，单线程下天然按会话串行。 */
   function drive(sid: string, input: OrchestrationInput) {
@@ -89,9 +109,9 @@ export function createApp(o: AppOptions): Server {
   }
 
   async function call(sid: string, req: SeatCallRequest) {
-    const b = bindings.find(x => x.role === req.seat)!;
+    const b = bindings.find(x => x.role === req.seat) ?? bindings.find(x => x.role === 'ceo') ?? bindings[0];
     const row = store.get(sid)!;
-    const choice = row.seatModels[req.seat];
+    const choice = row.seatModels[req.seat] ?? row.seats.find(s => s.id === req.seat)?.model;
     const locale = row.locale;
     // 自选了模型的席位，主通道按主模型算；主模型没有通道（如 gemini-4-neon）时写主模型名。
     const from = choice ? MODEL_CHANNEL[choice.primaryModel] ?? choice.primaryModel : b.primary;
@@ -158,6 +178,7 @@ export function createApp(o: AppOptions): Server {
         owner: r.owner,
         state: r.orch?.state ?? 'grilling',
         source: r.source,
+        seats: r.seats,
         grill: grillStatus(r),
       });
     }
@@ -167,10 +188,11 @@ export function createApp(o: AppOptions): Server {
       const source: SessionSource = b.source === undefined ? 'web' : b.source;
       if (!SOURCES.includes(source)) throw new HttpError(400, 'source invalid');
       const idea = text(b.idea, 'idea');
-      const seatModels = parseSeatModels(b.seatModels);
+      const { seats, guestModels } = parseSessionSeats(b, b.locale, b.edition);
+      const seatModels = { ...parseSeatModels(b.seatModels, seats), ...guestModels };
       const id = randomUUID();
-      store.create({ id, edition: b.edition, locale: b.locale, idea, stopLossCny: 0, owner: '', seatModels, source }, now());
-      return json(201, { id, state: 'grilling', source });
+      store.create({ id, edition: b.edition, locale: b.locale, idea, stopLossCny: 0, owner: '', seatModels, source, seats }, now());
+      return json(201, { id, state: 'grilling', source, seats });
     }
     if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/grill$/))) {
       const b = await body(req); // 先读完请求体，再同步读库-校验-写回，中间不让出事件循环
@@ -193,6 +215,7 @@ export function createApp(o: AppOptions): Server {
       store.saveOrch(r.id, initOrchestration({
         sessionId: r.id, edition: r.edition, locale: r.locale, idea: r.idea,
         stopLossCny: r.stopLossCny, owner: r.owner, grillAnswers: r.answers,
+        seats: r.seats,
       }), now());
       drive(r.id, { type: 'start', now: now() });
       return json(202, { id: r.id });
@@ -207,12 +230,12 @@ export function createApp(o: AppOptions): Server {
       const sid = session(g[1]).id;
       const last = Number(req.headers['last-event-id'] ?? url.searchParams.get('lastEventId') ?? 0) || 0;
       if (url.searchParams.get('format') === 'json') {
-        return json(200, store.eventsAfter(sid, last).map(e => ({ id: e.id, ev: JSON.parse(e.data) as ServerEvent })));
+        return json(200, store.eventsAfter(sid, last).map(e => ({ id: e.id, ev: JSON.parse(e.data) as ServerEvent<SeatId> })));
       }
       res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache', connection: 'keep-alive' });
       // 回放与订阅在同一同步段内完成，中间不会漏事件
       for (const e of store.eventsAfter(sid, last)) res.write(`id: ${e.id}\ndata: ${e.data}\n\n`);
-      const write = (id: number | null, ev: ServerEvent) => res.write(`${id === null ? '' : `id: ${id}\n`}data: ${JSON.stringify(ev)}\n\n`);
+      const write = (id: number | null, ev: ServerEvent<SeatId>) => res.write(`${id === null ? '' : `id: ${id}\n`}data: ${JSON.stringify(ev)}\n\n`);
       if (!subs.has(sid)) subs.set(sid, new Set());
       subs.get(sid)!.add(write);
       const ping = setInterval(() => res.write(': ping\n\n'), 15_000);
@@ -289,17 +312,157 @@ function degradedUserReason(locale: Locale, allDown: boolean): string {
   return '主模型通道暂时连不上，已自动切到备用通道继续';
 }
 
-/** 席位面板的自选模型：键必须是席位，值必须过白名单；只拷贝已知字段。 */
-function parseSeatModels(v: unknown): Partial<Record<SeatRole, SeatModelChoice>> {
+function makeGuestSlug(raw: string | undefined, used: Set<string>, index: number): GuestId {
+  const base = (raw ?? '')
+    .toLowerCase()
+    .replace(/^guest:/, '')
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 32) || `advisor-${index}`;
+  let slug = base;
+  for (let n = 2; used.has(`guest:${slug}`); n++) slug = `${base}-${n}`;
+  const id = `guest:${slug}` as GuestId;
+  used.add(id);
+  return id;
+}
+
+function parsePersonaCard(v: unknown, label: string): PersonaCard {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new HttpError(400, `${label}: persona must be an object`);
+  const o = v as Record<string, unknown>;
+  const field = (k: keyof Omit<PersonaCard, 'simulatedDisclaimer'>): string => {
+    const val = o[k];
+    if (val === undefined) return '';
+    if (typeof val !== 'string') throw new HttpError(400, `${label}: persona.${k} must be a string`);
+    return val.trim();
+  };
+  if (o.simulatedDisclaimer !== undefined && typeof o.simulatedDisclaimer !== 'boolean') {
+    throw new HttpError(400, `${label}: persona.simulatedDisclaimer must be boolean`);
+  }
+  return {
+    mentalModel: field('mentalModel'),
+    heuristics: field('heuristics'),
+    redLines: field('redLines'),
+    tone: field('tone'),
+    blindSpots: field('blindSpots'),
+    ...(o.simulatedDisclaimer ? { simulatedDisclaimer: true } : {}),
+  };
+}
+
+function parseOptionalModel(v: unknown, label: string): SeatModelChoice | undefined {
+  if (v === undefined) return undefined;
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new HttpError(400, `${label}: model must be an object`);
+  const c = v as Record<string, any>;
+  const choice: SeatModelChoice = { primaryModel: c.primaryModel, fallbackModel: c.fallbackModel, effort: c.effort };
+  const errors = validateSeatModelBinding(choice);
+  if (errors.length) throw new HttpError(400, `${label}.model: ${errors.join('; ')}`);
+  return choice;
+}
+
+/** 构造会话席位表：9 核心席位强制锁定（仅允许可选 focus / model，禁止删减或换人设），列席顾问 0..3 位。 */
+function parseSessionSeats(
+  b: Record<string, any>,
+  locale: Locale,
+  edition: Edition,
+): { seats: SeatSpec[]; guestModels: Partial<Record<SeatId, SeatModelChoice>> } {
+  const coreById = new Map<CoreSeat, SeatSpec>(
+    defaultCoreSeats(locale, edition).map((s) => [s.id as CoreSeat, s]),
+  );
+  const guestModels: Partial<Record<SeatId, SeatModelChoice>> = {};
+  const rawGuests: any[] = [];
+
+  if (b.coreFocus !== undefined) {
+    if (!b.coreFocus || typeof b.coreFocus !== 'object' || Array.isArray(b.coreFocus)) {
+      throw new HttpError(400, 'coreFocus must be an object');
+    }
+    for (const [k, v] of Object.entries(b.coreFocus as Record<string, unknown>)) {
+      if (!isCoreSeat(k)) throw new HttpError(400, `coreFocus: unknown core seat ${k}`);
+      if (typeof v !== 'string') throw new HttpError(400, `coreFocus.${k} must be a string`);
+      const trimmed = v.trim();
+      if (trimmed) coreById.get(k)!.focus = trimmed;
+    }
+  }
+
+  if (b.seats !== undefined) {
+    if (!Array.isArray(b.seats)) throw new HttpError(400, 'seats must be an array');
+    const seenCore = new Set<CoreSeat>();
+    for (const item of b.seats) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) throw new HttpError(400, 'each seat must be an object');
+      const id = item.id;
+      if (typeof id === 'string' && isCoreSeat(id)) {
+        if (item.persona !== undefined) throw new HttpError(400, `core seat ${id} cannot override persona`);
+        if (item.veto !== undefined) throw new HttpError(400, `core seat ${id} cannot override veto duty`);
+        seenCore.add(id);
+        if (item.focus !== undefined) {
+          if (typeof item.focus !== 'string') throw new HttpError(400, `seats.${id}.focus must be a string`);
+          const trimmed = item.focus.trim();
+          if (trimmed) coreById.get(id)!.focus = trimmed;
+        }
+        const model = parseOptionalModel(item.model, `seats.${id}`);
+        if (model) {
+          coreById.get(id)!.model = model;
+          guestModels[id] = model;
+        }
+      } else {
+        rawGuests.push(item);
+      }
+    }
+    if (seenCore.size !== CORE_SEATS.length) {
+      throw new HttpError(400, 'cannot remove core seats: all 9 core seats are required');
+    }
+  }
+
+  if (b.guests !== undefined) {
+    if (!Array.isArray(b.guests)) throw new HttpError(400, 'guests must be an array');
+    rawGuests.push(...b.guests);
+  }
+
+  if (rawGuests.length > MAX_GUEST_SEATS) {
+    throw new HttpError(400, `at most ${MAX_GUEST_SEATS} guest advisors allowed`);
+  }
+
+  const usedIds = new Set<string>(CORE_SEATS);
+  const guests: SeatSpec[] = rawGuests.map((g, idx) => {
+    if (!g || typeof g !== 'object' || Array.isArray(g)) throw new HttpError(400, `guests[${idx}] must be an object`);
+    if (g.id !== undefined && typeof g.id === 'string' && isCoreSeat(g.id)) {
+      throw new HttpError(400, `core seat ${g.id} cannot be passed as guest`);
+    }
+    const name = text(g.name, `guests[${idx}].name`, 60);
+    const id = makeGuestSlug(typeof g.slug === 'string' ? g.slug : typeof g.id === 'string' ? g.id : name, usedIds, idx + 1);
+    if (!isGuestSeat(id)) throw new HttpError(400, `guests[${idx}] invalid guest id`);
+    let focus: string | undefined;
+    if (g.focus !== undefined) {
+      if (typeof g.focus !== 'string') throw new HttpError(400, `guests[${idx}].focus must be a string`);
+      const trimmed = g.focus.trim();
+      if (trimmed) focus = trimmed;
+    }
+    const persona = g.persona !== undefined ? parsePersonaCard(g.persona, `guests[${idx}]`) : undefined;
+    const model = parseOptionalModel(g.model, `guests[${idx}]`);
+    if (model) guestModels[id] = model;
+    return {
+      id,
+      name,
+      ...(focus ? { focus } : {}),
+      ...(persona ? { persona } : {}),
+      ...(model ? { model } : {}),
+    };
+  });
+
+  return { seats: [...CORE_SEATS.map((id) => coreById.get(id)!), ...guests], guestModels };
+}
+
+/** 席位面板的自选模型：键必须是席位（核心或本会话列席），值必须过白名单；只拷贝已知字段。 */
+function parseSeatModels(v: unknown, seats: readonly SeatSpec[] = []): Partial<Record<SeatId, SeatModelChoice>> {
   if (v === undefined) return {};
   if (!v || typeof v !== 'object' || Array.isArray(v)) throw new HttpError(400, 'seatModels must be an object');
-  const out: Partial<Record<SeatRole, SeatModelChoice>> = {};
+  const allowed = new Set<string>([...SEATS, ...seats.map((s) => s.id)]);
+  const out: Partial<Record<SeatId, SeatModelChoice>> = {};
   for (const [seat, c] of Object.entries(v as Record<string, any>)) {
-    if (!SEATS.includes(seat as SeatRole)) throw new HttpError(400, `seatModels: unknown seat ${seat}`);
+    if (!allowed.has(seat)) throw new HttpError(400, `seatModels: unknown seat ${seat}`);
     const choice = { primaryModel: c?.primaryModel, fallbackModel: c?.fallbackModel, effort: c?.effort };
     const errors = validateSeatModelBinding(choice);
     if (errors.length) throw new HttpError(400, `seatModels.${seat}: ${errors.join('; ')}`);
-    out[seat as SeatRole] = choice;
+    out[seat as SeatId] = choice;
   }
   return out;
 }

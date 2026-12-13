@@ -469,3 +469,89 @@ test('会话自选模型：白名单外 400；选 deepseek-flash 的席位走 ds
     assert.equal(v.audit.channels.find(c => c.seat === 'ceo')?.channel, 'dsh');
   } finally { await s.close(); }
 });
+
+test('M1.7 席位契约 API：列席 >3 拒 400、核心席位禁换人设/删席位、快照返回 seats 并支持列席参会', async () => {
+  const f = fixtures.find(x => x.id === 'golden-01-go')!;
+  const fxWithGuest: CaseFixture = structuredClone(f);
+  fxWithGuest.replies['guest:pricing-coach:1:0'] = JSON.stringify({
+    stance: 'conditional',
+    claim: '定价先做 199 元月卡小批量验证，观察两周复购',
+    evidence: ['同商圈白领午间人均消费 24 元'],
+    flipCondition: '两周续费率低于 45% 则降价',
+    confidence: 0.74,
+  });
+  for (const core of ['ceo', 'hrd', 'cost_analyst', 'cpa', 'legal_ip', 'industry_compliance', 'intl_trade_legal', 'cto', 'steward']) {
+    if (!fxWithGuest.replies[`${core}:2:0`]) fxWithGuest.replies[`${core}:2:0`] = fxWithGuest.replies[`${core}:1:0`];
+  }
+  fxWithGuest.replies['guest:pricing-coach:2:0'] = fxWithGuest.replies['guest:pricing-coach:1:0'];
+
+  const s = await boot(new CassetteChannel(fxWithGuest));
+  try {
+    // 1) 列席超过 3 位返回 400
+    const tooMany = await s.api('POST', '/api/sessions', {
+      edition: 'executive', locale: 'zh-CN', idea: f.idea,
+      guests: [{ name: 'A' }, { name: 'B' }, { name: 'C' }, { name: 'D' }],
+    });
+    assert.equal(tooMany.status, 400);
+
+    // 2) 核心席位传入 persona 返回 400
+    const corePersona = await s.api('POST', '/api/sessions', {
+      edition: 'executive', locale: 'zh-CN', idea: f.idea,
+      seats: [
+        { id: 'steward', name: '大内总管' },
+        { id: 'ceo', name: 'CEO', persona: { mentalModel: '盲目乐观', heuristics: '', redLines: '', tone: '', blindSpots: '' } },
+        { id: 'hrd', name: 'HRD' }, { id: 'cost_analyst', name: '成本' }, { id: 'cpa', name: 'CPA' },
+        { id: 'legal_ip', name: '法务' }, { id: 'industry_compliance', name: '合规' }, { id: 'intl_trade_legal', name: '跨境' }, { id: 'cto', name: 'CTO' },
+      ],
+    });
+    assert.equal(corePersona.status, 400);
+
+    // 3) 删减核心席位返回 400
+    const droppedCore = await s.api('POST', '/api/sessions', {
+      edition: 'executive', locale: 'zh-CN', idea: f.idea,
+      seats: [{ id: 'ceo', name: 'CEO' }],
+    });
+    assert.equal(droppedCore.status, 400);
+
+    // 4) 默认会话快照返回 9 个核心席位
+    const defCreated = await s.api('POST', '/api/sessions', { edition: 'executive', locale: 'zh-CN', idea: f.idea });
+    assert.equal(defCreated.status, 201);
+    const defSnap = await s.api('GET', `/api/sessions/${defCreated.body.id}`);
+    assert.equal(defSnap.body.seats.length, 9);
+
+    // 5) 带 coreFocus + 1 位列席顾问创建并跑通全链路
+    const created = await s.api('POST', '/api/sessions', {
+      edition: f.edition, locale: f.locale, idea: f.idea,
+      coreFocus: { ceo: '重点验证复购率' },
+      guests: [{
+        name: '定价顾问',
+        slug: 'Pricing Coach!',
+        focus: '只关注定价弹性',
+        persona: {
+          mentalModel: '价格锚点分析',
+          heuristics: '先测支付意愿再扩量',
+          redLines: '不做亏本补贴',
+          tone: '简洁直接',
+          blindSpots: '对品牌溢价偏保守',
+          simulatedDisclaimer: true,
+        },
+      }],
+    });
+    assert.equal(created.status, 201);
+    const id = created.body.id as string;
+    const snap = await s.api('GET', `/api/sessions/${id}`);
+    assert.equal(snap.body.seats.length, 10);
+    assert.equal(snap.body.seats.find((x: any) => x.id === 'ceo')?.focus, '重点验证复购率');
+    const guestSpec = snap.body.seats.find((x: any) => x.id === 'guest:pricing-coach');
+    assert.ok(guestSpec && guestSpec.name === '定价顾问');
+
+    for (const answer of f.grillAnswers) await s.api('POST', `/api/sessions/${id}/grill`, { answer });
+    await s.api('POST', `/api/sessions/${id}/grill`, { stopLossCny: f.stopLossCny, owner: f.owner });
+    assert.equal((await s.api('POST', `/api/sessions/${id}/run`)).status, 202);
+    const evs = (await s.events(id, e => e.type === 'verdict')).map(([, e]) => e);
+    assert.ok(evs.some(e => e.type === 'seat.done' && (e.utterance.seat as string) === 'guest:pricing-coach'));
+    const v = evs.at(-1)!;
+    assert.ok(v.type === 'verdict');
+    assert.ok(v.order.dissents.some(d => (d.seat as string) === 'guest:pricing-coach'));
+  } finally { await s.close(); }
+});

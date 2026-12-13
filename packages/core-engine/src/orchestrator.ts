@@ -1,28 +1,28 @@
 // 科层指挥链编排器：纯函数 reducer，I/O 由 server 执行。时间只来自 input.now。
 import { createHash } from 'node:crypto';
 import {
-  seatDisplayName, verdictDisplayName,
-  type AuditReport, type CashflowProjection, type ChannelId, type Edition, type Factor, type Locale, type Prediction,
-  type QuantResult, type Regime, type SeatCallRequest, type SeatCallResult, type SeatModelId, type SeatRole,
-  type SeatUtterance, type ServerEvent, type SessionState, type Verdict, type VerdictOrder,
+  dutyOf, isCoreSeat, isGuestSeat, seatDisplayName, verdictDisplayName,
+  type AuditReport, type CashflowProjection, type ChannelId, type CoreSeat, type Edition, type Factor, type Locale,
+  type Prediction, type QuantResult, type Regime, type SeatCallRequest, type SeatCallResult, type SeatId,
+  type SeatModelId, type SeatSpec, type SeatUtterance, type ServerEvent, type SessionState, type Verdict, type VerdictOrder,
 } from '@arkhe/shared-contracts';
-import { CHAIN_ORDER, FACTOR_KEYS, PARALLEL_SEATS, VETO_SEATS, extractJson, runGates, type SeatReply } from './gates.js';
+import { CHAIN_ORDER, FACTOR_KEYS, PARALLEL_SEATS, extractJson, runGates, type SeatReply } from './gates.js';
 import { maskFounderProposal } from './integrityGateway.js';
 import { ECHO_MAX, quantScore, quarterKelly, strategicSharpe, toVerdict } from './kernel.js';
 import { seatPrompt, systemPrompt } from './prompts.js';
 import { REGIME_WEIGHTS } from './quantAndPnlEngine.js';
 import { redact, restore } from './redact.js';
 
-export type Effect = { kind: 'call_seat'; req: SeatCallRequest } | { kind: 'emit'; event: ServerEvent };
+export type Effect = { kind: 'call_seat'; req: SeatCallRequest<SeatId> } | { kind: 'emit'; event: ServerEvent<SeatId> };
 
 export type OrchestrationInput =
   | { type: 'start'; now: number }
-  | { type: 'seat_result'; seat: SeatRole; round: 1 | 2; attempt: 0 | 1 | 2; result: SeatCallResult; degradedFrom?: ChannelId | SeatModelId; now: number }
-  | { type: 'seat_failed'; seat: SeatRole; round: 1 | 2; attempt: 0 | 1 | 2; reason: string; allChannelsOpen: boolean; now: number }
+  | { type: 'seat_result'; seat: SeatId; round: 1 | 2; attempt: 0 | 1 | 2; result: SeatCallResult; degradedFrom?: ChannelId | SeatModelId; now: number }
+  | { type: 'seat_failed'; seat: SeatId; round: 1 | 2; attempt: 0 | 1 | 2; reason: string; allChannelsOpen: boolean; now: number }
   | { type: 'resume'; now: number };
 
 type PromptArgs = Parameters<typeof seatPrompt>[0];
-interface Pending { attempt: 0 | 1 | 2; args: PromptArgs; req: SeatCallRequest; redactMap?: Record<string, string> }
+interface Pending { attempt: 0 | 1 | 2; args: PromptArgs; req: SeatCallRequest<SeatId>; redactMap?: Record<string, string> }
 
 /** 可序列化 JSON；step 不原地修改。 */
 export interface Orchestration {
@@ -30,30 +30,34 @@ export interface Orchestration {
   state: SessionState; path: SessionState[];
   idea: string; context: string[]; anonId: `ANON-PROP-${string}` | null; proposal: string;
   stopLossCny: number; owner: string;
+  seats?: SeatSpec[];
   round: 1 | 2; seq: number;
-  /** 本轮进度：0..3 = CHAIN_ORDER 下标，4 = 四专席并行 */
+  /** 本轮进度：0..3 = CHAIN_ORDER 下标，4 = 四专席（及列席顾问）并行 */
   phase: number;
   subQuestions: string[];
-  utterances: SeatUtterance[];
+  utterances: SeatUtterance<SeatId>[];
   /** 门禁通过发言的完整回复（因子、凯利、预测来源），key = utterance id */
   replies: Record<string, SeatReply>;
-  pending: Partial<Record<SeatRole, Pending>>;
-  suspended: { from: SessionState; reissue: SeatRole[] } | null;
+  pending: Partial<Record<SeatId, Pending>>;
+  suspended: { from: SessionState; reissue: SeatId[] } | null;
   counters: { rewrites: number; failedGates: number; echoBlocks: number };
-  channels: AuditReport['channels'];
+  channels: AuditReport<SeatId>['channels'];
   verdict: Verdict | null; quant: QuantResult | null; notes: string[];
-  predictions: Prediction[];
-  order: VerdictOrder | null; audit: AuditReport | null;
+  predictions: Prediction<SeatId>[];
+  order: VerdictOrder<SeatId> | null; audit: AuditReport<SeatId> | null;
 }
 
 export function initOrchestration(p: {
   sessionId: string; edition: Edition; locale: Locale; idea: string;
   stopLossCny: number; owner: string; grillAnswers?: readonly string[];
+  seats?: readonly SeatSpec[];
 }): Orchestration {
   return {
     sessionId: p.sessionId, edition: p.edition, locale: p.locale, state: 'grilling', path: ['grilling'],
     idea: p.idea, context: [...(p.grillAnswers ?? [])], anonId: null, proposal: '',
-    stopLossCny: p.stopLossCny, owner: p.owner, round: 1, seq: 0, phase: 0, subQuestions: [],
+    stopLossCny: p.stopLossCny, owner: p.owner,
+    ...(p.seats?.length ? { seats: p.seats.map(s => ({ ...s, ...(s.persona ? { persona: { ...s.persona } } : {}), ...(s.model ? { model: { ...s.model } } : {}) })) } : {}),
+    round: 1, seq: 0, phase: 0, subQuestions: [],
     utterances: [], replies: {}, pending: {}, suspended: null,
     counters: { rewrites: 0, failedGates: 0, echoBlocks: 0 }, channels: [],
     verdict: null, quant: null, notes: [], predictions: [], order: null, audit: null,
@@ -62,8 +66,8 @@ export function initOrchestration(p: {
 
 const DAY = 86_400_000;
 const REGIME_KEY = { cash_cow: 'cashcow', power_law: 'powerlaw', blitz: 'blitz', internal_efficiency: 'efficiency' } as const;
-/** M1_SEAT_REPLY §1 因子来源约定 */
-const SOURCE: Record<string, SeatRole> = {
+/** M1_SEAT_REPLY §1 因子来源约定（严格限定核心席位，列席顾问绝不参与打分） */
+const SOURCE: Record<string, CoreSeat> = {
   demand: 'ceo', moat: 'ceo', regime: 'ceo', org_fit: 'hrd',
   cash_safety: 'cost_analyst', odds: 'cost_analyst', kelly: 'cost_analyst', cash: 'cost_analyst',
 };
@@ -71,28 +75,29 @@ const SOURCE: Record<string, SeatRole> = {
 class Ctx {
   effects: Effect[] = [];
   constructor(public s: Orchestration, public now: number) {}
-  emit(event: ServerEvent) { this.effects.push({ kind: 'emit', event }); }
+  emit(event: ServerEvent<SeatId>) { this.effects.push({ kind: 'emit', event }); }
   go(to: SessionState) {
     this.emit({ type: 'state', from: this.s.state, to, at: this.now });
     this.s.state = to; this.s.path.push(to);
   }
   /** 发出（或挂起时排队）某席位的调用 */
-  send(seat: SeatRole) {
+  send(seat: SeatId) {
     if (this.s.suspended) { if (!this.s.suspended.reissue.includes(seat)) this.s.suspended.reissue.push(seat); return; }
     this.effects.push({ kind: 'call_seat', req: this.s.pending[seat]!.req });
   }
-  call(seat: SeatRole, attempt: 0 | 1 | 2, args: PromptArgs) {
+  call(seat: SeatId, attempt: 0 | 1 | 2, args: PromptArgs) {
     const s = this.s;
     const { text: prompt, map } = redact(seatPrompt(args));
-    const req: SeatCallRequest = {
+    const spec = s.seats?.find(x => x.id === seat);
+    const req: SeatCallRequest<SeatId> = {
       sessionId: s.sessionId, seat, anonProposalId: s.anonId!, round: s.round, attempt,
-      system: systemPrompt(seat, s.locale, s.edition), // 静态模板，不含用户数据
+      system: systemPrompt(seat, s.locale, s.edition, spec),
       prompt,
     };
     s.pending[seat] = { attempt, args, req, redactMap: map };
     this.send(seat);
   }
-  callFresh(seat: SeatRole, extra?: string) {
+  callFresh(seat: SeatId, extra?: string) {
     const s = this.s;
     const prior = s.utterances.filter(u => u.gate.passed)
       .map(({ id, seat, stance, claim, flipCondition }) => ({ id, seat, stance, claim, flipCondition }));
@@ -185,7 +190,7 @@ export function step(s0: Orchestration, input: OrchestrationInput): { next: Orch
     ...(reply.subQuestions ? { subQuestions: reply.subQuestions.map(unredact) } : {}),
     ...(reply.predictions ? { predictions: reply.predictions.map(pr => ({ ...pr, statement: unredact(pr.statement) })) } : {}),
   } : undefined;
-  const u: SeatUtterance = {
+  const u: SeatUtterance<SeatId> = {
     id: `${input.seat}@${input.round}`, sessionId: s.sessionId, seq, round: input.round, seat: input.seat, attempt: input.attempt,
     stance: (['support', 'oppose', 'conditional'] as const).find(x => x === pick.stance) ?? 'conditional',
     // 标红发言保留原文：schema 都不过时 claim 用原始输出；输出前还原本次调用的脱敏占位符
@@ -193,7 +198,7 @@ export function step(s0: Orchestration, input: OrchestrationInput): { next: Orch
     evidence: Array.isArray(pick.evidence) ? pick.evidence.filter((x): x is string => typeof x === 'string').map(unredact) : [],
     flipCondition: typeof pick.flipCondition === 'string' ? unredact(pick.flipCondition) : '',
     confidence: typeof pick.confidence === 'number' && Number.isFinite(pick.confidence) ? pick.confidence : 0,
-    ...(restoredReply?.veto && report.passed ? { veto: restoredReply.veto } : {}),
+    ...(restoredReply?.veto && report.passed && dutyOf(input.seat).veto ? { veto: restoredReply.veto } : {}),
     gate: report, channel: r.channel, model: r.model, createdAt: input.now,
   };
   s.seq = seq;
@@ -216,7 +221,11 @@ function advance(c: Ctx) {
   if (s.state === 'decomposing') c.go('deliberating');
   s.phase++;
   if (s.phase < CHAIN_ORDER.length) return c.callFresh(CHAIN_ORDER[s.phase]);
-  if (s.phase === CHAIN_ORDER.length) { for (const seat of PARALLEL_SEATS) c.callFresh(seat); return; }
+  if (s.phase === CHAIN_ORDER.length) {
+    const guests = (s.seats ?? []).filter(x => isGuestSeat(x.id)).map(x => x.id);
+    for (const seat of [...PARALLEL_SEATS, ...guests]) c.callFresh(seat);
+    return;
+  }
   vetoReview(c);
 }
 
@@ -224,7 +233,7 @@ function vetoReview(c: Ctx) {
   const s = c.s;
   c.go('veto_review');
   const cur = s.utterances.filter(u => u.round === s.round && u.gate.passed);
-  if (cur.some(u => u.veto && (VETO_SEATS as readonly string[]).includes(u.seat))) {
+  if (cur.some(u => u.veto && dutyOf(u.seat).veto)) {
     s.verdict = 'blocked';
     return summarize(c);
   }
@@ -320,22 +329,25 @@ function finish(c: Ctx, stewardText: string | null, redactMap: Record<string, st
     }
   }
   if (conclusion.length === 0) {
-    const bySeat = new Map<SeatRole, SeatUtterance>();
+    const bySeat = new Map<SeatId, SeatUtterance<SeatId>>();
     for (const u of s.utterances) bySeat.set(u.seat, u);
     const sep = s.locale === 'en-US' ? ': ' : '：';
-    conclusion = [...bySeat.values()].map(u => ({ sentence: `${seatDisplayName(u.seat, s.locale, s.edition)}${sep}${u.claim}`, utteranceIds: [u.id] }));
+    conclusion = [...bySeat.values()].map(u => ({ sentence: `${seatDisplayName(u.seat, s.locale, s.edition, s.seats)}${sep}${u.claim}`, utteranceIds: [u.id] }));
   }
 
   const verdict = s.verdict!;
   const passed = s.utterances.filter(u => u.gate.passed);
   const positive = verdict === 'go' || verdict === 'pilot';
-  // 每席只看最后一轮发言；否决专席的 support 是“未触碰红线”的放行，不算异议
-  const latest = new Map<SeatRole, SeatUtterance>();
+  // 每席只看最后一轮发言；否决专席的 support 是“未触碰红线”的放行，不算异议；列席顾问反对/保留意见进入不同意见
+  const latest = new Map<SeatId, SeatUtterance<SeatId>>();
   for (const u of passed) latest.set(u.seat, u);
   const dissents = [...latest.values()]
-    .filter(u => positive ? u.stance === 'oppose' : u.stance === 'support' && !(VETO_SEATS as readonly string[]).includes(u.seat))
+    .filter(u => {
+      if (isGuestSeat(u.seat)) return u.stance === 'oppose' || u.stance === 'conditional';
+      return positive ? u.stance === 'oppose' : u.stance === 'support' && !dutyOf(u.seat).veto;
+    })
     .map(u => ({ seat: u.seat, claim: u.claim, utteranceId: u.id }));
-  s.predictions = passed.flatMap(u => (s.replies[u.id]?.predictions ?? []).map((p, i): Prediction => ({
+  s.predictions = passed.flatMap(u => (s.replies[u.id]?.predictions ?? []).map((p, i): Prediction<SeatId> => ({
     id: `${s.sessionId}:${u.id}:${i}`, sessionId: s.sessionId, seat: u.seat, statement: p.statement, prob: p.prob,
     lockedAt: c.now, dueAt: c.now + p.dueDays * DAY,
   })));
@@ -357,16 +369,17 @@ function finish(c: Ctx, stewardText: string | null, redactMap: Record<string, st
   }
 
   c.go('issued');
-  const audit: AuditReport = {
+  const audit: AuditReport<SeatId> = {
     sessionId: s.sessionId, path: [...s.path], rounds: s.round, ...s.counters,
-    vetoes: passed.filter(u => u.veto).map(u => ({ seat: u.seat, ...u.veto!, utteranceId: u.id })),
+    vetoes: passed.filter((u): u is SeatUtterance<CoreSeat> => Boolean(u.veto) && isCoreSeat(u.seat) && dutyOf(u.seat).veto)
+      .map(u => ({ seat: u.seat, ...u.veto!, utteranceId: u.id })),
     flipThresholds: passed.map(u => ({ seat: u.seat, condition: u.flipCondition, utteranceId: u.id })),
     dissents, conclusion, channels: s.channels,
     stopLossCny: s.stopLossCny,
     cashflow,
   };
   const iso = (ms: number) => new Date(ms).toISOString().slice(0, 10);
-  const order: VerdictOrder = {
+  const order: VerdictOrder<SeatId> = {
     sessionId: s.sessionId, verdict, quant: s.quant, stopLossCny: s.stopLossCny, owner: s.owner,
     reviewDates: { t30: iso(c.now + 30 * DAY), t90: iso(c.now + 90 * DAY) },
     dissents, predictions: s.predictions,

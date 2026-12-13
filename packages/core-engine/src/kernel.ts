@@ -1,5 +1,5 @@
 // 蓝图 §三[3] 逐字落盘。纯函数，不调用 Date.now()。
-import type { SeatUtterance, Factor, Verdict, CashScenario, Prediction } from '@arkhe/shared-contracts';
+import type { SeatId, SeatUtterance, Factor, Verdict, CashScenario, Prediction } from '@arkhe/shared-contracts';
 function invariant(c: unknown, m: string): asserts c { if (!c) throw new Error(`INVARIANT: ${m}`); }
 
 /* ① 回音室门禁：中文用字 bigram，英文和数字按词；先剔除数字，避免引用同一个数字被误判 */
@@ -20,7 +20,7 @@ export function jaccard(a: Set<string>, b: Set<string>): number {
   for (const x of a) if (b.has(x)) inter++;
   return inter / (a.size + b.size - inter);
 }
-type U = Pick<SeatUtterance, 'id' | 'seq' | 'seat' | 'claim'>;
+type U = Pick<SeatUtterance<SeatId>, 'id' | 'seq' | 'seat' | 'claim'>;
 export function echoGate(cand: Omit<U, 'id'>, prior: readonly U[]) {
   const c = shingles(cand.claim);
   let max = 0, againstId: string | undefined;
@@ -77,7 +77,7 @@ export function strategicSharpe(s: readonly CashScenario[]): number | null {
 
 /* ③ Brier 校准：只统计已回填、且回填时间不晚于 now 的预测 */
 export const BRIER_MIN_N = 10; // 样本少于 10 条时，界面标注“未校准”
-export function brier(preds: readonly Prediction[], nowMs: number) {
+export function brier(preds: readonly Prediction<SeatId>[], nowMs: number) {
   invariant(Number.isFinite(nowMs), 'now 必须由调用方注入');
   const done = preds.filter(p => p.outcome !== undefined && p.resolvedAt !== undefined && p.resolvedAt <= nowMs);
   for (const p of done) {
