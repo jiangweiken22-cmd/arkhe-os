@@ -1,0 +1,20 @@
+{
+  "name": "@arkhe/server",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "engines": { "node": ">=22.13.0" },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "node --disable-warning=ExperimentalWarning dist/server.js",
+    "pretest": "npm run build",
+    "test": "node --disable-warning=ExperimentalWarning --test dist/*.test.js"
+  },
+  "dependencies": {
+    "@arkhe/core-engine": "*",
+    "@arkhe/seat-runtime": "*",
+    "@arkhe/shared-contracts": "*"
+  }
+}

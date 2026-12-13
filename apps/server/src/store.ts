@@ -1,0 +1,95 @@
+// SQLite 持久化（node:sqlite，无第三方依赖）。事件只追加；裁决后会话快照冻结；预测锁定后不可改。
+import { DatabaseSync } from 'node:sqlite';
+import type { Orchestration } from '@arkhe/core-engine/orchestrator';
+import type { Edition, Locale, Prediction, ServerEvent } from '@arkhe/shared-contracts';
+
+export interface SessionRow {
+  id: string; edition: Edition; locale: Locale; idea: string;
+  stopLossCny: number; owner: string; answers: string[]; orch: Orchestration | null;
+}
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS sessions(
+  id TEXT PRIMARY KEY, edition TEXT NOT NULL, locale TEXT NOT NULL, idea TEXT NOT NULL,
+  stop_loss REAL NOT NULL DEFAULT 0, owner TEXT NOT NULL DEFAULT '', answers TEXT NOT NULL DEFAULT '[]',
+  state TEXT NOT NULL DEFAULT 'grilling', orch TEXT);
+CREATE TRIGGER IF NOT EXISTS sessions_frozen BEFORE UPDATE ON sessions WHEN OLD.state = 'issued'
+  BEGIN SELECT RAISE(ABORT, 'session issued: snapshot frozen'); END;
+CREATE TABLE IF NOT EXISTS events(session_id TEXT NOT NULL, id INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(session_id, id));
+CREATE TRIGGER IF NOT EXISTS events_no_update BEFORE UPDATE ON events BEGIN SELECT RAISE(ABORT, 'events are append-only'); END;
+CREATE TRIGGER IF NOT EXISTS events_no_delete BEFORE DELETE ON events BEGIN SELECT RAISE(ABORT, 'events are append-only'); END;
+CREATE TABLE IF NOT EXISTS predictions(
+  id TEXT PRIMARY KEY, session_id TEXT NOT NULL, seat TEXT, statement TEXT NOT NULL, prob REAL NOT NULL,
+  locked_at INTEGER NOT NULL, due_at INTEGER NOT NULL, outcome INTEGER, resolved_at INTEGER);
+CREATE TRIGGER IF NOT EXISTS predictions_locked BEFORE UPDATE OF prob, statement, locked_at, due_at ON predictions
+  BEGIN SELECT RAISE(ABORT, 'prediction locked'); END;
+`;
+
+export class Store {
+  readonly db: DatabaseSync;
+  constructor(path = ':memory:') {
+    this.db = new DatabaseSync(path);
+    this.db.exec('PRAGMA journal_mode = WAL;' + SCHEMA);
+  }
+
+  tx<T>(fn: () => T): T {
+    this.db.exec('BEGIN');
+    try { const r = fn(); this.db.exec('COMMIT'); return r; } catch (e) { this.db.exec('ROLLBACK'); throw e; }
+  }
+
+  create(r: Omit<SessionRow, 'answers' | 'orch'>) {
+    this.db.prepare('INSERT INTO sessions(id, edition, locale, idea, stop_loss, owner) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(r.id, r.edition, r.locale, r.idea, r.stopLossCny, r.owner);
+  }
+
+  get(id: string): SessionRow | undefined {
+    const r = this.db.prepare('SELECT * FROM sessions WHERE id = ?').get(id) as Record<string, any> | undefined;
+    if (!r) return undefined;
+    return {
+      id: r.id, edition: r.edition, locale: r.locale, idea: r.idea, stopLossCny: r.stop_loss, owner: r.owner,
+      answers: JSON.parse(r.answers), orch: r.orch ? JSON.parse(r.orch) : null,
+    };
+  }
+
+  saveGrill(id: string, answers: string[], stopLossCny: number, owner: string) {
+    this.db.prepare('UPDATE sessions SET answers = ?, stop_loss = ?, owner = ? WHERE id = ?').run(JSON.stringify(answers), stopLossCny, owner, id);
+  }
+
+  saveOrch(id: string, o: Orchestration) {
+    this.db.prepare('UPDATE sessions SET state = ?, orch = ? WHERE id = ?').run(o.state, JSON.stringify(o), id);
+  }
+
+  /** 返回该会话内单调递增的事件 id（SSE 的 Last-Event-ID） */
+  append(sessionId: string, ev: ServerEvent): number {
+    const { n } = this.db.prepare('SELECT COALESCE(MAX(id), 0) + 1 AS n FROM events WHERE session_id = ?').get(sessionId) as { n: number };
+    this.db.prepare('INSERT INTO events(session_id, id, data) VALUES (?, ?, ?)').run(sessionId, n, JSON.stringify(ev));
+    return n;
+  }
+
+  eventsAfter(sessionId: string, after: number): { id: number; data: string }[] {
+    return this.db.prepare('SELECT id, data FROM events WHERE session_id = ? AND id > ? ORDER BY id')
+      .all(sessionId, after) as { id: number; data: string }[];
+  }
+
+  /** 进行中（非 grilling / issued / suspended）的会话：重启后要把 pending 调用重发 */
+  active(): string[] {
+    return (this.db.prepare(`SELECT id FROM sessions WHERE orch IS NOT NULL AND state NOT IN ('grilling', 'issued', 'suspended')`)
+      .all() as { id: string }[]).map(r => r.id);
+  }
+
+  /** 只能回填一次；返回 undefined 表示不存在或已回填 */
+  resolvePrediction(id: string, outcome: 0 | 1, now: number): Prediction | undefined {
+    const r = this.db.prepare('UPDATE predictions SET outcome = ?, resolved_at = ? WHERE id = ? AND outcome IS NULL').run(outcome, now, id);
+    if (r.changes === 0) return undefined;
+    const p = this.db.prepare('SELECT * FROM predictions WHERE id = ?').get(id) as Record<string, any>;
+    return {
+      id: p.id, sessionId: p.session_id, ...(p.seat ? { seat: p.seat } : {}), statement: p.statement, prob: p.prob,
+      lockedAt: p.locked_at, dueAt: p.due_at, outcome: p.outcome, resolvedAt: p.resolved_at,
+    };
+  }
+
+  insertPredictions(ps: readonly Prediction[]) {
+    const ins = this.db.prepare('INSERT INTO predictions(id, session_id, seat, statement, prob, locked_at, due_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
+    for (const p of ps) ins.run(p.id, p.sessionId, p.seat ?? null, p.statement, p.prob, p.lockedAt, p.dueAt);
+  }
+}

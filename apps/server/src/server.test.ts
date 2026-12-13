@@ -1,0 +1,159 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import type { AddressInfo } from 'node:net';
+import type { ChannelId, SeatCallRequest, SeatChannel, ServerEvent } from '@arkhe/shared-contracts';
+import { CassetteChannel, ChannelError, Router, type CaseFixture } from '@arkhe/seat-runtime';
+import { createApp, DEFAULT_BINDINGS } from './server.js';
+import { Store } from './store.js';
+
+const root = fileURLToPath(new URL('../../../fixtures/', import.meta.url));
+const fixtures: CaseFixture[] = ['golden', 'adversarial'].flatMap(d =>
+  readdirSync(root + d).filter(f => f.endsWith('.json')).sort().map(f => JSON.parse(readFileSync(`${root}${d}/${f}`, 'utf8'))));
+const TOKEN = 't'.repeat(64);
+
+async function boot(ch: SeatChannel, store = new Store()) {
+  const app = createApp({ store, router: new Router(new Map<ChannelId, SeatChannel>([['claude-cli', ch]]), DEFAULT_BINDINGS), token: TOKEN });
+  await new Promise<void>(r => app.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${(app.address() as AddressInfo).port}`;
+  const api = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
+    const res = await fetch(base + path, { method, headers: { 'x-arkhe-token': TOKEN, 'content-type': 'application/json', ...headers }, ...(body ? { body: JSON.stringify(body) } : {}) });
+    return { status: res.status, body: await res.json() as any };
+  };
+  /** 读 SSE 直到 until 为真；返回 [事件 id, 事件] */
+  const events = async (sid: string, until: (e: ServerEvent) => boolean, lastId = 0) => {
+    const res = await fetch(`${base}/api/sessions/${sid}/events?token=${TOKEN}`, { headers: { 'last-event-id': String(lastId) } });
+    const out: [number | null, ServerEvent][] = [];
+    const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
+    let buf = '';
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) throw new Error('SSE closed early');
+        buf += value;
+        for (let i; (i = buf.indexOf('\n\n')) >= 0; buf = buf.slice(i + 2)) {
+          const frame = buf.slice(0, i);
+          const data = /^data: (.*)$/m.exec(frame)?.[1];
+          if (!data) continue;
+          const id = /^id: (\d+)$/m.exec(frame)?.[1];
+          const ev = JSON.parse(data) as ServerEvent;
+          out.push([id ? Number(id) : null, ev]);
+          if (until(ev)) return out;
+        }
+      }
+    } finally { await reader.cancel(); }
+  };
+  const open = async (f: CaseFixture) => {
+    const { body: { id } } = await api('POST', '/api/sessions', { edition: f.edition, locale: f.locale, idea: f.idea });
+    let st: any;
+    for (const answer of f.grillAnswers) st = (await api('POST', `/api/sessions/${id}/grill`, { answer })).body;
+    st = (await api('POST', `/api/sessions/${id}/grill`, { stopLossCny: f.stopLossCny, owner: f.owner })).body;
+    assert.deepEqual(st.blockers, [], `${f.id} grill blockers`);
+    assert.equal(st.nextQuestion, null);
+    return id as string;
+  };
+  return { app, store, api, events, open, close: () => new Promise(r => app.close(r)) };
+}
+
+for (const f of fixtures.filter(x => !x.expect.suspended)) {
+  test(`HTTP+SSE 回放 ${f.id}`, async () => {
+    const s = await boot(new CassetteChannel(f));
+    try {
+      const id = await s.open(f);
+      assert.equal((await s.api('POST', `/api/sessions/${id}/run`)).status, 202);
+      const evs = await s.events(id, e => e.type === 'verdict');
+      const v = evs.at(-1)![1];
+      assert.ok(v.type === 'verdict');
+      assert.equal(v.order.verdict, f.expect.verdict);
+      assert.equal(v.audit.rounds, f.expect.rounds);
+      // 落库事件 id 连续；审计单接口与流里一致
+      const ids = evs.flatMap(([i]) => (i === null ? [] : [i]));
+      assert.deepEqual(ids, ids.map((_, i) => i + 1));
+      assert.deepEqual((await s.api('GET', `/api/sessions/${id}/audit`)).body, v.audit);
+      // Last-Event-ID 续传：只回放之后的事件
+      const tail = await s.events(id, e => e.type === 'verdict', ids.at(-3)!);
+      assert.equal(tail.length, 2);
+      // 裁决后冻结；预测已落库且不可改概率
+      assert.throws(() => s.store.db.prepare('UPDATE sessions SET owner = ? WHERE id = ?').run('x', id), /frozen/);
+      assert.equal((await s.api('POST', `/api/sessions/${id}/run`)).status, 409);
+      const p = v.order.predictions[0];
+      if (p) {
+        assert.throws(() => s.store.db.prepare('UPDATE predictions SET prob = 0.99 WHERE id = ?').run(p.id), /locked/);
+        const r = await s.api('POST', `/api/predictions/${encodeURIComponent(p.id)}/resolve`, { outcome: 1 });
+        assert.equal(r.body.outcome, 1);
+        assert.equal((await s.api('POST', `/api/predictions/${encodeURIComponent(p.id)}/resolve`, { outcome: 0 })).status, 409);
+      }
+    } finally { await s.close(); }
+  });
+}
+
+test('全通道故障 → suspended → resume → issued', async () => {
+  const f = fixtures.find(x => x.id === 'golden-01-go')!;
+  const tape = new CassetteChannel(f);
+  let down = true;
+  const flaky: SeatChannel = {
+    id: 'claude-cli',
+    call: (req: SeatCallRequest, model, signal, onDelta) =>
+      down && req.seat === 'cpa' ? Promise.reject(new ChannelError('exit', 'network down')) : tape.call(req, model, signal, onDelta),
+  };
+  const s = await boot(flaky);
+  try {
+    const id = await s.open(f);
+    await s.api('POST', `/api/sessions/${id}/run`);
+    const before = await s.events(id, e => e.type === 'state' && e.to === 'suspended');
+    assert.ok(before.some(([, e]) => e.type === 'channel.degraded' && e.to === null), '提示用户降级');
+    assert.equal((await s.api('GET', `/api/sessions/${id}/audit`)).status, 409);
+    down = false;
+    assert.equal((await s.api('POST', `/api/sessions/${id}/resume`)).status, 202);
+    const after = await s.events(id, e => e.type === 'verdict', before.at(-1)![0]!);
+    const v = after.at(-1)![1];
+    assert.ok(v.type === 'verdict' && v.order.verdict === 'go');
+  } finally { await s.close(); }
+});
+
+test('安全：token / Host / Origin / grill 闸门 / 输入校验', async () => {
+  const f = fixtures[0];
+  const s = await boot(new CassetteChannel(f));
+  try {
+    assert.equal((await s.api('GET', '/api/channels/health', undefined, { 'x-arkhe-token': 'wrong' })).status, 401);
+    assert.equal((await s.api('GET', '/api/channels/health', undefined, { origin: 'https://evil.example' })).status, 403);
+    const ok = await fetch(`http://127.0.0.1:${(s.app.address() as AddressInfo).port}/api/channels/health`, { headers: { 'x-arkhe-token': TOKEN, origin: 'http://localhost:5178' } });
+    assert.equal(ok.headers.get('access-control-allow-origin'), 'http://localhost:5178');
+    // DNS rebinding：伪造 Host 被拒（node fetch 不让改 Host，直接用 http 模块）
+    const { request } = await import('node:http');
+    const status = await new Promise<number>(r => request({ port: (s.app.address() as AddressInfo).port, host: '127.0.0.1', path: '/api/channels/health', headers: { host: 'evil.example', 'x-arkhe-token': TOKEN } }, res => { res.resume(); r(res.statusCode!); }).end());
+    assert.equal(status, 403);
+
+    assert.equal((await s.api('POST', '/api/sessions', { edition: 'x', locale: 'zh-CN', idea: 'a' })).status, 400);
+    assert.equal((await s.api('POST', '/api/sessions', { edition: 'executive', locale: 'zh-CN', idea: 'x'.repeat(5000) })).status, 400);
+    const { body: { id } } = await s.api('POST', '/api/sessions', { edition: 'executive', locale: 'zh-CN', idea: f.idea });
+    const g = await s.api('POST', `/api/sessions/${id}/grill`, { owner: '老板兼管' });
+    assert.ok(g.body.clarity < 0.85 && g.body.blockers.length >= 2 && typeof g.body.nextQuestion === 'string');
+    assert.equal((await s.api('POST', `/api/sessions/${id}/run`)).status, 409, '清晰度不够不能开跑');
+    assert.equal((await s.api('POST', `/api/sessions/${id}/grill`, { stopLossCny: -1 })).status, 400);
+  } finally { await s.close(); }
+});
+
+test('服务重启：运行中会话自动重发 pending 调用并出裁决', async () => {
+  const f = fixtures.find(x => x.id === 'golden-01-go')!;
+  const tape = new CassetteChannel(f);
+  // 第一个进程卡在 cpa，直到被关闭
+  const hang: SeatChannel = {
+    id: 'claude-cli',
+    call: (req, model, signal, onDelta) => req.seat !== 'cpa' ? tape.call(req, model, signal, onDelta)
+      : new Promise((_, rej) => signal.addEventListener('abort', () => rej(new ChannelError('timeout', 'aborted')), { once: true })),
+  };
+  const store = new Store();
+  const a = await boot(hang, store);
+  const id = await a.open(f);
+  await a.api('POST', `/api/sessions/${id}/run`);
+  await a.events(id, e => e.type === 'seat.start' && e.seat === 'cpa');
+  await a.close();
+  const b = await boot(tape, store);
+  try {
+    const evs = await b.events(id, e => e.type === 'verdict');
+    const v = evs.at(-1)![1];
+    assert.ok(v.type === 'verdict' && v.order.verdict === 'go');
+  } finally { await b.close(); }
+});
