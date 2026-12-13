@@ -125,11 +125,162 @@ export interface Prediction<S extends SeatId = SeatRole> {
   id: string; sessionId: string; seat?: S; statement: string; prob: number;
   lockedAt: number; dueAt: number; outcome?: 0 | 1; resolvedAt?: number;
 }
+export type AudienceMode = 'off' | 'draft' | 'simulate';
+
+export interface SourceRef {
+  title: string;
+  url: string;
+  publishedAt?: string;
+  credibility: 'high' | 'medium' | 'low';
+  snapshotPath?: string;
+}
+
+export interface FermiStep {
+  label: string;
+  low: number;
+  high: number;
+  unit?: string;
+  source?: SourceRef;
+  estimated?: boolean;
+}
+
+export interface AudienceSegment {
+  id: string;
+  label: string;
+  share: number;
+  inMarket: boolean;
+  ageGroup: string;
+  cityTier: string;
+  incomeBand: string;
+  currentAlternative: string;
+  priceSensitivity: 'low' | 'medium' | 'high';
+  estimated?: boolean;
+}
+
+export interface AudiencePanelSpec {
+  sessionId?: string;
+  proposal: string;
+  locale: Locale;
+  edition: Edition;
+  sampleSize: number;
+  seed: number;
+  segments: AudienceSegment[];
+  fermi?: FermiStep[];
+  sources?: SourceRef[];
+  calibrationK?: number;
+  calibrationN?: number;
+}
+
+export type PurchaseIntent = 'certain' | 'probable' | 'maybe' | 'unlikely' | 'never';
+
+export interface PersonaSample {
+  id: string;
+  segmentId: string;
+  inMarket: boolean;
+  ageGroup: string;
+  cityTier: string;
+  incomeBand: string;
+  currentAlternative: string;
+  priceSensitivity: 'low' | 'medium' | 'high';
+  channel?: 'dsh' | 'claude-cli';
+  intent?: PurchaseIntent;
+  reason?: string;
+  trustBlocker?: string;
+  switchingCost?: string;
+  vw?: { tooCheap: number; bargain: number; expensive: number; tooExpensive: number };
+}
+
+export interface IntentDist {
+  certain: number;
+  probable: number;
+  maybe: number;
+  unlikely: number;
+  never: number;
+  total: number;
+}
+
+export interface AudienceWarning {
+  code: 'single_bucket_high' | 'low_entropy' | 'reason_echo' | 'channel_divergence' | 'timeout_degraded';
+  message: string;
+  metric?: number;
+}
+
+export interface EvidenceRef {
+  id: string;
+  kind: 'audience_simulation' | 'public_report' | 'user_import';
+  summary: string;
+  simulated: boolean;
+  detailPath?: string;
+  sources?: SourceRef[];
+}
+
+export interface AudienceDeepDive {
+  group: 'oppose' | 'hesitant' | 'instant_buy';
+  sampleId: string;
+  profile: string;
+  intent: PurchaseIntent;
+  reason: string;
+  trustBlocker?: string;
+  fiveWhys?: string[];
+}
+
+export interface AudiencePanelSummary {
+  mode: AudienceMode;
+  simulated: true;
+  label: string;
+  sampleSize: number;
+  inMarketCount: number;
+  intentDist: IntentDist;
+  willingness: {
+    lower: number;
+    upper: number;
+    k: number;
+    calibrationN: number;
+    calibratedLabel: string;
+  };
+  priceRange: {
+    pmc: number;
+    pme: number;
+    opp: number;
+    currency: string;
+  } | null;
+  fermiRange?: { low: number; high: number; estimated: boolean };
+  topAlternatives: string[];
+  topTrustBlockers: string[];
+  warnings: AudienceWarning[];
+  resampled: boolean;
+  deepDives: AudienceDeepDive[];
+  channelComparison?: { dshRate: number; claudeRate: number; diffPctPoints: number };
+  detailPath?: string;
+  sources: SourceRef[];
+  test48h?: { action: string; metric: string; predictionId?: string };
+}
+
+export interface AudienceSimulationResult {
+  summary: AudiencePanelSummary;
+  samples: PersonaSample[];
+  predictions: Prediction<SeatId>[];
+  evidence: EvidenceRef[];
+}
+
+export interface AudienceDraft {
+  mode: AudienceMode;
+  industry?: string;
+  cityTier?: string;
+  ageGroup?: string;
+  summary: string;
+  segments: AudienceSegment[];
+  fermi: FermiStep[];
+  estimated: boolean;
+  importedSamples?: PersonaSample[];
+}
+
 export interface VerdictOrder<S extends SeatId = SeatRole> {
   sessionId: string; verdict: Verdict; quant: QuantResult | null; // blocked 时为 null
   stopLossCny: number; owner: string; reviewDates: { t30: string; t90: string };
   dissents: AuditReport<S>['dissents']; predictions: Prediction<S>[]; snapshotHash: string; // A2
   cashflow?: CashflowProjection | null;
+  audience?: AudiencePanelSummary | null;
 }
 export type SessionState = 'draft' | 'grilling' | 'anonymizing' | 'decomposing' | 'deliberating'
   | 'veto_review' | 'scoring' | 'summarizing' | 'issued' | 'suspended';
@@ -143,9 +294,11 @@ export interface AuditReport<S extends SeatId = SeatRole> {
   channels: { seat: S; channel: ChannelId; model: string; degradedFrom?: ChannelId | SeatModelId; latencyMs: number; tokens?: number }[];
   stopLossCny?: number;
   cashflow?: CashflowProjection | null;
+  evidence?: EvidenceRef[];
 }
 export type ServerEvent<S extends SeatId = SeatRole> =
   | { type: 'state'; from: SessionState; to: SessionState; at: number }
+  | { type: 'audience.panel'; panel: AudiencePanelSummary }
   | { type: 'seat.start'; seat: S; round: number; channel: ChannelId | SeatModelId } // 主模型没有通道时是模型名
   | { type: 'seat.delta'; seat: S; text: string }
   | { type: 'seat.done'; utterance: SeatUtterance<S> }

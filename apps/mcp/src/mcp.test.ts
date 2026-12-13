@@ -12,6 +12,7 @@ import type { ChannelId, SeatCallRequest, SeatChannel } from '@arkhe/shared-cont
 import { CassetteChannel, Router, type CaseFixture } from '@arkhe/seat-runtime';
 import { createApp, DEFAULT_BINDINGS } from '@arkhe/server/dist/server.js';
 import { Store } from '@arkhe/server/dist/store.js';
+import { formatVerdictMarkdown } from './format.js';
 
 const repoRoot = fileURLToPath(new URL('../../..', import.meta.url));
 const mcpEntry = fileURLToPath(new URL('./index.js', import.meta.url));
@@ -195,4 +196,67 @@ test('MCP stdio：第 5 问抽到金额后支持用户回复“确认”，以�
   } finally {
     await h.close();
   }
+});
+
+test('formatVerdictMarkdown：存在 order.audience 时展示人群模拟小节（含意愿区间、价格区间与黄牌）', () => {
+  const md = formatVerdictMarkdown(
+    {
+      id: 's-aud',
+      edition: 'executive',
+      locale: 'zh-CN',
+      idea: '写字楼咖啡月卡',
+      questions: [],
+      answers: [],
+      stopLossCny: 20000,
+      owner: '林舟',
+      state: 'issued',
+      source: 'mcp',
+      grill: { clarity: 1, nextQuestion: null, blockers: [], blockerCodes: [] },
+    },
+    {
+      sessionId: 's-aud',
+      verdict: 'pilot',
+      quant: null,
+      stopLossCny: 20000,
+      owner: '林舟',
+      reviewDates: { t30: '2027-01-13', t90: '2027-03-14' },
+      dissents: [],
+      predictions: [],
+      snapshotHash: 'abcdef1234567890',
+      audience: {
+        mode: 'simulate',
+        simulated: true,
+        label: '模拟，非实证',
+        sampleSize: 60,
+        inMarketCount: 45,
+        intentDist: { certain: 12, probable: 18, maybe: 10, unlikely: 5, never: 15, total: 60 },
+        willingness: { lower: 0.11, upper: 0.22, k: 0.5, calibrationN: 0, calibratedLabel: '经验初值（未校准）' },
+        priceRange: { pmc: 15, pme: 32, opp: 22, currency: 'CNY' },
+        topAlternatives: ['门店咖啡'],
+        topTrustBlockers: ['口味'],
+        warnings: [{ code: 'reason_echo', message: '受访者理由雷同度偏高' }],
+        resampled: true,
+        deepDives: [],
+        sources: [],
+      },
+    },
+    {
+      sessionId: 's-aud',
+      path: ['grilling', 'issued'],
+      rounds: 1,
+      echoBlocks: 0,
+      rewrites: 0,
+      failedGates: 0,
+      vetoes: [],
+      flipThresholds: [],
+      dissents: [],
+      conclusion: [{ sentence: '可以先小规模试。', utteranceIds: ['ceo@1'] }],
+      channels: [],
+    },
+    'http://127.0.0.1:8787',
+  );
+  assert.match(md, /## 人群模拟（模拟，非实证）/);
+  assert.match(md, /购买意愿区间：11%–22%/);
+  assert.match(md, /可接受价格区间：15–32 CNY（最优价 22 CNY）/);
+  assert.match(md, /黄牌提示：受访者理由雷同度偏高/);
 });

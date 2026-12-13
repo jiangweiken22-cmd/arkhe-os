@@ -292,6 +292,23 @@ export function formatVerdictMarkdown(
     }
   }
 
+  if (order.audience) {
+    const a = order.audience;
+    const lowPct = Math.round(a.willingness.lower * 100);
+    const highPct = Math.round(a.willingness.upper * 100);
+    lines.push('');
+    lines.push('## 人群模拟（模拟，非实证）');
+    lines.push(`- 购买意愿区间：${lowPct}%–${highPct}%（样本 ${a.sampleSize} 人，${a.willingness.calibratedLabel}）`);
+    if (a.priceRange) {
+      lines.push(`- 可接受价格区间：${a.priceRange.pmc}–${a.priceRange.pme} ${a.priceRange.currency}（最优价 ${a.priceRange.opp} ${a.priceRange.currency}）`);
+    }
+    if (a.warnings.length > 0) {
+      for (const w of a.warnings) {
+        lines.push(`- 黄牌提示：${w.message}`);
+      }
+    }
+  }
+
   lines.push('');
   lines.push('## 复盘与存证');
   lines.push(`- 负责人：${order.owner}`);

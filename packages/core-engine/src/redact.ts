@@ -28,3 +28,55 @@ export function redact(text: string): { text: string; map: Record<string, string
 export function restore(text: string, map: Record<string, string>): string {
   return text.replace(/\[(?:EMAIL|ID|PHONE|AMOUNT|ORG|PERSON)_\d+\]/g, ph => map[ph] ?? ph);
 }
+
+export interface SearchQueryInput {
+  industry?: string;
+  cityTier?: string;
+  ageGroup?: string;
+  year?: number | string;
+  reportTypes?: readonly string[];
+}
+
+const PLACEHOLDER_RE = /\[(?:EMAIL|ID|PHONE|AMOUNT|ORG|PERSON)_\d+\]/g;
+const ANONPROP_RE = /\bANON-?PROP(?:[-_]?[A-Za-z0-9]+)*\b/gi;
+const QUOTED_BRAND_RE = /[“"「『《'][^”"」』》']{1,40}[”"」』》']/g;
+const BARE_LARGE_NUM_RE = /(?<!\d)\d{1,3}(?:,\d{3})+(?:\.\d+)?(?!\d)|(?<!\d)\d{4,}(?:\.\d+)?(?!\d)/g;
+
+function cleanOutboundSlot(raw: string | undefined): string {
+  if (!raw) return '';
+  let s = redact(raw).text;
+  s = s.replace(ANONPROP_RE, ' ');
+  s = s.replace(PLACEHOLDER_RE, ' ');
+  s = s.replace(QUOTED_BRAND_RE, ' ');
+  s = s.replace(BARE_LARGE_NUM_RE, ' ');
+  return s.replace(/[¥￥$]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function cleanYearSlot(raw: number | string | undefined): string {
+  if (raw === undefined) return '';
+  const m = String(raw).match(/\b(199\d|20[0-9]\d)\b/);
+  return m ? m[1] : '';
+}
+
+/**
+ * 单向公开检索脱敏：只接受结构化槽位（行业词、城市层级、年龄段、年份、报告类型），
+ * 叠加 redact() 及 ANONPROP、占位符、引号品牌词、4 位以上裸数字剥离，确保商业敏感信息绝不外发。
+ */
+export function buildSearchQueries(input: SearchQueryInput): string[] {
+  const industry = cleanOutboundSlot(input.industry);
+  const cityTier = cleanOutboundSlot(input.cityTier);
+  const ageGroup = cleanOutboundSlot(input.ageGroup);
+  const year = cleanYearSlot(input.year);
+  const types = (input.reportTypes?.length ? input.reportTypes : ['统计年鉴', '行业报告', '消费意愿'])
+    .map(cleanOutboundSlot)
+    .filter(Boolean);
+
+  if (!industry && !cityTier && !ageGroup) return [];
+  const core = [year, cityTier, ageGroup, industry].filter(Boolean).join(' ');
+  const out = new Set<string>();
+  for (const rt of types) {
+    const q = [core, rt].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+    if (q) out.add(q);
+  }
+  return [...out];
+}

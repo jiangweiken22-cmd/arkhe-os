@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import type { SeatCallRequest, SeatId, SeatSpec, ServerEvent } from '@arkhe/shared-contracts';
+import type { AudiencePanelSummary, EvidenceRef, Prediction, SeatCallRequest, SeatId, SeatSpec, ServerEvent } from '@arkhe/shared-contracts';
 import { initOrchestration, step, type Orchestration, type OrchestrationInput } from './orchestrator.js';
 
 interface Fixture {
@@ -17,12 +17,27 @@ const fixtures: Fixture[] = ['golden', 'adversarial'].flatMap(d =>
 const NOW = Date.UTC(2026, 11, 13);
 
 /** 脚本化驱动：按 `${seat}:${round}:${attempt}` 回放；suspendAt 命中的那次调用报全通道 open，随后 resume */
-function drive(f: Fixture, opts: { suspendAt?: string; seats?: SeatSpec[] } = {}) {
+function drive(
+  f: Fixture,
+  opts: {
+    suspendAt?: string;
+    seats?: SeatSpec[];
+    audience?: AudiencePanelSummary;
+    audiencePredictions?: Prediction<SeatId>[];
+    audienceEvidence?: EvidenceRef[];
+  } = {},
+) {
   let s: Orchestration = initOrchestration({ sessionId: `S-${f.id}`, edition: f.edition, locale: f.locale, idea: f.idea, stopLossCny: f.stopLossCny, owner: f.owner, grillAnswers: f.grillAnswers, seats: opts.seats });
   const events: ServerEvent<SeatId>[] = [];
   const reqs: SeatCallRequest<SeatId>[] = [];
   let t = NOW, suspended = false;
-  const queue: OrchestrationInput[] = [{ type: 'start', now: t }];
+  const queue: OrchestrationInput[] = [{
+    type: 'start',
+    now: t,
+    ...(opts.audience ? { audience: opts.audience } : {}),
+    ...(opts.audiencePredictions ? { audiencePredictions: opts.audiencePredictions } : {}),
+    ...(opts.audienceEvidence ? { audienceEvidence: opts.audienceEvidence } : {}),
+  }];
   for (let guard = 0; queue.length; guard++) {
     assert.ok(guard < 500, '驱动死循环');
     const r = step(s, queue.shift()!);
@@ -292,4 +307,56 @@ test('M1.7 列席顾问编排：并行调用、越权重写、反对票进不同
   // 列席顾问反对票进入不同意见，且无权触发 veto
   assert.equal(res.s.audit!.vetoes.length, 0);
   assert.ok(res.s.order!.dissents.some(d => d.seat === 'guest:pricing'));
+});
+
+test('M1.7 目标人群模拟注入：mode=off 事件逐字节兼容，开启后发 audience.panel、注入 ceo/cost_analyst 并落 verdict/audit', () => {
+  const f = fixtures.find(x => x.id === 'golden-01-go')!;
+  const offRun = drive(f);
+  assert.equal(offRun.events.some(e => e.type === 'audience.panel'), false);
+  assert.equal('audience' in offRun.s.order!, false);
+  assert.equal('evidence' in offRun.s.audit!, false);
+
+  const panel: AudiencePanelSummary = {
+    mode: 'simulate',
+    simulated: true,
+    label: '模拟，非实证',
+    sampleSize: 60,
+    inMarketCount: 45,
+    intentDist: { certain: 10, probable: 15, maybe: 12, unlikely: 8, never: 15, total: 60 },
+    willingness: { lower: 0.0938, upper: 0.1875, k: 0.5, calibrationN: 0, calibratedLabel: '经验初值（未校准）' },
+    priceRange: { pmc: 15, pme: 32, opp: 22, currency: 'CNY' },
+    topAlternatives: ['连锁门店'],
+    topTrustBlockers: ['担心口感不稳定'],
+    warnings: [],
+    resampled: false,
+    deepDives: [],
+    sources: [],
+  };
+  const pred: Prediction<SeatId> = {
+    id: `S-${f.id}:audience-48h:0`,
+    sessionId: `S-${f.id}`,
+    statement: '48 小时预售页真实转化率 ≥ 9%（模拟，非实证）',
+    prob: 0.0938,
+    lockedAt: NOW,
+    dueAt: NOW + 48 * 3_600_000,
+  };
+  const evRef: EvidenceRef = {
+    id: 'audience:test',
+    kind: 'audience_simulation',
+    summary: '目标人群模拟（模拟，非实证，N=60）',
+    simulated: true,
+    detailPath: '.arkhe/audience/S-golden-01-go.json',
+  };
+
+  const simRun = drive(f, { audience: panel, audiencePredictions: [pred], audienceEvidence: [evRef] });
+  assert.equal(simRun.events[0].type, 'audience.panel');
+  const ceoReq = simRun.reqs.find(r => r.seat === 'ceo');
+  const costReq = simRun.reqs.find(r => r.seat === 'cost_analyst');
+  const hrdReq = simRun.reqs.find(r => r.seat === 'hrd');
+  assert.ok(ceoReq?.prompt.includes('模拟，非实证'));
+  assert.ok(costReq?.prompt.includes('模拟，非实证'));
+  assert.ok(!hrdReq?.prompt.includes('人群模拟证据'));
+  assert.deepEqual(simRun.s.order!.audience, panel);
+  assert.ok(simRun.s.order!.predictions.some(p => p.id === pred.id));
+  assert.deepEqual(simRun.s.audit!.evidence, [evRef]);
 });

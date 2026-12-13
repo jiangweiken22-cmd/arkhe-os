@@ -128,6 +128,20 @@ test('Router：同一通道并发 3 个调用，最大在途 2', async () => {
   assert.equal(cli.calls, 3);
 });
 
+test('Router.rawCall：独立 limiter(4) 并发，不改变席位 limiter(2)', async () => {
+  const dsh = new FakeChannel('dsh');
+  let open!: () => void;
+  dsh.gate = new Promise((r) => (open = r));
+  const r = new Router(new Map<ChannelId, SeatChannel>([['dsh', dsh]]), [{ ...binding, primary: 'dsh', fallbacks: [] }], () => 0);
+  const all = Promise.all([1, 2, 3, 4, 5, 6].map(() => r.rawCall('dsh', { system: 'S', prompt: 'P' }, sig())));
+  await new Promise((res) => setImmediate(res));
+  assert.equal(dsh.inFlight, 4);
+  open();
+  assert.equal((await all).length, 6);
+  assert.equal(dsh.maxInFlight, 4);
+  assert.deepEqual(r.availableChannelIds(), ['dsh']);
+});
+
 function fakeBin(body: string) {
   const p = join(mkdtempSync(join(tmpdir(), 'seat-rt-')), 'claude');
   writeFileSync(p, `#!/usr/bin/env node\n${body}\n`);

@@ -6,7 +6,14 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'no
 import { extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { AddressInfo } from 'node:net';
-import { evaluateProblemCharter, isValidDedicatedOwner, validateSeatModelBinding } from '@arkhe/core-engine';
+import {
+  deriveAudienceDraft,
+  evaluateProblemCharter,
+  isValidDedicatedOwner,
+  redact,
+  simulateAudience,
+  validateSeatModelBinding,
+} from '@arkhe/core-engine';
 import { initOrchestration, step, type OrchestrationInput } from '@arkhe/core-engine/orchestrator';
 import {
   CORE_SEATS,
@@ -14,13 +21,20 @@ import {
   isCoreSeat,
   isGuestSeat,
   MAX_GUEST_SEATS,
+  type AudienceDraft,
+  type AudienceMode,
+  type AudiencePanelSummary,
+  type AudienceSegment,
   type ChannelBinding,
   type ChannelId,
   type CoreSeat,
   type Edition,
+  type EvidenceRef,
   type GuestId,
   type Locale,
   type PersonaCard,
+  type PersonaSample,
+  type Prediction,
   type SeatCallRequest,
   type SeatChannel,
   type SeatId,
@@ -55,6 +69,8 @@ export const DEFAULT_BINDINGS: ChannelBinding[] = SEATS.map(role => ({
 
 class HttpError extends Error { constructor(readonly status: number, message: string) { super(message); } }
 
+const AUDIENCE_MODES: readonly AudienceMode[] = ['off', 'draft', 'simulate'];
+
 export interface AppOptions {
   store: Store; router: Router; token: string;
   bindings?: ChannelBinding[]; now?: () => number;
@@ -62,6 +78,12 @@ export interface AppOptions {
   origins?: string[];
   /** 在 / 托管的前端构建产物目录（apps/workbench/dist） */
   staticDir?: string;
+  /** 60 人模拟明细落盘目录（默认 .arkhe/audience，绝不写进 docs/） */
+  audienceDir?: string;
+  /** 人群模拟超时毫秒数（默认 90s） */
+  audienceTimeoutMs?: number;
+  /** 测试可注入自定义模拟实现 */
+  audienceSimulator?: typeof simulateAudience;
 }
 
 const MIME: Record<string, string> = {
@@ -88,6 +110,9 @@ export function createApp(o: AppOptions): Server {
   const bindings = o.bindings ?? DEFAULT_BINDINGS;
   const now = o.now ?? Date.now;
   const origins = new Set(o.origins ?? ['http://localhost:5178', 'http://127.0.0.1:5178']);
+  const audienceDir = o.audienceDir ?? '.arkhe/audience';
+  const audienceTimeoutMs = o.audienceTimeoutMs ?? 90_000;
+  const runAudienceSim = o.audienceSimulator ?? simulateAudience;
   const subs = new Map<string, Set<(id: number | null, ev: ServerEvent<SeatId>) => void>>();
   const abort = new AbortController();
 
@@ -136,6 +161,86 @@ export function createApp(o: AppOptions): Server {
     }
   }
 
+  async function startWithAudienceSimulation(r: SessionRow) {
+    const draft = r.audience ?? deriveAudienceDraft({ idea: r.idea, answer1: r.answers[0] ?? '', locale: r.locale, edition: r.edition });
+    const cal = store.getAudienceCalibration('global');
+    const available = router.availableChannelIds().filter((id): id is 'dsh' | 'claude-cli' => id === 'dsh' || id === 'claude-cli');
+    const channels: readonly ('dsh' | 'claude-cli')[] = available.length ? available : ['claude-cli'];
+    const simSignal = AbortSignal.any([abort.signal, AbortSignal.timeout(audienceTimeoutMs)]);
+    let panel: AudiencePanelSummary | null = null;
+    let audiencePredictions: Prediction<SeatId>[] = [];
+    let audienceEvidence: EvidenceRef[] = [];
+
+    try {
+      const seed = seedFromString(r.id);
+      const res = await runAudienceSim(
+        {
+          sessionId: r.id,
+          proposal: [r.idea, ...r.answers].join('\n'),
+          locale: r.locale,
+          edition: r.edition,
+          sampleSize: 60,
+          seed,
+          segments: draft.segments,
+          fermi: draft.fermi,
+          calibrationK: cal.k,
+          calibrationN: cal.n,
+        },
+        {
+          now,
+          signal: simSignal,
+          availableChannels: channels,
+          callBatch: async ({ channel, system, prompt, signal }) => {
+            const target: ChannelId = available.includes(channel) ? channel : channels[0];
+            const out = await router.rawCall(target, { sessionId: r.id, system, prompt, timeoutMs: audienceTimeoutMs }, signal);
+            return out.text;
+          },
+        },
+      );
+      // 完整 60 人明细落盘至运行时目录 .arkhe/audience/<sessionId>.json（绝不写进 docs/）
+      mkdirSync(audienceDir, { recursive: true, mode: 0o700 });
+      const detailPath = join(audienceDir, `${r.id}.json`);
+      writeFileSync(detailPath, JSON.stringify({
+        sessionId: r.id,
+        generatedAt: now(),
+        summary: res.summary,
+        samples: res.samples,
+        importedSamples: draft.importedSamples ?? [],
+      }, null, 2), { mode: 0o600 });
+      panel = { ...res.summary, detailPath };
+      audiencePredictions = res.predictions;
+      audienceEvidence = res.evidence.map((ev) => ({ ...ev, detailPath }));
+    } catch (e: any) {
+      if (abort.signal.aborted) return;
+      // 90s 超时或通道失败安全降级：不阻塞主推演
+      panel = {
+        mode: 'simulate',
+        simulated: true,
+        label: '模拟，非实证',
+        sampleSize: 0,
+        inMarketCount: 0,
+        intentDist: { certain: 0, probable: 0, maybe: 0, unlikely: 0, never: 0, total: 0 },
+        willingness: { lower: 0, upper: 0, k: cal.k, calibrationN: cal.n, calibratedLabel: cal.n > 0 ? `已校准 ${cal.n} 次` : '经验初值（未校准）' },
+        priceRange: null,
+        topAlternatives: [],
+        topTrustBlockers: [],
+        warnings: [{ code: 'timeout_degraded', message: `人群模拟超时或失败已安全降级：${String(e?.message ?? e).slice(0, 120)}` }],
+        resampled: false,
+        deepDives: [],
+        sources: [],
+      };
+    }
+
+    if (abort.signal.aborted) return;
+    drive(r.id, {
+      type: 'start',
+      now: now(),
+      audience: panel,
+      audiencePredictions,
+      audienceEvidence,
+    });
+  }
+
   function grillStatus(r: SessionRow) {
     const questions = GRILL.map((q, i) => ({ id: `g${i + 1}`, layer: 1 as const, weight: 20, prompt: { executive: q, spark: q }, answer: r.answers[i] }));
     const c = evaluateProblemCharter(r.idea, questions, r.stopLossCny, r.owner, r.locale);
@@ -179,6 +284,7 @@ export function createApp(o: AppOptions): Server {
         state: r.orch?.state ?? 'grilling',
         source: r.source,
         seats: r.seats,
+        audience: r.audience,
         grill: grillStatus(r),
       });
     }
@@ -207,6 +313,44 @@ export function createApp(o: AppOptions): Server {
       store.saveGrill(r.id, r.answers, r.stopLossCny, r.owner, now());
       return json(200, grillStatus(r));
     }
+    if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/audience$/))) {
+      const b = await body(req);
+      const r = session(g[1]);
+      if (r.orch) throw new HttpError(409, 'audience config locked: session already running');
+      const mode: AudienceMode = b.mode === undefined ? (r.audience?.mode ?? 'off') : b.mode;
+      if (!AUDIENCE_MODES.includes(mode)) throw new HttpError(400, 'audience mode must be off | draft | simulate');
+      if (mode === 'off') {
+        const offDraft: AudienceDraft = { mode: 'off', summary: '', segments: [], fermi: [], estimated: true };
+        store.saveAudience(r.id, offDraft, now());
+        return json(200, offDraft);
+      }
+      const base = r.audience && r.audience.segments.length
+        ? r.audience
+        : deriveAudienceDraft({ idea: r.idea, answer1: r.answers[0] ?? '', locale: r.locale, edition: r.edition });
+      const nextDraft = mergeAudienceDraft(base, mode, b.draft, b.importedSamples);
+      store.saveAudience(r.id, nextDraft, now());
+      return json(200, nextDraft);
+    }
+    if (req.method === 'GET' && url.pathname === '/api/audience/calibration') {
+      const scope = url.searchParams.get('scope') || 'global';
+      return json(200, store.getAudienceCalibration(scope));
+    }
+    if (req.method === 'POST' && url.pathname === '/api/audience/calibration') {
+      const b = await body(req);
+      const scope = typeof b.scope === 'string' && b.scope.trim() ? b.scope.trim().slice(0, 64) : 'global';
+      const n = Number(b.n);
+      if (!Number.isFinite(n) || n <= 0) throw new HttpError(400, 'n must be a positive number');
+      let kObs: number;
+      if (typeof b.kObs === 'number' && Number.isFinite(b.kObs)) {
+        kObs = b.kObs;
+      } else if (typeof b.observedRate === 'number' && typeof b.predictedUpper === 'number' && b.predictedUpper > 0) {
+        kObs = b.observedRate / b.predictedUpper;
+      } else {
+        throw new HttpError(400, 'provide kObs (0..1) or observedRate + predictedUpper');
+      }
+      if (!Number.isFinite(kObs) || kObs < 0 || kObs > 1) throw new HttpError(400, 'kObs must be within 0..1');
+      return json(200, store.updateAudienceCalibration(kObs, n, scope, now()));
+    }
     if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/run$/))) {
       const r = session(g[1]);
       if (r.orch) throw new HttpError(409, `already ${r.orch.state}`);
@@ -217,7 +361,11 @@ export function createApp(o: AppOptions): Server {
         stopLossCny: r.stopLossCny, owner: r.owner, grillAnswers: r.answers,
         seats: r.seats,
       }), now());
-      drive(r.id, { type: 'start', now: now() });
+      if (r.audience?.mode === 'simulate') {
+        void startWithAudienceSimulation(r);
+      } else {
+        drive(r.id, { type: 'start', now: now() });
+      }
       return json(202, { id: r.id });
     }
     if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/resume$/))) {
@@ -310,6 +458,75 @@ function degradedUserReason(locale: Locale, allDown: boolean): string {
   if (locale === 'en-US') return 'Primary model channel is temporarily unavailable; automatically switched to the backup channel.';
   if (locale === 'zh-TW') return '主模型通道暫時連不上，已自動切到備用通道繼續';
   return '主模型通道暂时连不上，已自动切到备用通道继续';
+}
+
+function seedFromString(s: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function mergeAudienceDraft(
+  base: AudienceDraft,
+  mode: AudienceMode,
+  patch: unknown,
+  importedRaw: unknown,
+): AudienceDraft {
+  const out: AudienceDraft = { ...base, mode };
+  if (patch !== undefined) {
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new HttpError(400, 'draft must be an object');
+    const p = patch as Record<string, any>;
+    if (typeof p.industry === 'string') out.industry = p.industry.trim();
+    if (typeof p.cityTier === 'string') out.cityTier = p.cityTier.trim();
+    if (typeof p.ageGroup === 'string') out.ageGroup = p.ageGroup.trim();
+    if (typeof p.summary === 'string') out.summary = p.summary.trim();
+    if (Array.isArray(p.segments)) {
+      if (!p.segments.length) throw new HttpError(400, 'draft.segments cannot be empty');
+      out.segments = p.segments.map((seg: any, idx: number): AudienceSegment => {
+        if (!seg || typeof seg !== 'object') throw new HttpError(400, `draft.segments[${idx}] invalid`);
+        if (typeof seg.share !== 'number' || !Number.isFinite(seg.share) || seg.share < 0) throw new HttpError(400, `draft.segments[${idx}].share invalid`);
+        return {
+          id: typeof seg.id === 'string' && seg.id.trim() ? seg.id.trim() : `seg-${idx + 1}`,
+          label: typeof seg.label === 'string' && seg.label.trim() ? seg.label.trim() : `细分 ${idx + 1}`,
+          share: seg.share,
+          inMarket: Boolean(seg.inMarket ?? true),
+          ageGroup: typeof seg.ageGroup === 'string' ? seg.ageGroup.trim() : (out.ageGroup ?? '25-40'),
+          cityTier: typeof seg.cityTier === 'string' ? seg.cityTier.trim() : (out.cityTier ?? '一二线城市'),
+          incomeBand: typeof seg.incomeBand === 'string' ? seg.incomeBand.trim() : '中等收入',
+          currentAlternative: typeof seg.currentAlternative === 'string' ? seg.currentAlternative.trim() : '现有替代品',
+          priceSensitivity: seg.priceSensitivity === 'low' || seg.priceSensitivity === 'high' ? seg.priceSensitivity : 'medium',
+          ...(seg.estimated !== undefined ? { estimated: Boolean(seg.estimated) } : {}),
+        };
+      });
+    }
+    if (Array.isArray(p.fermi)) out.fermi = p.fermi;
+    if (typeof p.estimated === 'boolean') out.estimated = p.estimated;
+  }
+  if (importedRaw !== undefined) {
+    if (!Array.isArray(importedRaw)) throw new HttpError(400, 'importedSamples must be an array');
+    out.importedSamples = importedRaw.slice(0, 200).map((item: any, idx: number): PersonaSample => {
+      if (!item || typeof item !== 'object') throw new HttpError(400, `importedSamples[${idx}] invalid`);
+      const cleanStr = (v: unknown) => (typeof v === 'string' ? redact(v.trim()).text : '');
+      return {
+        id: `imp-${idx + 1}`,
+        segmentId: cleanStr(item.segmentId) || 'imported',
+        inMarket: item.inMarket !== false,
+        ageGroup: cleanStr(item.ageGroup) || '未知',
+        cityTier: cleanStr(item.cityTier) || '未知',
+        incomeBand: cleanStr(item.incomeBand) || '未知',
+        currentAlternative: cleanStr(item.currentAlternative) || '未知',
+        priceSensitivity: item.priceSensitivity === 'low' || item.priceSensitivity === 'high' ? item.priceSensitivity : 'medium',
+        ...(item.intent ? { intent: item.intent } : {}),
+        ...(item.reason ? { reason: cleanStr(item.reason) } : {}),
+        ...(item.trustBlocker ? { trustBlocker: cleanStr(item.trustBlocker) } : {}),
+        ...(item.vw ? { vw: item.vw } : {}),
+      };
+    });
+  }
+  return out;
 }
 
 function makeGuestSlug(raw: string | undefined, used: Set<string>, index: number): GuestId {

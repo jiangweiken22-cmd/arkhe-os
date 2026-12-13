@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -554,4 +554,82 @@ test('M1.7 席位契约 API：列席 >3 拒 400、核心席位禁换人设/删�
     assert.ok(v.type === 'verdict');
     assert.ok(v.order.dissents.some(d => (d.seat as string) === 'guest:pricing-coach'));
   } finally { await s.close(); }
+});
+
+test('M1.7 目标人群路由、60 人明细落盘(.arkhe)、校准持久化与超时安全降级', async () => {
+  const f = fixtures.find(x => x.id === 'golden-01-go')!;
+  const audDir = mkdtempSync(join(tmpdir(), 'arkhe-aud-test-'));
+  const tape = new CassetteChannel(f);
+  const dual: SeatChannel = {
+    id: 'claude-cli',
+    call: async (req, model, signal, onDelta) => {
+      if (req.seat === 'guest:audience') {
+        const ids = [...req.prompt.matchAll(/- (p-\d+):/g)].map((m) => m[1]);
+        const intents = ['certain', 'probable', 'maybe', 'unlikely', 'never'];
+        return {
+          channel: 'claude-cli',
+          model,
+          latencyMs: 1,
+          text: JSON.stringify(ids.map((id, i) => ({
+            id,
+            intent: intents[i % 5],
+            reason: `受访者${id}基于日常消费习惯和价格区间独立评估维度${i * 11}`,
+            trustBlocker: '口味稳定性',
+            switchingCost: '更换门店不便',
+            vw: { tooCheap: 10 + i, bargain: 18 + i, expensive: 30 + i, tooExpensive: 45 + i },
+          }))),
+        };
+      }
+      return tape.call(req, model, signal, onDelta);
+    },
+  };
+  const s = await boot(dual, new Store(), { audienceDir: audDir });
+  try {
+    // 1) 校准接口读写与贝叶斯更新
+    const cal0 = await s.api('GET', '/api/audience/calibration');
+    assert.equal(cal0.status, 200);
+    assert.equal(cal0.body.k, 0.5);
+    assert.equal(cal0.body.n, 0);
+    const cal1 = await s.api('POST', '/api/audience/calibration', { kObs: 0.3, n: 20 });
+    assert.equal(cal1.status, 200);
+    assert.ok(Math.abs(cal1.body.k - 0.4) < 1e-9);
+    assert.equal(cal1.body.n, 20);
+    assert.equal((await s.api('POST', '/api/audience/calibration', { kObs: 1.5, n: 10 })).status, 400);
+
+    // 2) 创建会话 → 设 draft + 导入脱敏样本 → 切 simulate → 开跑落盘
+    const id = await s.open(f);
+    const drafted = await s.api('POST', `/api/sessions/${id}/audience`, {
+      mode: 'draft',
+      importedSamples: [{ ageGroup: '25-35', reason: '王总说预算 50万元 太贵', intent: 'unlikely' }],
+    });
+    assert.equal(drafted.status, 200);
+    assert.equal(drafted.body.mode, 'draft');
+    assert.ok(!drafted.body.importedSamples[0].reason.includes('王总'));
+    assert.ok(!drafted.body.importedSamples[0].reason.includes('50万元'));
+
+    const enabled = await s.api('POST', `/api/sessions/${id}/audience`, { mode: 'simulate' });
+    assert.equal(enabled.status, 200);
+    assert.equal(enabled.body.mode, 'simulate');
+
+    assert.equal((await s.api('POST', `/api/sessions/${id}/run`)).status, 202);
+    // 开跑后禁止修改 audience
+    assert.equal((await s.api('POST', `/api/sessions/${id}/audience`, { mode: 'off' })).status, 409);
+
+    const evs = (await s.events(id, e => e.type === 'verdict')).map(([, e]) => e);
+    const panelEv = evs.find(e => e.type === 'audience.panel');
+    assert.ok(panelEv && panelEv.type === 'audience.panel');
+    assert.equal(panelEv.panel.sampleSize, 60);
+    assert.ok(panelEv.panel.willingness.calibrationN === 20);
+    const detailFile = join(audDir, `${id}.json`);
+    assert.ok(existsSync(detailFile), '60 人明细应落盘至 audienceDir');
+    const detailJson = JSON.parse(readFileSync(detailFile, 'utf8'));
+    assert.equal(detailJson.samples.length, 60);
+    const v = evs.at(-1)!;
+    assert.ok(v.type === 'verdict');
+    assert.equal(v.order.audience?.sampleSize, 60);
+    assert.ok(v.audit.evidence?.some(e => e.kind === 'audience_simulation' && e.detailPath === detailFile));
+  } finally {
+    await s.close();
+    rmSync(audDir, { recursive: true, force: true });
+  }
 });

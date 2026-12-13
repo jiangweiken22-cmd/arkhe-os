@@ -221,6 +221,8 @@ export const MODEL_CHANNEL: Partial<Record<SeatModelId, ChannelId>> = {
 export class Router {
   private breakers = new Map<ChannelId, Breaker>();
   private limits = new Map<ChannelId, ReturnType<typeof limiter>>();
+  /** 目标人群批量扮演独立并发闸：每通道并发 4（保持席位通道 limiter(2) 不动）。 */
+  private audienceLimits = new Map<ChannelId, ReturnType<typeof limiter>>();
 
   /** ChannelBinding.model 只对应 primary；fallback 通道的模型取 fallbackModels[id]。 */
   constructor(
@@ -239,7 +241,37 @@ export class Router {
     for (const id of channels.keys()) {
       this.breakers.set(id, new Breaker(id, now()));
       this.limits.set(id, limiter(2));
+      this.audienceLimits.set(id, limiter(4));
     }
+  }
+
+  availableChannelIds(): ChannelId[] {
+    return [...this.channels.keys()];
+  }
+
+  /**
+   * 供目标人群批量扮演使用的直连通道调用：使用独立的 limiter(4)，不挤占席位通道 limiter(2)。
+   */
+  async rawCall(
+    channelId: ChannelId,
+    req: { sessionId?: string; system: string; prompt: string; model?: string; timeoutMs?: number },
+    signal: AbortSignal,
+  ): Promise<SeatCallResult> {
+    const ch = this.channels.get(channelId);
+    const lim = this.audienceLimits.get(channelId);
+    if (!ch || !lim) throw new ChannelError('exit', `rawCall: channel ${channelId} not registered`);
+    const model = req.model ?? this.fallbackModels[channelId] ?? 'deepseek-account/deepseek-flash';
+    const timeoutMs = req.timeoutMs ?? 60_000;
+    const synthReq: SeatCallRequest = {
+      sessionId: req.sessionId ?? 'audience',
+      seat: 'guest:audience',
+      anonProposalId: 'ANON-PROP-AUDIENCE',
+      system: req.system,
+      prompt: req.prompt,
+      round: 1,
+      attempt: 0,
+    };
+    return lim(() => ch.call(synthReq, model, AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])));
   }
 
   /** 每次都从 primary 开始试（breaker 放行即可），所以主通道恢复后自动切回。 */

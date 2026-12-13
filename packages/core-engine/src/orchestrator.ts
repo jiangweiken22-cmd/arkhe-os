@@ -2,10 +2,12 @@
 import { createHash } from 'node:crypto';
 import {
   dutyOf, isCoreSeat, isGuestSeat, seatDisplayName, verdictDisplayName,
-  type AuditReport, type CashflowProjection, type ChannelId, type CoreSeat, type Edition, type Factor, type Locale,
-  type Prediction, type QuantResult, type Regime, type SeatCallRequest, type SeatCallResult, type SeatId,
-  type SeatModelId, type SeatSpec, type SeatUtterance, type ServerEvent, type SessionState, type Verdict, type VerdictOrder,
+  type AudiencePanelSummary, type AuditReport, type CashflowProjection, type ChannelId, type CoreSeat, type Edition,
+  type EvidenceRef, type Factor, type Locale, type Prediction, type QuantResult, type Regime, type SeatCallRequest,
+  type SeatCallResult, type SeatId, type SeatModelId, type SeatSpec, type SeatUtterance, type ServerEvent,
+  type SessionState, type Verdict, type VerdictOrder,
 } from '@arkhe/shared-contracts';
+import { formatAudienceBrief } from './audience.js';
 import { CHAIN_ORDER, FACTOR_KEYS, PARALLEL_SEATS, extractJson, runGates, type SeatReply } from './gates.js';
 import { maskFounderProposal } from './integrityGateway.js';
 import { ECHO_MAX, quantScore, quarterKelly, strategicSharpe, toVerdict } from './kernel.js';
@@ -16,7 +18,13 @@ import { redact, restore } from './redact.js';
 export type Effect = { kind: 'call_seat'; req: SeatCallRequest<SeatId> } | { kind: 'emit'; event: ServerEvent<SeatId> };
 
 export type OrchestrationInput =
-  | { type: 'start'; now: number }
+  | {
+    type: 'start';
+    now: number;
+    audience?: AudiencePanelSummary | null;
+    audiencePredictions?: readonly Prediction<SeatId>[];
+    audienceEvidence?: readonly EvidenceRef[];
+  }
   | { type: 'seat_result'; seat: SeatId; round: 1 | 2; attempt: 0 | 1 | 2; result: SeatCallResult; degradedFrom?: ChannelId | SeatModelId; now: number }
   | { type: 'seat_failed'; seat: SeatId; round: 1 | 2; attempt: 0 | 1 | 2; reason: string; allChannelsOpen: boolean; now: number }
   | { type: 'resume'; now: number };
@@ -31,6 +39,9 @@ export interface Orchestration {
   idea: string; context: string[]; anonId: `ANON-PROP-${string}` | null; proposal: string;
   stopLossCny: number; owner: string;
   seats?: SeatSpec[];
+  audience?: AudiencePanelSummary | null;
+  audiencePredictions?: Prediction<SeatId>[];
+  audienceEvidence?: EvidenceRef[];
   round: 1 | 2; seq: number;
   /** 本轮进度：0..3 = CHAIN_ORDER 下标，4 = 四专席（及列席顾问）并行 */
   phase: number;
@@ -51,12 +62,18 @@ export function initOrchestration(p: {
   sessionId: string; edition: Edition; locale: Locale; idea: string;
   stopLossCny: number; owner: string; grillAnswers?: readonly string[];
   seats?: readonly SeatSpec[];
+  audience?: AudiencePanelSummary | null;
+  audiencePredictions?: readonly Prediction<SeatId>[];
+  audienceEvidence?: readonly EvidenceRef[];
 }): Orchestration {
   return {
     sessionId: p.sessionId, edition: p.edition, locale: p.locale, state: 'grilling', path: ['grilling'],
     idea: p.idea, context: [...(p.grillAnswers ?? [])], anonId: null, proposal: '',
     stopLossCny: p.stopLossCny, owner: p.owner,
     ...(p.seats?.length ? { seats: p.seats.map(s => ({ ...s, ...(s.persona ? { persona: { ...s.persona } } : {}), ...(s.model ? { model: { ...s.model } } : {}) })) } : {}),
+    ...(p.audience ? { audience: structuredClone(p.audience) } : {}),
+    ...(p.audiencePredictions?.length ? { audiencePredictions: p.audiencePredictions.map(x => ({ ...x })) } : {}),
+    ...(p.audienceEvidence?.length ? { audienceEvidence: structuredClone([...p.audienceEvidence]) } : {}),
     round: 1, seq: 0, phase: 0, subQuestions: [],
     utterances: [], replies: {}, pending: {}, suspended: null,
     counters: { rewrites: 0, failedGates: 0, echoBlocks: 0 }, channels: [],
@@ -101,7 +118,13 @@ class Ctx {
     const s = this.s;
     const prior = s.utterances.filter(u => u.gate.passed)
       .map(({ id, seat, stance, claim, flipCondition }) => ({ id, seat, stance, claim, flipCondition }));
-    this.call(seat, 0, { anonId: s.anonId!, proposal: s.proposal, subQuestions: s.subQuestions, prior, round: s.round, ...(extra ? { extra } : {}) });
+    const parts: string[] = [];
+    if (extra) parts.push(extra);
+    if (s.audience && (seat === 'ceo' || seat === 'cost_analyst')) {
+      parts.push(formatAudienceBrief(s.audience));
+    }
+    const mergedExtra = parts.length ? parts.join('\n') : undefined;
+    this.call(seat, 0, { anonId: s.anonId!, proposal: s.proposal, subQuestions: s.subQuestions, prior, round: s.round, ...(mergedExtra ? { extra: mergedExtra } : {}) });
   }
 }
 
@@ -112,6 +135,10 @@ export function step(s0: Orchestration, input: OrchestrationInput): { next: Orch
 
   if (input.type === 'start') {
     if (s.state !== 'grilling') return reject('bad_input', `start 只能在 grilling 状态调用，当前 ${s.state}`);
+    if (input.audience !== undefined) s.audience = input.audience ? structuredClone(input.audience) : null;
+    if (input.audiencePredictions?.length) s.audiencePredictions = input.audiencePredictions.map(x => ({ ...x }));
+    if (input.audienceEvidence?.length) s.audienceEvidence = structuredClone([...input.audienceEvidence]);
+    if (s.audience) c.emit({ type: 'audience.panel', panel: s.audience });
     c.go('anonymizing');
     const m = maskFounderProposal(s.idea);
     s.anonId = m.anonymousMaskId as `ANON-PROP-${string}`;
@@ -347,10 +374,13 @@ function finish(c: Ctx, stewardText: string | null, redactMap: Record<string, st
       return positive ? u.stance === 'oppose' : u.stance === 'support' && !dutyOf(u.seat).veto;
     })
     .map(u => ({ seat: u.seat, claim: u.claim, utteranceId: u.id }));
-  s.predictions = passed.flatMap(u => (s.replies[u.id]?.predictions ?? []).map((p, i): Prediction<SeatId> => ({
-    id: `${s.sessionId}:${u.id}:${i}`, sessionId: s.sessionId, seat: u.seat, statement: p.statement, prob: p.prob,
-    lockedAt: c.now, dueAt: c.now + p.dueDays * DAY,
-  })));
+  s.predictions = [
+    ...passed.flatMap(u => (s.replies[u.id]?.predictions ?? []).map((p, i): Prediction<SeatId> => ({
+      id: `${s.sessionId}:${u.id}:${i}`, sessionId: s.sessionId, seat: u.seat, statement: p.statement, prob: p.prob,
+      lockedAt: c.now, dueAt: c.now + p.dueDays * DAY,
+    }))),
+    ...(s.audiencePredictions ?? []).map(p => ({ ...p, sessionId: s.sessionId })),
+  ];
 
   let cashflow: CashflowProjection | null = null;
   for (let i = passed.length - 1; i >= 0; i--) {
@@ -377,14 +407,20 @@ function finish(c: Ctx, stewardText: string | null, redactMap: Record<string, st
     dissents, conclusion, channels: s.channels,
     stopLossCny: s.stopLossCny,
     cashflow,
+    ...(s.audienceEvidence?.length ? { evidence: s.audienceEvidence } : {}),
   };
   const iso = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+  const hashPayload = {
+    verdict, quant: s.quant, cashflow, utterances: s.utterances, predictions: s.predictions,
+    ...(s.audience ? { audience: s.audience } : {}),
+  };
   const order: VerdictOrder<SeatId> = {
     sessionId: s.sessionId, verdict, quant: s.quant, stopLossCny: s.stopLossCny, owner: s.owner,
     reviewDates: { t30: iso(c.now + 30 * DAY), t90: iso(c.now + 90 * DAY) },
     dissents, predictions: s.predictions,
-    snapshotHash: createHash('sha256').update(canon({ verdict, quant: s.quant, cashflow, utterances: s.utterances, predictions: s.predictions })).digest('hex'),
+    snapshotHash: createHash('sha256').update(canon(hashPayload)).digest('hex'),
     cashflow,
+    ...(s.audience ? { audience: s.audience } : {}),
   };
   s.audit = audit; s.order = order;
   c.emit({ type: 'verdict', order, audit });

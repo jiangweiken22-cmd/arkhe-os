@@ -1,9 +1,11 @@
 // SQLite 持久化（node:sqlite，无第三方依赖）。事件只追加；裁决后会话快照冻结；预测锁定后不可改。
 import { DatabaseSync } from 'node:sqlite';
+import { calibrateK, DEFAULT_CALIBRATION_K } from '@arkhe/core-engine';
 import type { Orchestration } from '@arkhe/core-engine/orchestrator';
 import {
   defaultCoreSeats,
-  type Edition, type Locale, type Prediction, type SeatId, type SeatSpec, type ServerEvent, type SessionSource, type SessionState, type Verdict,
+  type AudienceDraft, type Edition, type Locale, type Prediction, type SeatId, type SeatSpec, type ServerEvent,
+  type SessionSource, type SessionState, type Verdict,
 } from '@arkhe/shared-contracts';
 import type { SeatModelChoice } from '@arkhe/seat-runtime';
 
@@ -16,6 +18,15 @@ export interface SessionRow {
   source: SessionSource;
   /** 本次会话的完整席位定义（9 核心席位 + 0..3 列席顾问） */
   seats: SeatSpec[];
+  /** 目标人群模拟配置（默认 null 即 mode='off'） */
+  audience: AudienceDraft | null;
+}
+
+export interface AudienceCalibrationRow {
+  scope: string;
+  k: number;
+  n: number;
+  updatedAt: number;
 }
 
 export interface SessionSummary {
@@ -32,7 +43,8 @@ CREATE TABLE IF NOT EXISTS sessions(
   id TEXT PRIMARY KEY, edition TEXT NOT NULL, locale TEXT NOT NULL, idea TEXT NOT NULL,
   stop_loss REAL NOT NULL DEFAULT 0, owner TEXT NOT NULL DEFAULT '', answers TEXT NOT NULL DEFAULT '[]',
   state TEXT NOT NULL DEFAULT 'grilling', orch TEXT, seat_models TEXT NOT NULL DEFAULT '{}',
-  updated_at INTEGER NOT NULL DEFAULT 0, source TEXT NOT NULL DEFAULT 'web', seats TEXT NOT NULL DEFAULT '[]');
+  updated_at INTEGER NOT NULL DEFAULT 0, source TEXT NOT NULL DEFAULT 'web', seats TEXT NOT NULL DEFAULT '[]',
+  audience TEXT);
 CREATE TRIGGER IF NOT EXISTS sessions_frozen BEFORE UPDATE ON sessions WHEN OLD.state = 'issued'
   BEGIN SELECT RAISE(ABORT, 'session issued: snapshot frozen'); END;
 CREATE TABLE IF NOT EXISTS events(session_id TEXT NOT NULL, id INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(session_id, id));
@@ -43,6 +55,9 @@ CREATE TABLE IF NOT EXISTS predictions(
   locked_at INTEGER NOT NULL, due_at INTEGER NOT NULL, outcome INTEGER, resolved_at INTEGER);
 CREATE TRIGGER IF NOT EXISTS predictions_locked BEFORE UPDATE OF prob, statement, locked_at, due_at ON predictions
   BEGIN SELECT RAISE(ABORT, 'prediction locked'); END;
+CREATE TABLE IF NOT EXISTS audience_calibration(
+  scope TEXT PRIMARY KEY, k REAL NOT NULL, n INTEGER NOT NULL, updated_at INTEGER NOT NULL DEFAULT 0);
+INSERT OR IGNORE INTO audience_calibration(scope, k, n, updated_at) VALUES ('global', 0.5, 0, 0);
 `;
 
 export class Store {
@@ -50,11 +65,12 @@ export class Store {
   constructor(path = ':memory:') {
     this.db = new DatabaseSync(path);
     this.db.exec('PRAGMA journal_mode = WAL;' + SCHEMA);
-    // 旧库没有 seat_models / updated_at / source / seats 列：补上，已存在时 SQLite 报 duplicate column，忽略。
+    // 旧库没有 seat_models / updated_at / source / seats / audience 列：补上，已存在时 SQLite 报 duplicate column，忽略。
     try { this.db.exec("ALTER TABLE sessions ADD COLUMN seat_models TEXT NOT NULL DEFAULT '{}'"); } catch {}
     try { this.db.exec('ALTER TABLE sessions ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0'); } catch {}
     try { this.db.exec("ALTER TABLE sessions ADD COLUMN source TEXT NOT NULL DEFAULT 'web'"); } catch {}
     try { this.db.exec("ALTER TABLE sessions ADD COLUMN seats TEXT NOT NULL DEFAULT '[]'"); } catch {}
+    try { this.db.exec('ALTER TABLE sessions ADD COLUMN audience TEXT'); } catch {}
   }
 
   tx<T>(fn: () => T): T {
@@ -62,10 +78,13 @@ export class Store {
     try { const r = fn(); this.db.exec('COMMIT'); return r; } catch (e) { this.db.exec('ROLLBACK'); throw e; }
   }
 
-  create(r: Omit<SessionRow, 'answers' | 'orch' | 'source' | 'seats'> & { source?: SessionSource; seats?: SeatSpec[] }, updatedAt = Date.now()) {
+  create(
+    r: Omit<SessionRow, 'answers' | 'orch' | 'source' | 'seats' | 'audience'> & { source?: SessionSource; seats?: SeatSpec[]; audience?: AudienceDraft | null },
+    updatedAt = Date.now(),
+  ) {
     const seats = r.seats?.length ? r.seats : defaultCoreSeats(r.locale, r.edition);
-    this.db.prepare('INSERT INTO sessions(id, edition, locale, idea, stop_loss, owner, seat_models, updated_at, source, seats) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(r.id, r.edition, r.locale, r.idea, r.stopLossCny, r.owner, JSON.stringify(r.seatModels), updatedAt, r.source ?? 'web', JSON.stringify(seats));
+    this.db.prepare('INSERT INTO sessions(id, edition, locale, idea, stop_loss, owner, seat_models, updated_at, source, seats, audience) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(r.id, r.edition, r.locale, r.idea, r.stopLossCny, r.owner, JSON.stringify(r.seatModels), updatedAt, r.source ?? 'web', JSON.stringify(seats), r.audience ? JSON.stringify(r.audience) : null);
   }
 
   list(): SessionSummary[] {
@@ -95,7 +114,30 @@ export class Store {
       answers: JSON.parse(r.answers), orch: r.orch ? JSON.parse(r.orch) : null, seatModels: JSON.parse(r.seat_models),
       source: (r.source as SessionSource) ?? 'web',
       seats,
+      audience: r.audience ? (JSON.parse(r.audience) as AudienceDraft) : null,
     };
+  }
+
+  saveAudience(id: string, audience: AudienceDraft | null, updatedAt = Date.now()) {
+    this.db.prepare('UPDATE sessions SET audience = ?, updated_at = ? WHERE id = ?')
+      .run(audience ? JSON.stringify(audience) : null, updatedAt, id);
+  }
+
+  getAudienceCalibration(scope = 'global'): AudienceCalibrationRow {
+    const row = this.db.prepare('SELECT scope, k, n, updated_at FROM audience_calibration WHERE scope = ?').get(scope) as {
+      scope: string; k: number; n: number; updated_at: number;
+    } | undefined;
+    if (!row) return { scope, k: DEFAULT_CALIBRATION_K, n: 0, updatedAt: 0 };
+    return { scope: row.scope, k: row.k, n: row.n, updatedAt: row.updated_at };
+  }
+
+  updateAudienceCalibration(kObs: number, nObs: number, scope = 'global', updatedAt = Date.now()): AudienceCalibrationRow {
+    const cur = this.getAudienceCalibration(scope);
+    const nextK = calibrateK(cur.k, kObs, nObs);
+    const nextN = cur.n + Math.max(0, Math.floor(nObs));
+    this.db.prepare('INSERT INTO audience_calibration(scope, k, n, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(scope) DO UPDATE SET k = excluded.k, n = excluded.n, updated_at = excluded.updated_at')
+      .run(scope, nextK, nextN, updatedAt);
+    return { scope, k: nextK, n: nextN, updatedAt };
   }
 
   saveGrill(id: string, answers: string[], stopLossCny: number, owner: string, updatedAt = Date.now()) {

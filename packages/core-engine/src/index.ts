@@ -6,3 +6,5 @@ export * from './kernel.js';
 export * from './gates.js';
 export * from './prompts.js';
 export * from './redact.js';
+export * from './audienceDraft.js';
+export * from './audience.js';

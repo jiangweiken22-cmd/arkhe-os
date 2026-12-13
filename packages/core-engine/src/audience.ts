@@ -1,0 +1,548 @@
+import type {
+  AudienceDeepDive,
+  AudiencePanelSpec,
+  AudiencePanelSummary,
+  AudienceSimulationResult,
+  AudienceWarning,
+  EvidenceRef,
+  FermiStep,
+  IntentDist,
+  Locale,
+  PersonaSample,
+  Prediction,
+  PurchaseIntent,
+  SeatId,
+} from '@arkhe/shared-contracts';
+import { extractJson } from './gates.js';
+import { ECHO_MAX, jaccard, shingles } from './kernel.js';
+import { redact } from './redact.js';
+
+export const AUDIENCE_BATCH_SIZE = 5;
+export const DEFAULT_CALIBRATION_K = 0.5;
+const HOUR = 3_600_000;
+const INTENTS: readonly PurchaseIntent[] = ['certain', 'probable', 'maybe', 'unlikely', 'never'];
+const VW_KEYS = ['tooCheap', 'bargain', 'expensive', 'tooExpensive'] as const;
+export type VwKey = (typeof VW_KEYS)[number];
+
+/** 确定性 32 位伪随机数生成器（Mulberry32）。 */
+export function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function clamp01(v: number): number {
+  if (!Number.isFinite(v)) return 0;
+  return Math.min(1, Math.max(0, v));
+}
+
+function round2(v: number): number {
+  return Math.round(v * 100) / 100;
+}
+
+/**
+ * 最大余数法配额抽样：严格保证 Σquota = sampleSize，同一 seed 结果完全确定。
+ * `inMarket: false` 的非目标人群强制意向 `never`，绝不交由模型生成分布。
+ */
+export function quotaSample(
+  spec: Pick<AudiencePanelSpec, 'sampleSize' | 'seed' | 'segments'>,
+  channels: readonly ('dsh' | 'claude-cli')[] = ['dsh', 'claude-cli'],
+): PersonaSample[] {
+  const n = Math.max(0, Math.floor(spec.sampleSize));
+  if (n === 0 || spec.segments.length === 0) return [];
+
+  const totalShare = spec.segments.reduce((s, seg) => s + Math.max(0, seg.share), 0);
+  const weights = spec.segments.map((seg) => (totalShare > 0 ? Math.max(0, seg.share) / totalShare : 1 / spec.segments.length));
+
+  const raw = weights.map((w, i) => {
+    const exact = w * n;
+    const base = Math.floor(exact);
+    return { i, base, rem: exact - base };
+  });
+  let assigned = raw.reduce((s, x) => s + x.base, 0);
+  const order = [...raw].sort((a, b) => (b.rem !== a.rem ? b.rem - a.rem : a.i - b.i));
+  for (let k = 0; assigned < n; k++) {
+    order[k % order.length].base++;
+    assigned++;
+  }
+
+  const samples: PersonaSample[] = [];
+  for (const { i, base } of raw) {
+    const seg = spec.segments[i];
+    for (let j = 0; j < base; j++) {
+      samples.push({
+        id: '',
+        segmentId: seg.id,
+        inMarket: seg.inMarket,
+        ageGroup: seg.ageGroup,
+        cityTier: seg.cityTier,
+        incomeBand: seg.incomeBand,
+        currentAlternative: seg.currentAlternative,
+        priceSensitivity: seg.priceSensitivity,
+        ...(seg.inMarket ? {} : { intent: 'never' as const, reason: '非目标消费人群，当前无此类需求' }),
+      });
+    }
+  }
+
+  // 按 seed 确定性洗牌并均衡分配通道（双通道时 dsh 与 claude-cli 各占一半）
+  const rng = mulberry32(spec.seed);
+  for (let i = samples.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [samples[i], samples[j]] = [samples[j], samples[i]];
+  }
+  const activeCh = channels.length ? channels : (['dsh'] as const);
+  let inMarketIdx = 0;
+  return samples.map((s, idx) => ({
+    ...s,
+    id: `p-${idx + 1}`,
+    ...(s.inMarket ? { channel: activeCh[inMarketIdx++ % activeCh.length] } : {}),
+  }));
+}
+
+/** 按受访者 seed 确定性随机打乱 Van Westendorp 四问顺序，防问序偏差。 */
+export function vwQuestionOrder(seed: number, sampleIndex: number): VwKey[] {
+  const keys: VwKey[] = [...VW_KEYS];
+  const rng = mulberry32((seed ^ Math.imul(sampleIndex + 1, 2654435761)) >>> 0);
+  for (let i = keys.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [keys[i], keys[j]] = [keys[j], keys[i]];
+  }
+  return keys;
+}
+
+export interface VwRow {
+  tooCheap: number;
+  bargain: number;
+  expensive: number;
+  tooExpensive: number;
+}
+
+/**
+ * 代码线性插值计算 Van Westendorp 可接受价格区间 [pmc, pme] 与最优价格点 opp。
+ * - pmc：太便宜(递减) 与 有点贵(递增) 交点
+ * - pme：划算(递减) 与 太贵(递增) 交点
+ * - opp：太便宜(递减) 与 太贵(递增) 交点
+ */
+export function vanWestendorp(rows: readonly VwRow[]): { pmc: number; pme: number; opp: number } | null {
+  const valid = rows
+    .filter((r) => [r.tooCheap, r.bargain, r.expensive, r.tooExpensive].every((x) => Number.isFinite(x) && x > 0))
+    .map((r) => {
+      const sorted = [r.tooCheap, r.bargain, r.expensive, r.tooExpensive].sort((a, b) => a - b);
+      return { tooCheap: sorted[0], bargain: sorted[1], expensive: sorted[2], tooExpensive: sorted[3] };
+    });
+  if (valid.length === 0) return null;
+
+  const grid = [...new Set(valid.flatMap((r) => [r.tooCheap, r.bargain, r.expensive, r.tooExpensive]))].sort((a, b) => a - b);
+  if (grid.length === 1) return { pmc: round2(grid[0]), pme: round2(grid[0]), opp: round2(grid[0]) };
+
+  const n = valid.length;
+  const fTooCheap = (p: number) => valid.filter((r) => r.tooCheap >= p).length / n;
+  const fCheap = (p: number) => valid.filter((r) => r.bargain >= p).length / n;
+  const fExpensive = (p: number) => valid.filter((r) => r.expensive <= p).length / n;
+  const fTooExpensive = (p: number) => valid.filter((r) => r.tooExpensive <= p).length / n;
+
+  const cross = (dec: (p: number) => number, inc: (p: number) => number): number => {
+    const diffs = grid.map((p) => dec(p) - inc(p));
+    for (let i = 0; i < grid.length; i++) {
+      if (diffs[i] === 0) return grid[i];
+      if (i > 0 && diffs[i - 1] > 0 && diffs[i] < 0) {
+        const t = diffs[i - 1] / (diffs[i - 1] - diffs[i]);
+        return grid[i - 1] + t * (grid[i] - grid[i - 1]);
+      }
+    }
+    let bestIdx = 0;
+    for (let i = 1; i < grid.length; i++) {
+      if (Math.abs(diffs[i]) < Math.abs(diffs[bestIdx])) bestIdx = i;
+    }
+    return grid[bestIdx];
+  };
+
+  const rawPmc = cross(fTooCheap, fExpensive);
+  const rawPme = cross(fCheap, fTooExpensive);
+  const rawOpp = cross(fTooCheap, fTooExpensive);
+  const pmc = round2(Math.min(rawPmc, rawPme));
+  const pme = round2(Math.max(rawPmc, rawPme));
+  const opp = round2(Math.min(pme, Math.max(pmc, rawOpp)));
+  return { pmc, pme, opp };
+}
+
+/**
+ * 购买意愿双重折算：
+ * - 上界：certain * 0.75 + probable * 0.25（说了 ≠ 会买）
+ * - 下界：upper * k（模型比真人乐观折算系数，初值 k = 0.5）
+ */
+export function willingness(dist: IntentDist, k = DEFAULT_CALIBRATION_K): { lower: number; upper: number; k: number } {
+  const total = dist.total || (dist.certain + dist.probable + dist.maybe + dist.unlikely + dist.never);
+  if (total <= 0) return { lower: 0, upper: 0, k };
+  const upper = clamp01((dist.certain * 0.75 + dist.probable * 0.25) / total);
+  const lower = clamp01(upper * k);
+  return { lower: round4(lower), upper: round4(upper), k };
+}
+
+function round4(v: number): number {
+  return Math.round(v * 10000) / 10000;
+}
+
+/** 贝叶斯校准：k_new = (20 * k_old + n * k_obs) / (20 + n) */
+export function calibrateK(kOld: number, kObs: number, n: number): number {
+  const safeOld = Number.isFinite(kOld) && kOld > 0 ? kOld : DEFAULT_CALIBRATION_K;
+  const safeObs = clamp01(kObs);
+  const safeN = Math.max(0, Number.isFinite(n) ? n : 0);
+  if (safeN === 0) return safeOld;
+  return (20 * safeOld + safeN * safeObs) / (20 + safeN);
+}
+
+export function computeIntentDist(samples: readonly PersonaSample[]): IntentDist {
+  const dist: IntentDist = { certain: 0, probable: 0, maybe: 0, unlikely: 0, never: 0, total: 0 };
+  for (const s of samples) {
+    const intent = s.inMarket ? (s.intent ?? 'maybe') : 'never';
+    dist[intent]++;
+    dist.total++;
+  }
+  return dist;
+}
+
+/**
+ * 一致性黄牌三项检测：
+ * 1) 五档单档 > 60% 或归一化熵 < 0.5
+ * 2) 理由对相似度 > ECHO_MAX（0.6）占比 > 30%
+ * 3) 双通道（dsh vs claude-cli）购买率差 > 20 个百分点
+ */
+export function detectInconsistency(samples: readonly PersonaSample[]): {
+  warnings: AudienceWarning[];
+  channelComparison?: { dshRate: number; claudeRate: number; diffPctPoints: number };
+} {
+  const warnings: AudienceWarning[] = [];
+  const pool = samples.filter((s) => s.inMarket && s.intent);
+  const target = pool.length ? pool : samples.filter((s) => s.intent);
+
+  if (target.length > 0) {
+    const dist = computeIntentDist(target);
+    const shares = INTENTS.map((k) => dist[k] / dist.total);
+    const maxShare = Math.max(...shares);
+    if (maxShare > 0.6) {
+      warnings.push({
+        code: 'single_bucket_high',
+        message: `受访者意向过度集中（单档占比 ${Math.round(maxShare * 100)}% > 60%），结论已放宽区间`,
+        metric: round4(maxShare),
+      });
+    }
+    const entropy = -shares.reduce((acc, p) => (p > 0 ? acc + p * Math.log(p) : acc), 0);
+    const normEntropy = entropy / Math.log(INTENTS.length);
+    if (normEntropy < 0.5) {
+      warnings.push({
+        code: 'low_entropy',
+        message: `受访者回答分化度过低（归一化熵 ${normEntropy.toFixed(2)} < 0.50），可能存在模拟趋同`,
+        metric: round4(normEntropy),
+      });
+    }
+
+    // 理由对相似度 > ECHO_MAX 占比 > 30%
+    const reasons = target.map((s) => (s.reason ?? '').trim()).filter(Boolean);
+    if (reasons.length >= 2) {
+      const sets = reasons.map((r) => shingles(r));
+      let totalPairs = 0;
+      let echoPairs = 0;
+      for (let i = 0; i < sets.length; i++) {
+        for (let j = i + 1; j < sets.length; j++) {
+          totalPairs++;
+          if (jaccard(sets[i], sets[j]) > ECHO_MAX) echoPairs++;
+        }
+      }
+      const echoRatio = totalPairs > 0 ? echoPairs / totalPairs : 0;
+      if (echoRatio > 0.3) {
+        warnings.push({
+          code: 'reason_echo',
+          message: `受访者理由雷同度偏高（${Math.round(echoRatio * 100)}% 样本对相似度超 ${ECHO_MAX}）`,
+          metric: round4(echoRatio),
+        });
+      }
+    }
+  }
+
+  // 双通道购买率差 > 20 个百分点
+  const dshSamples = pool.filter((s) => s.channel === 'dsh');
+  const claudeSamples = pool.filter((s) => s.channel === 'claude-cli');
+  let channelComparison: { dshRate: number; claudeRate: number; diffPctPoints: number } | undefined;
+  if (dshSamples.length > 0 && claudeSamples.length > 0) {
+    const buyRate = (xs: readonly PersonaSample[]) =>
+      xs.filter((s) => s.intent === 'certain' || s.intent === 'probable').length / xs.length;
+    const dshRate = round4(buyRate(dshSamples));
+    const claudeRate = round4(buyRate(claudeSamples));
+    const diffPctPoints = round2(Math.abs(dshRate - claudeRate) * 100);
+    channelComparison = { dshRate, claudeRate, diffPctPoints };
+    if (diffPctPoints > 20) {
+      warnings.push({
+        code: 'channel_divergence',
+        message: `双模型样本购买率分歧较大（DSH ${Math.round(dshRate * 100)}% vs Claude ${Math.round(claudeRate * 100)}%，相差 ${diffPctPoints} 个百分点）`,
+        metric: diffPctPoints,
+      });
+    }
+  }
+
+  return { warnings, ...(channelComparison ? { channelComparison } : {}) };
+}
+
+/** 挑选最反对、犹豫、秒买各最多 3 人做深访摘要。 */
+export function pickDeepDive(samples: readonly PersonaSample[]): AudienceDeepDive[] {
+  const toProfile = (s: PersonaSample) => `${s.cityTier}·${s.ageGroup}·${s.incomeBand}（现用：${s.currentAlternative}）`;
+  const mk = (group: AudienceDeepDive['group'], s: PersonaSample): AudienceDeepDive => ({
+    group,
+    sampleId: s.id,
+    profile: toProfile(s),
+    intent: s.intent ?? 'never',
+    reason: (s.reason ?? '').slice(0, 120),
+    ...(s.trustBlocker ? { trustBlocker: s.trustBlocker.slice(0, 80) } : {}),
+  });
+
+  const inMarket = samples.filter((s) => s.inMarket);
+  const oppose = [...inMarket.filter((s) => s.intent === 'never' || s.intent === 'unlikely'), ...samples.filter((s) => !s.inMarket)].slice(0, 3);
+  const hesitant = inMarket.filter((s) => s.intent === 'maybe').slice(0, 3);
+  const instant = [...inMarket.filter((s) => s.intent === 'certain'), ...inMarket.filter((s) => s.intent === 'probable')].slice(0, 3);
+  return [
+    ...oppose.map((s) => mk('oppose', s)),
+    ...hesitant.map((s) => mk('hesitant', s)),
+    ...instant.map((s) => mk('instant_buy', s)),
+  ];
+}
+
+function fermiProduct(steps: readonly FermiStep[] | undefined): { low: number; high: number; estimated: boolean } | undefined {
+  if (!steps?.length) return undefined;
+  let low = 1;
+  let high = 1;
+  let estimated = false;
+  for (const st of steps) {
+    low *= Math.max(0, st.low);
+    high *= Math.max(0, st.high);
+    if (st.estimated || !st.source) estimated = true;
+  }
+  return { low: Math.round(low), high: Math.round(high), estimated };
+}
+
+function topCounts(values: readonly (string | undefined)[], limit = 3): string[] {
+  const counts = new Map<string, number>();
+  for (const raw of values) {
+    const v = raw?.trim();
+    if (!v) continue;
+    counts.set(v, (counts.get(v) ?? 0) + 1);
+  }
+  return [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, limit).map(([k]) => k);
+}
+
+function buildBatchPrompt(proposal: string, batch: readonly PersonaSample[], seed: number, baseIdx: number, locale: Locale): { system: string; prompt: string } {
+  const lang = locale === 'en-US' ? 'English' : locale === 'zh-TW' ? '繁體中文' : '简体中文';
+  const vwLabels: Record<VwKey, string> = {
+    tooCheap: 'tooCheap(低到怀疑质量的价)',
+    bargain: 'bargain(觉得很划算的价)',
+    expensive: 'expensive(有点贵但会考虑的价)',
+    tooExpensive: 'tooExpensive(太贵直接放弃的价)',
+  };
+  const system = [
+    `你负责按给定画像独立扮演 ${batch.length} 位真实消费者受访者（不要替产品说话，按各自预算和替代品真实作答）。`,
+    `所有字符串值用${lang}书写。不要假定拟定价，按每人各自的四问顺序给出 Van Westendorp 价格数字。`,
+    '只输出一个 JSON 数组，长度与受访者数量一致，每项格式：',
+    '{"id":"p-1","intent":"certain|probable|maybe|unlikely|never","reason":"具体理由(30-80字)","trustBlocker":"最大顾虑","switchingCost":"切换成本","vw":{"tooCheap":10,"bargain":20,"expensive":40,"tooExpensive":60}}',
+  ].join('\n');
+
+  const safeProposal = redact(proposal).text;
+  const profiles = batch.map((s, idx) => {
+    const order = vwQuestionOrder(seed, baseIdx + idx).map((k) => vwLabels[k]).join(' → ');
+    return `- ${s.id}: ${s.cityTier} / ${s.ageGroup} / ${s.incomeBand} / 现用替代品:${s.currentAlternative} / 价格敏感度:${s.priceSensitivity} / 价格四问顺序:[${order}]`;
+  });
+  const prompt = [`待评估产品描述（无拟定价）：${safeProposal}`, '请逐位扮演以下受访者：', ...profiles].join('\n');
+  return { system, prompt };
+}
+
+function parseBatchReplies(text: string, batch: readonly PersonaSample[]): Map<string, Partial<PersonaSample>> {
+  const out = new Map<string, Partial<PersonaSample>>();
+  const parsed = extractJson(text);
+  const arr = Array.isArray(parsed)
+    ? parsed
+    : (parsed && typeof parsed === 'object' && Array.isArray((parsed as any).samples) ? (parsed as any).samples : []);
+  for (let i = 0; i < batch.length; i++) {
+    const item = arr.find((x: any) => x && x.id === batch[i].id) ?? arr[i];
+    if (!item || typeof item !== 'object') continue;
+    const intent = INTENTS.includes(item.intent) ? (item.intent as PurchaseIntent) : 'maybe';
+    const vwRaw = item.vw;
+    const vw = vwRaw && typeof vwRaw === 'object'
+      && ['tooCheap', 'bargain', 'expensive', 'tooExpensive'].every((k) => typeof vwRaw[k] === 'number' && Number.isFinite(vwRaw[k]) && vwRaw[k] > 0)
+      ? { tooCheap: vwRaw.tooCheap, bargain: vwRaw.bargain, expensive: vwRaw.expensive, tooExpensive: vwRaw.tooExpensive }
+      : undefined;
+    out.set(batch[i].id, {
+      intent,
+      reason: typeof item.reason === 'string' ? item.reason.trim() : '',
+      trustBlocker: typeof item.trustBlocker === 'string' ? item.trustBlocker.trim() : undefined,
+      switchingCost: typeof item.switchingCost === 'string' ? item.switchingCost.trim() : undefined,
+      ...(vw ? { vw } : {}),
+    });
+  }
+  return out;
+}
+
+export interface SimulateAudienceDeps {
+  callBatch: (req: { channel: 'dsh' | 'claude-cli'; system: string; prompt: string; signal: AbortSignal }) => Promise<string>;
+  now?: () => number;
+  signal?: AbortSignal;
+  availableChannels?: readonly ('dsh' | 'claude-cli')[];
+}
+
+async function runSinglePass(
+  spec: AudiencePanelSpec,
+  seed: number,
+  deps: SimulateAudienceDeps,
+  channels: readonly ('dsh' | 'claude-cli')[],
+): Promise<PersonaSample[]> {
+  const samples = quotaSample({ sampleSize: spec.sampleSize, seed, segments: spec.segments }, channels);
+  const byId = new Map(samples.map((s) => [s.id, s]));
+  const inMarket = samples.filter((s) => s.inMarket);
+  const signal = deps.signal ?? new AbortController().signal;
+
+  // 按通道切分为每批 ≤ 5 人的批次并行调用
+  const batches: Array<{ channel: 'dsh' | 'claude-cli'; items: PersonaSample[]; offset: number }> = [];
+  for (const ch of channels) {
+    const group = inMarket.filter((s) => s.channel === ch);
+    for (let i = 0; i < group.length; i += AUDIENCE_BATCH_SIZE) {
+      batches.push({ channel: ch, items: group.slice(i, i + AUDIENCE_BATCH_SIZE), offset: i });
+    }
+  }
+
+  await Promise.all(
+    batches.map(async (b) => {
+      const { system, prompt } = buildBatchPrompt(spec.proposal, b.items, seed, b.offset, spec.locale);
+      const rawText = await deps.callBatch({ channel: b.channel, system, prompt, signal });
+      const parsed = parseBatchReplies(rawText, b.items);
+      for (const s of b.items) {
+        const patch = parsed.get(s.id);
+        const target = byId.get(s.id)!;
+        if (patch) Object.assign(target, patch);
+        else target.intent = target.intent ?? 'maybe';
+      }
+    }),
+  );
+
+  return samples;
+}
+
+/**
+ * 目标人群模拟完整引擎：
+ * 配额抽样 → 每批 ≤ 5 人并发扮演 → 一致性黄牌检测（命中以 seed + 1 最多重抽一次，仍命中则外扩区间 20%）
+ * → Van Westendorp 线性插值 + 意愿双重折算 + 9 人深访摘要 + 48h 最小真实测试 Prediction。
+ */
+export async function simulateAudience(
+  spec: AudiencePanelSpec,
+  deps: SimulateAudienceDeps,
+): Promise<AudienceSimulationResult> {
+  const now = (deps.now ?? Date.now)();
+  const channels = deps.availableChannels?.length ? deps.availableChannels : (['dsh', 'claude-cli'] as const);
+  const k = spec.calibrationK ?? DEFAULT_CALIBRATION_K;
+  const calibrationN = spec.calibrationN ?? 0;
+
+  let samples = await runSinglePass(spec, spec.seed, deps, channels);
+  let check = detectInconsistency(samples);
+  let resampled = false;
+
+  if (check.warnings.length > 0) {
+    resampled = true;
+    samples = await runSinglePass(spec, spec.seed + 1, deps, channels);
+    check = detectInconsistency(samples);
+  }
+
+  const dist = computeIntentDist(samples);
+  let will = willingness(dist, k);
+  if (check.warnings.length > 0) {
+    // 仍命中黄牌：外扩区间 20%（clamp 0..1）
+    const lower = round4(clamp01(will.lower * 0.8));
+    const upper = round4(clamp01(Math.max(lower, will.upper * 1.2)));
+    will = { lower, upper, k: will.k };
+  }
+
+  const vwRows = samples.filter((s) => s.inMarket && s.vw).map((s) => s.vw!);
+  const vw = vanWestendorp(vwRows);
+  const currency = spec.locale === 'en-US' ? 'USD' : spec.locale === 'zh-TW' ? 'TWD' : 'CNY';
+  const calibratedLabel = calibrationN > 0 ? `已校准 ${calibrationN} 次` : '经验初值（未校准）';
+  const deepDives = pickDeepDive(samples);
+  const fermiRange = fermiProduct(spec.fermi);
+  const topAlternatives = topCounts(samples.filter((s) => s.inMarket).map((s) => s.currentAlternative), 3);
+  const topTrustBlockers = topCounts(samples.filter((s) => s.inMarket).map((s) => s.trustBlocker), 3);
+
+  const predId = `${spec.sessionId ?? 'audience'}:audience-48h:0`;
+  const test48hAction = spec.locale === 'en-US'
+    ? 'Run a 48h pre-order landing page or 10 customer phone interviews at the optimal price point'
+    : '48 小时内上线预售页或完成 10 位目标客户电话访谈，实测真实转化率';
+  const test48hMetric = `48 小时最小真实测试真实转化率 ≥ ${Math.round(will.lower * 100)}%`;
+
+  const predictions: Prediction<SeatId>[] = [
+    {
+      id: predId,
+      sessionId: spec.sessionId ?? 'audience',
+      statement: `${test48hMetric}（模拟，非实证；来源：人群模拟下界）`,
+      prob: will.lower,
+      lockedAt: now,
+      dueAt: now + 48 * HOUR,
+    },
+  ];
+
+  const summary: AudiencePanelSummary = {
+    mode: 'simulate',
+    simulated: true,
+    label: '模拟，非实证',
+    sampleSize: samples.length,
+    inMarketCount: samples.filter((s) => s.inMarket).length,
+    intentDist: dist,
+    willingness: {
+      lower: will.lower,
+      upper: will.upper,
+      k: will.k,
+      calibrationN,
+      calibratedLabel,
+    },
+    priceRange: vw ? { ...vw, currency } : null,
+    ...(fermiRange ? { fermiRange } : {}),
+    topAlternatives,
+    topTrustBlockers,
+    warnings: check.warnings,
+    resampled,
+    deepDives,
+    ...(check.channelComparison ? { channelComparison: check.channelComparison } : {}),
+    sources: [...(spec.sources ?? [])],
+    test48h: { action: test48hAction, metric: test48hMetric, predictionId: predId },
+  };
+
+  const evidence: EvidenceRef[] = [
+    {
+      id: `audience:${spec.sessionId ?? 'panel'}`,
+      kind: 'audience_simulation',
+      summary: `目标人群模拟（模拟，非实证，N=${summary.sampleSize}）：折算购买意愿 ${Math.round(will.lower * 100)}%–${Math.round(will.upper * 100)}%${vw ? `，可接受价格 ${vw.pmc}–${vw.pme}（最优 ${vw.opp}）` : ''}`,
+      simulated: true,
+      sources: [...(spec.sources ?? [])],
+    },
+  ];
+
+  return { summary, samples, predictions, evidence };
+}
+
+/** 构造注入 CEO / 成本分析师的精简人群摘要（严格 ≤300 字，标明“模拟，非实证”）。 */
+export function formatAudienceBrief(panel: AudiencePanelSummary): string {
+  const lowPct = Math.round(panel.willingness.lower * 100);
+  const highPct = Math.round(panel.willingness.upper * 100);
+  const parts = [
+    `【人群模拟证据（模拟，非实证，N=${panel.sampleSize}，在市场 ${panel.inMarketCount}）】`,
+    `折算购买意愿区间 ${lowPct}%–${highPct}%（${panel.willingness.calibratedLabel}）。`,
+  ];
+  if (panel.priceRange) {
+    parts.push(`可接受价格区间 ${panel.priceRange.pmc}–${panel.priceRange.pme} ${panel.priceRange.currency}，最优价 ${panel.priceRange.opp}。`);
+  }
+  if (panel.topTrustBlockers.length) {
+    parts.push(`主要顾虑：${panel.topTrustBlockers.slice(0, 2).join('、')}。`);
+  }
+  if (panel.warnings.length) {
+    parts.push(`黄牌提示：${panel.warnings.length} 项（已放宽区间）。`);
+  }
+  const full = parts.join('');
+  const chars = [...full];
+  return chars.length <= 300 ? full : chars.slice(0, 297).join('') + '…';
+}
