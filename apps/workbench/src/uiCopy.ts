@@ -149,7 +149,7 @@ export interface WorkbenchUiCopy {
   };
   live: Record<EditionMode, {
     title: string; serverUrl: string; token: string; tokenHint: string; health: string;
-    create: string; answer: string; submit: string; clarity: string; run: string; resume: string;
+    create: string; answer: string; submit: string; clarity: string; run: string; resume: string; resync: string;
     stream: string; speaking: string; allDown: string; verdictTitle: string; score: string;
     stopLoss: string; owner: string; review: string; dissents: string; predictions: string;
     seatNames: Record<SeatRole, string>;
@@ -345,6 +345,7 @@ export const UI_COPY: Record<LocaleCode, WorkbenchUiCopy> = {
         clarity: '清晰度',
         run: '开始推演',
         resume: '恢复推演',
+        resync: '同步止损线与责任人',
         stream: '推演事件流',
         speaking: '当前发言',
         allDown: '全部通道不可用',
@@ -380,6 +381,7 @@ export const UI_COPY: Record<LocaleCode, WorkbenchUiCopy> = {
         clarity: '想清楚了多少',
         run: '让大家开始讨论',
         resume: '接着讨论',
+        resync: '更新止损和负责人',
         stream: '讨论记录',
         speaking: '正在说话',
         allDown: '所有 AI 伙伴都联系不上了',
@@ -592,6 +594,7 @@ export const UI_COPY: Record<LocaleCode, WorkbenchUiCopy> = {
         clarity: '清晰度',
         run: '開始推演',
         resume: '恢復推演',
+        resync: '同步停損線與負責人',
         stream: '推演事件串流',
         speaking: '目前發言',
         allDown: '所有通道都無法使用',
@@ -627,6 +630,7 @@ export const UI_COPY: Record<LocaleCode, WorkbenchUiCopy> = {
         clarity: '想清楚了多少',
         run: '讓大家開始討論',
         resume: '接著討論',
+        resync: '更新停損和負責人',
         stream: '討論紀錄',
         speaking: '正在說話',
         allDown: '所有 AI 夥伴都聯絡不上了',
@@ -839,6 +843,7 @@ export const UI_COPY: Record<LocaleCode, WorkbenchUiCopy> = {
         clarity: 'Clarity',
         run: 'Start deliberation',
         resume: 'Resume deliberation',
+        resync: 'Sync stop-loss and owner',
         stream: 'Deliberation event stream',
         speaking: 'Speaking now',
         allDown: 'All channels unavailable',
@@ -874,6 +879,7 @@ export const UI_COPY: Record<LocaleCode, WorkbenchUiCopy> = {
         clarity: 'How clear the idea is',
         run: 'Let everyone discuss',
         resume: 'Keep discussing',
+        resync: 'Update limit and owner',
         stream: 'Discussion log',
         speaking: 'Talking right now',
         allDown: 'None of the AI buddies can be reached',

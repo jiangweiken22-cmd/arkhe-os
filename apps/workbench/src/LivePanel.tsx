@@ -143,10 +143,14 @@ export function LivePanel({ copy, edition, locale, ideaTitle, maxLoss, dedicated
     setGrill(await request(`/api/sessions/${s.id}/grill`, {}));
   });
 
+  const syncCharter = async () => setGrill(await request(`/api/sessions/${sessionId}/grill`, { stopLossCny: maxLoss, owner: dedicatedOwner }));
+
+  // 先落下答案状态，再同步止损线/责任人；同步失败时界面停在“已答完”，可改表单后点重新同步
   const submitAnswer = () => act(async () => {
     const g = await request(`/api/sessions/${sessionId}/grill`, { answer });
     setAnswer('');
-    setGrill(g.nextQuestion === null ? await request(`/api/sessions/${sessionId}/grill`, { stopLossCny: maxLoss, owner: dedicatedOwner }) : g);
+    setGrill(g);
+    if (g.nextQuestion === null) await syncCharter();
   });
 
   const startRun = () => act(async () => {
@@ -194,6 +198,9 @@ export function LivePanel({ copy, edition, locale, ideaTitle, maxLoss, dedicated
           <div className="progress-track"><div className="progress-fill" style={{ width: `${clarityPct}%`, background: grill.blockers.length ? 'var(--danger)' : 'var(--ok)' }} /></div>
           {grill.nextQuestion && <div style={{ ...LINE, fontWeight: 600, marginBottom: '6px' }}>{grill.nextQuestion}</div>}
           {grill.blockers.map((b, i) => <div key={i} className="tag tag-danger" style={BLOCK}>{b}</div>)}
+          {!grill.nextQuestion && !streaming && !verdict && (
+            <button type="button" className="seg-btn" disabled={busy} onClick={() => act(syncCharter)}><RefreshCw size={13} /> {copy.resync}</button>
+          )}
           {grill.nextQuestion && (
             <>
               <label className="field-label">{copy.answer}</label>
