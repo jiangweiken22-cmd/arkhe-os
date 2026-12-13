@@ -1,7 +1,7 @@
 // SQLite 持久化（node:sqlite，无第三方依赖）。事件只追加；裁决后会话快照冻结；预测锁定后不可改。
 import { DatabaseSync } from 'node:sqlite';
 import type { Orchestration } from '@arkhe/core-engine/orchestrator';
-import type { Edition, Locale, Prediction, SeatRole, ServerEvent, SessionState, Verdict } from '@arkhe/shared-contracts';
+import type { Edition, Locale, Prediction, SeatRole, ServerEvent, SessionSource, SessionState, Verdict } from '@arkhe/shared-contracts';
 import type { SeatModelChoice } from '@arkhe/seat-runtime';
 
 export interface SessionRow {
@@ -9,6 +9,8 @@ export interface SessionRow {
   stopLossCny: number; owner: string; answers: string[]; orch: Orchestration | null;
   /** 会话创建时随请求带来的席位自选模型，创建后不再改 */
   seatModels: Partial<Record<SeatRole, SeatModelChoice>>;
+  /** 会话来源：web（默认）或 mcp */
+  source: SessionSource;
 }
 
 export interface SessionSummary {
@@ -17,6 +19,7 @@ export interface SessionSummary {
   state: SessionState;
   updatedAt: number;
   verdict: Verdict | null;
+  source: SessionSource;
 }
 
 const SCHEMA = `
@@ -24,7 +27,7 @@ CREATE TABLE IF NOT EXISTS sessions(
   id TEXT PRIMARY KEY, edition TEXT NOT NULL, locale TEXT NOT NULL, idea TEXT NOT NULL,
   stop_loss REAL NOT NULL DEFAULT 0, owner TEXT NOT NULL DEFAULT '', answers TEXT NOT NULL DEFAULT '[]',
   state TEXT NOT NULL DEFAULT 'grilling', orch TEXT, seat_models TEXT NOT NULL DEFAULT '{}',
-  updated_at INTEGER NOT NULL DEFAULT 0);
+  updated_at INTEGER NOT NULL DEFAULT 0, source TEXT NOT NULL DEFAULT 'web');
 CREATE TRIGGER IF NOT EXISTS sessions_frozen BEFORE UPDATE ON sessions WHEN OLD.state = 'issued'
   BEGIN SELECT RAISE(ABORT, 'session issued: snapshot frozen'); END;
 CREATE TABLE IF NOT EXISTS events(session_id TEXT NOT NULL, id INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(session_id, id));
@@ -42,9 +45,10 @@ export class Store {
   constructor(path = ':memory:') {
     this.db = new DatabaseSync(path);
     this.db.exec('PRAGMA journal_mode = WAL;' + SCHEMA);
-    // 旧库没有 seat_models / updated_at 列：补上，已存在时 SQLite 报 duplicate column，忽略。
+    // 旧库没有 seat_models / updated_at / source 列：补上，已存在时 SQLite 报 duplicate column，忽略。
     try { this.db.exec("ALTER TABLE sessions ADD COLUMN seat_models TEXT NOT NULL DEFAULT '{}'"); } catch {}
     try { this.db.exec('ALTER TABLE sessions ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0'); } catch {}
+    try { this.db.exec("ALTER TABLE sessions ADD COLUMN source TEXT NOT NULL DEFAULT 'web'"); } catch {}
   }
 
   tx<T>(fn: () => T): T {
@@ -52,14 +56,14 @@ export class Store {
     try { const r = fn(); this.db.exec('COMMIT'); return r; } catch (e) { this.db.exec('ROLLBACK'); throw e; }
   }
 
-  create(r: Omit<SessionRow, 'answers' | 'orch'>, updatedAt = Date.now()) {
-    this.db.prepare('INSERT INTO sessions(id, edition, locale, idea, stop_loss, owner, seat_models, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(r.id, r.edition, r.locale, r.idea, r.stopLossCny, r.owner, JSON.stringify(r.seatModels), updatedAt);
+  create(r: Omit<SessionRow, 'answers' | 'orch' | 'source'> & { source?: SessionSource }, updatedAt = Date.now()) {
+    this.db.prepare('INSERT INTO sessions(id, edition, locale, idea, stop_loss, owner, seat_models, updated_at, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(r.id, r.edition, r.locale, r.idea, r.stopLossCny, r.owner, JSON.stringify(r.seatModels), updatedAt, r.source ?? 'web');
   }
 
   list(): SessionSummary[] {
-    const rows = this.db.prepare('SELECT id, idea, state, updated_at, orch FROM sessions ORDER BY updated_at DESC, rowid DESC').all() as {
-      id: string; idea: string; state: SessionState; updated_at: number; orch: string | null;
+    const rows = this.db.prepare('SELECT id, idea, state, updated_at, orch, source FROM sessions ORDER BY updated_at DESC, rowid DESC').all() as {
+      id: string; idea: string; state: SessionState; updated_at: number; orch: string | null; source: SessionSource;
     }[];
     return rows.map(r => {
       const orch = r.orch ? JSON.parse(r.orch) as Orchestration : null;
@@ -69,6 +73,7 @@ export class Store {
         state: r.state,
         updatedAt: r.updated_at,
         verdict: orch?.order?.verdict ?? null,
+        source: r.source ?? 'web',
       };
     });
   }
@@ -79,6 +84,7 @@ export class Store {
     return {
       id: r.id, edition: r.edition, locale: r.locale, idea: r.idea, stopLossCny: r.stop_loss, owner: r.owner,
       answers: JSON.parse(r.answers), orch: r.orch ? JSON.parse(r.orch) : null, seatModels: JSON.parse(r.seat_models),
+      source: (r.source as SessionSource) ?? 'web',
     };
   }
 

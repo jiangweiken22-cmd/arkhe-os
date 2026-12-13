@@ -1,0 +1,198 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import type { ChannelId, SeatCallRequest, SeatChannel } from '@arkhe/shared-contracts';
+import { CassetteChannel, Router, type CaseFixture } from '@arkhe/seat-runtime';
+import { createApp, DEFAULT_BINDINGS } from '@arkhe/server/dist/server.js';
+import { Store } from '@arkhe/server/dist/store.js';
+
+const repoRoot = fileURLToPath(new URL('../../..', import.meta.url));
+const mcpEntry = fileURLToPath(new URL('./index.js', import.meta.url));
+const goldenGo: CaseFixture = JSON.parse(readFileSync(join(repoRoot, 'fixtures/golden/golden-01-go.json'), 'utf8'));
+
+function getText(res: Awaited<ReturnType<Client['callTool']>>): string {
+  const content = res.content as Array<{ type: string; text?: string }>;
+  return content.map((c) => c.text ?? '').join('\n');
+}
+
+async function bootHarness(channel: SeatChannel) {
+  const token = randomBytes(16).toString('hex');
+  const store = new Store(':memory:');
+  const channels = new Map<ChannelId, SeatChannel>([['claude-cli', channel]]);
+  const app = createApp({ store, router: new Router(channels, DEFAULT_BINDINGS), token });
+  await new Promise<void>((r) => app.listen(0, '127.0.0.1', r));
+  const port = (app.address() as AddressInfo).port;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  const tmpDir = mkdtempSync(join(tmpdir(), 'arkhe-mcp-test-'));
+  mkdirSync(join(tmpDir, '.arkhe'), { recursive: true });
+  const tokenFile = join(tmpDir, '.arkhe/token');
+  writeFileSync(tokenFile, token, { mode: 0o600 });
+
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: ['--disable-warning=ExperimentalWarning', mcpEntry],
+    env: {
+      ...process.env,
+      ARKHE_URL: baseUrl,
+      ARKHE_TOKEN_FILE: tokenFile,
+    },
+    stderr: 'pipe',
+  });
+  const client = new Client({ name: 'arkhe-mcp-test-client', version: '0.1.0' });
+  await client.connect(transport);
+
+  return {
+    baseUrl,
+    token,
+    store,
+    client,
+    close: async () => {
+      await client.close();
+      await new Promise<void>((r) => app.close(() => r()));
+      rmSync(tmpDir, { recursive: true, force: true });
+    },
+  };
+}
+
+test('MCP stdio：工具说明防宿主代答 + start_decision → 5 次 answer → 确认 → 轮询 get_result 到 Markdown 裁决卡', async () => {
+  const tape = new CassetteChannel(goldenGo);
+  let releaseCto!: () => void;
+  let ctoStarted!: () => void;
+  const ctoGate = new Promise<void>((r) => { releaseCto = r; });
+  const ctoHit = new Promise<void>((r) => { ctoStarted = r; });
+  const gated: SeatChannel = {
+    id: 'claude-cli',
+    call: async (req: SeatCallRequest, model, signal, onDelta) => {
+      if (req.seat === 'cto') {
+        ctoStarted();
+        await ctoGate;
+      }
+      return tape.call(req, model, signal, onDelta);
+    },
+  };
+
+  const h = await bootHarness(gated);
+  try {
+    // 1) 工具列表与防宿主代答说明
+    const { tools } = await h.client.listTools();
+    const byName = new Map(tools.map((t) => [t.name, t]));
+    assert.ok(byName.has('start_decision'));
+    assert.ok(byName.has('answer'));
+    assert.ok(byName.has('get_result'));
+    for (const name of ['start_decision', 'answer']) {
+      const desc = byName.get(name)!.description ?? '';
+      assert.match(desc, /用户原话/);
+      assert.match(desc, /不得代答/);
+      assert.match(desc, /止损线/);
+      assert.match(desc, /责任人/);
+    }
+
+    // 2) start_decision 立即返回会话 id 与第 1/5 问，且会话 source 记为 mcp
+    const startedText = getText(await h.client.callTool({ name: 'start_decision', arguments: { idea: goldenGo.idea } }));
+    const idMatch = /会话已创建：([\w-]+)/.exec(startedText);
+    assert.ok(idMatch, `未返回会话 id：${startedText}`);
+    const id = idMatch[1];
+    assert.match(startedText, /第 1\/5 问/);
+
+    const listRes = await fetch(`${h.baseUrl}/api/sessions`, { headers: { 'x-arkhe-token': h.token } });
+    const list = (await listRes.json()) as Array<{ id: string; source: string }>;
+    assert.equal(list.find((s) => s.id === id)?.source, 'mcp');
+
+    const snapRes = await fetch(`${h.baseUrl}/api/sessions/${id}`, { headers: { 'x-arkhe-token': h.token } });
+    const snap = (await snapRes.json()) as { source: string };
+    assert.equal(snap.source, 'mcp');
+
+    // 3) 5 次 answer 提交原话回答
+    for (let i = 0; i < 5; i++) {
+      const reply = getText(await h.client.callTool({ name: 'answer', arguments: { id, text: goldenGo.grillAnswers[i] } }));
+      if (i < 4) {
+        assert.match(reply, new RegExp(`第 ${i + 2}/5 问`));
+      } else {
+        assert.match(reply, /待确认止损线/);
+      }
+    }
+
+    // 4) 明确确认止损线与责任人 → 自动开跑并立即返回
+    const stopLossReply = getText(
+      await h.client.callTool({ name: 'answer', arguments: { id, text: String(goldenGo.stopLossCny) } }),
+    );
+    assert.match(stopLossReply, /止损线已锁定/);
+    assert.match(stopLossReply, /待确认责任人/);
+
+    const runReply = getText(await h.client.callTool({ name: 'answer', arguments: { id, text: goldenGo.owner } }));
+    assert.match(runReply, /已启动 9 位成员推演/);
+
+    // 5) 推演中途（cto 被 gate 卡住）：get_result 立即返回进度文本
+    await ctoHit;
+    const progressText = getText(await h.client.callTool({ name: 'get_result', arguments: { id } }));
+    assert.match(progressText, /推演中：/);
+    assert.match(progressText, /\/9 位/);
+    assert.match(progressText, new RegExp(`${h.baseUrl}/#s=${id}`));
+    assert.ok(!progressText.includes('# 源策裁决卡'));
+
+    // 6) 放行 cto 并轮询 get_result 直到拿到 Markdown 裁决卡
+    releaseCto();
+    let finalMd = '';
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline) {
+      finalMd = getText(await h.client.callTool({ name: 'get_result', arguments: { id } }));
+      if (finalMd.includes('# 源策裁决卡')) break;
+      await new Promise((r) => setTimeout(r, 30));
+    }
+
+    assert.match(finalMd, /# 源策裁决卡 · 可以做/);
+    assert.match(finalMd, /问答经由 MCP 宿主转述/);
+    assert.match(finalMd, /## 核心理由/);
+    assert.match(finalMd, /## 关键数字/);
+    assert.match(finalMd, /综合分：/);
+    assert.match(finalMd, /止损线：¥/);
+    assert.match(finalMd, /## 不同意见/);
+    assert.match(finalMd, /## 什么情况下结论会变/);
+    assert.match(finalMd, new RegExp(`负责人：${goldenGo.owner}`));
+    assert.match(finalMd, new RegExp(`完整过程与审计记录：${h.baseUrl}/#s=${id}`));
+  } finally {
+    releaseCto();
+    await h.close();
+  }
+});
+
+test('MCP stdio：第 5 问抽到金额后支持用户回复“确认”，以及无效责任人拦截重试', async () => {
+  const h = await bootHarness(new CassetteChannel(goldenGo));
+  try {
+    const started = getText(await h.client.callTool({ name: 'start_decision', arguments: { idea: goldenGo.idea } }));
+    const id = /会话已创建：([\w-]+)/.exec(started)![1];
+
+    for (let i = 0; i < 4; i++) {
+      await h.client.callTool({ name: 'answer', arguments: { id, text: goldenGo.grillAnswers[i] } });
+    }
+    const q5 = getText(
+      await h.client.callTool({
+        name: 'answer',
+        arguments: { id, text: '试点预算 2 万元用于改造，若三个月内月卡少于 15 张就停。' },
+      }),
+    );
+    assert.match(q5, /¥20,000/);
+
+    // 用户显式回复“确认”接受候选止损线
+    const confirmStop = getText(await h.client.callTool({ name: 'answer', arguments: { id, text: '确认' } }));
+    assert.match(confirmStop, /止损线已锁定为 ¥20,000/);
+
+    // 无效责任人被拦截提示重填
+    const badOwner = getText(await h.client.callTool({ name: 'answer', arguments: { id, text: '老板兼管' } }));
+    assert.match(badOwner, /责任人未通过校验/);
+
+    // 换有效责任人后自动开跑
+    const okOwner = getText(await h.client.callTool({ name: 'answer', arguments: { id, text: goldenGo.owner } }));
+    assert.match(okOwner, /已启动 9 位成员推演/);
+  } finally {
+    await h.close();
+  }
+});

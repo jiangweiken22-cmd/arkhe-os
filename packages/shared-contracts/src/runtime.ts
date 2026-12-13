@@ -2,6 +2,7 @@
 import type { SeatModelId } from './index.js';
 export type Edition = 'executive' | 'spark';
 export type Locale = 'zh-CN' | 'zh-TW' | 'en-US';
+export type SessionSource = 'web' | 'mcp';
 export type ChannelId = 'claude-cli' | 'dsh' | 'minimax-api' | 'gemini-web'; // M1 只实现前两个
 export type SeatRole = 'steward' | 'ceo' | 'hrd' | 'cost_analyst'
   | 'cpa' | 'legal_ip' | 'industry_compliance' | 'intl_trade_legal' | 'cto';

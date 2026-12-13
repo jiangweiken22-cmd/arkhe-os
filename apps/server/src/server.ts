@@ -8,12 +8,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { AddressInfo } from 'node:net';
 import { evaluateProblemCharter, isValidDedicatedOwner, validateSeatModelBinding } from '@arkhe/core-engine';
 import { initOrchestration, step, type OrchestrationInput } from '@arkhe/core-engine/orchestrator';
-import type { ChannelBinding, ChannelId, Edition, Locale, SeatCallRequest, SeatChannel, SeatRole, ServerEvent } from '@arkhe/shared-contracts';
+import type { ChannelBinding, ChannelId, Edition, Locale, SeatCallRequest, SeatChannel, SeatRole, ServerEvent, SessionSource } from '@arkhe/shared-contracts';
 import { AllChannelsDownError, CassetteChannel, ClaudeCliChannel, DshChannel, MODEL_CHANNEL, Router, type CaseFixture, type SeatModelChoice } from '@arkhe/seat-runtime';
 import { Store, type SessionRow } from './store.js';
 
 const EDITIONS: readonly Edition[] = ['executive', 'spark'];
 const LOCALES: readonly Locale[] = ['zh-CN', 'zh-TW', 'en-US'];
+const SOURCES: readonly SessionSource[] = ['web', 'mcp'];
 const SEATS: readonly SeatRole[] = ['steward', 'ceo', 'hrd', 'cost_analyst', 'cpa', 'legal_ip', 'industry_compliance', 'intl_trade_legal', 'cto'];
 const MAX_TEXT = 4000;
 
@@ -154,17 +155,20 @@ export function createApp(o: AppOptions): Server {
         stopLossCny: r.stopLossCny,
         owner: r.owner,
         state: r.orch?.state ?? 'grilling',
+        source: r.source,
         grill: grillStatus(r),
       });
     }
     if (req.method === 'POST' && url.pathname === '/api/sessions') {
       const b = await body(req);
       if (!EDITIONS.includes(b.edition) || !LOCALES.includes(b.locale)) throw new HttpError(400, 'edition / locale invalid');
+      const source: SessionSource = b.source === undefined ? 'web' : b.source;
+      if (!SOURCES.includes(source)) throw new HttpError(400, 'source invalid');
       const idea = text(b.idea, 'idea');
       const seatModels = parseSeatModels(b.seatModels);
       const id = randomUUID();
-      store.create({ id, edition: b.edition, locale: b.locale, idea, stopLossCny: 0, owner: '', seatModels }, now());
-      return json(201, { id, state: 'grilling' });
+      store.create({ id, edition: b.edition, locale: b.locale, idea, stopLossCny: 0, owner: '', seatModels, source }, now());
+      return json(201, { id, state: 'grilling', source });
     }
     if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/grill$/))) {
       const b = await body(req); // 先读完请求体，再同步读库-校验-写回，中间不让出事件循环
@@ -200,6 +204,9 @@ export function createApp(o: AppOptions): Server {
     if (req.method === 'GET' && (g = m(/^\/api\/sessions\/([\w-]+)\/events$/))) {
       const sid = session(g[1]).id;
       const last = Number(req.headers['last-event-id'] ?? url.searchParams.get('lastEventId') ?? 0) || 0;
+      if (url.searchParams.get('format') === 'json') {
+        return json(200, store.eventsAfter(sid, last).map(e => ({ id: e.id, ev: JSON.parse(e.data) as ServerEvent })));
+      }
       res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache', connection: 'keep-alive' });
       // 回放与订阅在同一同步段内完成，中间不会漏事件
       for (const e of store.eventsAfter(sid, last)) res.write(`id: ${e.id}\ndata: ${e.data}\n\n`);

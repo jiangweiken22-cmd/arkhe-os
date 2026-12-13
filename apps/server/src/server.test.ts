@@ -184,9 +184,9 @@ test('GET /api/sessions：返回字段、按更新时间倒序与安全校验', 
     const { status, body: list } = await s.api('GET', '/api/sessions');
     assert.equal(status, 200);
     assert.deepEqual(list, [
-      { id: id3, idea: '点子三', state: 'grilling', updatedAt: 5000, verdict: null },
-      { id: id2, idea: f.idea, state: 'issued', updatedAt: 3000, verdict: 'go' },
-      { id: id1, idea: '点子一', state: 'grilling', updatedAt: 1000, verdict: null },
+      { id: id3, idea: '点子三', state: 'grilling', updatedAt: 5000, verdict: null, source: 'web' },
+      { id: id2, idea: f.idea, state: 'issued', updatedAt: 3000, verdict: 'go', source: 'web' },
+      { id: id1, idea: '点子一', state: 'grilling', updatedAt: 1000, verdict: null, source: 'web' },
     ]);
 
     // 鉴权与 Host/Origin 校验
@@ -224,7 +224,18 @@ test('GET /api/sessions/:id：返回 SessionSnapshot（按 locale 取题）与�
     assert.equal(enSnap.body.stopLossCny, 0);
     assert.equal(enSnap.body.owner, '');
     assert.equal(enSnap.body.state, 'grilling');
+    assert.equal(enSnap.body.source, 'web');
     assert.equal(enSnap.body.grill.nextQuestion, enSnap.body.questions[0]);
+
+    // source=mcp 写入与非法 source 校验
+    assert.equal((await s.api('POST', '/api/sessions', { edition: 'executive', locale: 'zh-CN', idea: '非法来源', source: 'cli' })).status, 400);
+    const mcpCreated = await s.api('POST', '/api/sessions', { edition: 'executive', locale: 'zh-CN', idea: 'MCP 发起', source: 'mcp' });
+    assert.equal(mcpCreated.status, 201);
+    assert.equal(mcpCreated.body.source, 'mcp');
+    const mcpSnap = await s.api('GET', `/api/sessions/${mcpCreated.body.id}`);
+    assert.equal(mcpSnap.body.source, 'mcp');
+    const allList = (await s.api('GET', '/api/sessions')).body as Array<{ id: string; source: string }>;
+    assert.equal(allList.find(x => x.id === mcpCreated.body.id)?.source, 'mcp');
 
     // 中文会话跑完推演后快照状态变为 issued，保留 answers / stopLossCny / owner
     const id = await s.open(f);

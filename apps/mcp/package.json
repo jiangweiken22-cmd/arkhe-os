@@ -1,0 +1,27 @@
+{
+  "name": "@arkhe/mcp",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "engines": { "node": ">=22.13.0" },
+  "bin": {
+    "arkhe-mcp": "./dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "node --disable-warning=ExperimentalWarning dist/index.js",
+    "pretest": "npm run build",
+    "test": "node --disable-warning=ExperimentalWarning --test dist/*.test.js"
+  },
+  "dependencies": {
+    "@arkhe/shared-contracts": "*",
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "zod": "^3.24.0"
+  },
+  "devDependencies": {
+    "@arkhe/seat-runtime": "*",
+    "@arkhe/server": "*"
+  }
+}
