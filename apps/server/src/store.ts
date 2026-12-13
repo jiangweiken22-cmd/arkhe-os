@@ -1,7 +1,7 @@
 // SQLite 持久化（node:sqlite，无第三方依赖）。事件只追加；裁决后会话快照冻结；预测锁定后不可改。
 import { DatabaseSync } from 'node:sqlite';
 import type { Orchestration } from '@arkhe/core-engine/orchestrator';
-import type { Edition, Locale, Prediction, SeatRole, ServerEvent } from '@arkhe/shared-contracts';
+import type { Edition, Locale, Prediction, SeatRole, ServerEvent, SessionState, Verdict } from '@arkhe/shared-contracts';
 import type { SeatModelChoice } from '@arkhe/seat-runtime';
 
 export interface SessionRow {
@@ -11,11 +11,20 @@ export interface SessionRow {
   seatModels: Partial<Record<SeatRole, SeatModelChoice>>;
 }
 
+export interface SessionSummary {
+  id: string;
+  idea: string;
+  state: SessionState;
+  updatedAt: number;
+  verdict: Verdict | null;
+}
+
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS sessions(
   id TEXT PRIMARY KEY, edition TEXT NOT NULL, locale TEXT NOT NULL, idea TEXT NOT NULL,
   stop_loss REAL NOT NULL DEFAULT 0, owner TEXT NOT NULL DEFAULT '', answers TEXT NOT NULL DEFAULT '[]',
-  state TEXT NOT NULL DEFAULT 'grilling', orch TEXT, seat_models TEXT NOT NULL DEFAULT '{}');
+  state TEXT NOT NULL DEFAULT 'grilling', orch TEXT, seat_models TEXT NOT NULL DEFAULT '{}',
+  updated_at INTEGER NOT NULL DEFAULT 0);
 CREATE TRIGGER IF NOT EXISTS sessions_frozen BEFORE UPDATE ON sessions WHEN OLD.state = 'issued'
   BEGIN SELECT RAISE(ABORT, 'session issued: snapshot frozen'); END;
 CREATE TABLE IF NOT EXISTS events(session_id TEXT NOT NULL, id INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(session_id, id));
@@ -33,8 +42,9 @@ export class Store {
   constructor(path = ':memory:') {
     this.db = new DatabaseSync(path);
     this.db.exec('PRAGMA journal_mode = WAL;' + SCHEMA);
-    // 旧库没有 seat_models 列：补上，已存在时 SQLite 报 duplicate column，忽略。
+    // 旧库没有 seat_models / updated_at 列：补上，已存在时 SQLite 报 duplicate column，忽略。
     try { this.db.exec("ALTER TABLE sessions ADD COLUMN seat_models TEXT NOT NULL DEFAULT '{}'"); } catch {}
+    try { this.db.exec('ALTER TABLE sessions ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0'); } catch {}
   }
 
   tx<T>(fn: () => T): T {
@@ -42,9 +52,25 @@ export class Store {
     try { const r = fn(); this.db.exec('COMMIT'); return r; } catch (e) { this.db.exec('ROLLBACK'); throw e; }
   }
 
-  create(r: Omit<SessionRow, 'answers' | 'orch'>) {
-    this.db.prepare('INSERT INTO sessions(id, edition, locale, idea, stop_loss, owner, seat_models) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run(r.id, r.edition, r.locale, r.idea, r.stopLossCny, r.owner, JSON.stringify(r.seatModels));
+  create(r: Omit<SessionRow, 'answers' | 'orch'>, updatedAt = Date.now()) {
+    this.db.prepare('INSERT INTO sessions(id, edition, locale, idea, stop_loss, owner, seat_models, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(r.id, r.edition, r.locale, r.idea, r.stopLossCny, r.owner, JSON.stringify(r.seatModels), updatedAt);
+  }
+
+  list(): SessionSummary[] {
+    const rows = this.db.prepare('SELECT id, idea, state, updated_at, orch FROM sessions ORDER BY updated_at DESC, rowid DESC').all() as {
+      id: string; idea: string; state: SessionState; updated_at: number; orch: string | null;
+    }[];
+    return rows.map(r => {
+      const orch = r.orch ? JSON.parse(r.orch) as Orchestration : null;
+      return {
+        id: r.id,
+        idea: r.idea,
+        state: r.state,
+        updatedAt: r.updated_at,
+        verdict: orch?.order?.verdict ?? null,
+      };
+    });
   }
 
   get(id: string): SessionRow | undefined {
@@ -56,12 +82,14 @@ export class Store {
     };
   }
 
-  saveGrill(id: string, answers: string[], stopLossCny: number, owner: string) {
-    this.db.prepare('UPDATE sessions SET answers = ?, stop_loss = ?, owner = ? WHERE id = ?').run(JSON.stringify(answers), stopLossCny, owner, id);
+  saveGrill(id: string, answers: string[], stopLossCny: number, owner: string, updatedAt = Date.now()) {
+    this.db.prepare('UPDATE sessions SET answers = ?, stop_loss = ?, owner = ?, updated_at = ? WHERE id = ?')
+      .run(JSON.stringify(answers), stopLossCny, owner, updatedAt, id);
   }
 
-  saveOrch(id: string, o: Orchestration) {
-    this.db.prepare('UPDATE sessions SET state = ?, orch = ? WHERE id = ?').run(o.state, JSON.stringify(o), id);
+  saveOrch(id: string, o: Orchestration, updatedAt = Date.now()) {
+    this.db.prepare('UPDATE sessions SET state = ?, orch = ?, updated_at = ? WHERE id = ?')
+      .run(o.state, JSON.stringify(o), updatedAt, id);
   }
 
   /** 返回该会话内单调递增的事件 id（SSE 的 Last-Event-ID） */

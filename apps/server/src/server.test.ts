@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import type { AddressInfo } from 'node:net';
 import type { ChannelId, SeatCallRequest, SeatChannel, ServerEvent } from '@arkhe/shared-contracts';
 import { CassetteChannel, ChannelError, Router, type CaseFixture } from '@arkhe/seat-runtime';
-import { createApp, DEFAULT_BINDINGS } from './server.js';
+import { createApp, DEFAULT_BINDINGS, type AppOptions } from './server.js';
 import { Store } from './store.js';
 
 const root = fileURLToPath(new URL('../../../fixtures/', import.meta.url));
@@ -13,9 +13,9 @@ const fixtures: CaseFixture[] = ['golden', 'adversarial'].flatMap(d =>
   readdirSync(root + d).filter(f => f.endsWith('.json')).sort().map(f => JSON.parse(readFileSync(`${root}${d}/${f}`, 'utf8'))));
 const TOKEN = 't'.repeat(64);
 
-async function boot(ch: SeatChannel | Map<ChannelId, SeatChannel>, store = new Store()) {
+async function boot(ch: SeatChannel | Map<ChannelId, SeatChannel>, store = new Store(), extra: Partial<AppOptions> = {}) {
   const channels = ch instanceof Map ? ch : new Map<ChannelId, SeatChannel>([['claude-cli', ch]]);
-  const app = createApp({ store, router: new Router(channels, DEFAULT_BINDINGS), token: TOKEN });
+  const app = createApp({ store, router: new Router(channels, DEFAULT_BINDINGS), token: TOKEN, ...extra });
   await new Promise<void>(r => app.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${(app.address() as AddressInfo).port}`;
   const api = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
@@ -110,6 +110,48 @@ test('全通道故障 → suspended → resume → issued', async () => {
     const after = await s.events(id, e => e.type === 'verdict', before.at(-1)![0]!);
     const v = after.at(-1)![1];
     assert.ok(v.type === 'verdict' && v.order.verdict === 'go');
+  } finally { await s.close(); }
+});
+
+test('GET /api/sessions：返回字段、按更新时间倒序与安全校验', async () => {
+  const f = fixtures.find(x => x.id === 'golden-01-go')!;
+  let clock = 1000;
+  const s = await boot(new CassetteChannel(f), new Store(), { now: () => clock });
+  try {
+    assert.deepEqual((await s.api('GET', '/api/sessions')).body, []);
+
+    clock = 1000;
+    const { body: { id: id1 } } = await s.api('POST', '/api/sessions', { edition: 'executive', locale: 'zh-CN', idea: '点子一' });
+
+    clock = 2000;
+    const id2 = await s.open(f);
+    clock = 3000;
+    await s.api('POST', `/api/sessions/${id2}/run`);
+    await s.events(id2, e => e.type === 'verdict');
+
+    clock = 2500;
+    const { body: { id: id3 } } = await s.api('POST', '/api/sessions', { edition: 'spark', locale: 'zh-CN', idea: '点子三' });
+    clock = 5000;
+    await s.api('POST', `/api/sessions/${id3}/grill`, { answer: '同学会买单' });
+
+    const { status, body: list } = await s.api('GET', '/api/sessions');
+    assert.equal(status, 200);
+    assert.deepEqual(list, [
+      { id: id3, idea: '点子三', state: 'grilling', updatedAt: 5000, verdict: null },
+      { id: id2, idea: f.idea, state: 'issued', updatedAt: 3000, verdict: 'go' },
+      { id: id1, idea: '点子一', state: 'grilling', updatedAt: 1000, verdict: null },
+    ]);
+
+    // 鉴权与 Host/Origin 校验
+    assert.equal((await s.api('GET', '/api/sessions', undefined, { 'x-arkhe-token': 'wrong' })).status, 401);
+    assert.equal((await s.api('GET', '/api/sessions', undefined, { origin: 'https://evil.example' })).status, 403);
+    const port = (s.app.address() as AddressInfo).port;
+    const okOrigin = await fetch(`http://127.0.0.1:${port}/api/sessions`, { headers: { 'x-arkhe-token': TOKEN, origin: 'http://localhost:5178' } });
+    assert.equal(okOrigin.status, 200);
+    assert.equal(okOrigin.headers.get('access-control-allow-origin'), 'http://localhost:5178');
+    const { request } = await import('node:http');
+    const badHost = await new Promise<number>(r => request({ port, host: '127.0.0.1', path: '/api/sessions', headers: { host: 'evil.example', 'x-arkhe-token': TOKEN } }, res => { res.resume(); r(res.statusCode!); }).end());
+    assert.equal(badHost, 403);
   } finally { await s.close(); }
 });
 

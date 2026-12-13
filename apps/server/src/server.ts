@@ -54,7 +54,7 @@ export function createApp(o: AppOptions): Server {
     const { next, effects } = step(prev, input);
     const evs = effects.flatMap(e => (e.kind === 'emit' ? [e.event] : []));
     const ids = store.tx(() => {
-      if (next !== prev) store.saveOrch(sid, next);
+      if (next !== prev) store.saveOrch(sid, next, now());
       if (next.state === 'issued' && prev.state !== 'issued') store.insertPredictions(next.predictions);
       return evs.map(e => store.append(sid, e));
     });
@@ -109,13 +109,14 @@ export function createApp(o: AppOptions): Server {
     const json = (status: number, v: unknown) => { res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(v)); };
     let g: RegExpExecArray | null;
 
+    if (req.method === 'GET' && url.pathname === '/api/sessions') return json(200, store.list());
     if (req.method === 'POST' && url.pathname === '/api/sessions') {
       const b = await body(req);
       if (!EDITIONS.includes(b.edition) || !LOCALES.includes(b.locale)) throw new HttpError(400, 'edition / locale invalid');
       const idea = text(b.idea, 'idea');
       const seatModels = parseSeatModels(b.seatModels);
       const id = randomUUID();
-      store.create({ id, edition: b.edition, locale: b.locale, idea, stopLossCny: 0, owner: '', seatModels });
+      store.create({ id, edition: b.edition, locale: b.locale, idea, stopLossCny: 0, owner: '', seatModels }, now());
       return json(201, { id, state: 'grilling' });
     }
     if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/grill$/))) {
@@ -128,7 +129,7 @@ export function createApp(o: AppOptions): Server {
         r.stopLossCny = b.stopLossCny;
       }
       if (b.owner !== undefined) r.owner = text(b.owner, 'owner', 200);
-      store.saveGrill(r.id, r.answers, r.stopLossCny, r.owner);
+      store.saveGrill(r.id, r.answers, r.stopLossCny, r.owner, now());
       return json(200, grillStatus(r));
     }
     if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/run$/))) {
@@ -139,7 +140,7 @@ export function createApp(o: AppOptions): Server {
       store.saveOrch(r.id, initOrchestration({
         sessionId: r.id, edition: r.edition, locale: r.locale, idea: r.idea,
         stopLossCny: r.stopLossCny, owner: r.owner, grillAnswers: r.answers,
-      }));
+      }), now());
       drive(r.id, { type: 'start', now: now() });
       return json(202, { id: r.id });
     }
