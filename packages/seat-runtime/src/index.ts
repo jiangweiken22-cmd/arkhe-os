@@ -1,0 +1,254 @@
+import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type {
+  BreakerState, ChannelBinding, ChannelHealth, ChannelId, Edition, Locale,
+  SeatCallRequest, SeatCallResult, SeatChannel, Verdict,
+} from '@arkhe/shared-contracts';
+
+/** docs/M1_SEAT_REPLY.md §3 */
+export interface CaseFixture {
+  id: string; title: string; edition: Edition; locale: Locale;
+  idea: string; grillAnswers: string[]; stopLossCny: number; owner: string;
+  expect: { verdict: Verdict; rounds: 1 | 2; minRewrites?: number; minFailedGates?: number; suspended?: boolean };
+  replies: Record<string, string>;
+  failChannels?: Record<string, 'timeout' | 'exit'>;
+}
+
+/** 通道故障（超时 / 非零退出）。只有它计入熔断；门禁失败不经过本包。 */
+export class ChannelError extends Error {
+  constructor(readonly kind: 'timeout' | 'exit', message: string = kind) {
+    super(message);
+    this.name = 'ChannelError';
+  }
+}
+
+const elapsed = (t0: number) => Math.round(performance.now() - t0);
+
+export class ClaudeCliChannel implements SeatChannel {
+  readonly id = 'claude-cli' as const;
+  constructor(private opts: { bin?: string; totalTimeoutMs?: number } = {}) {}
+
+  call(req: SeatCallRequest, model: string, signal: AbortSignal, onDelta?: (t: string) => void): Promise<SeatCallResult> {
+    const { bin = 'claude', totalTimeoutMs = 120_000 } = this.opts;
+    if (signal.aborted) return Promise.reject(new ChannelError('timeout', 'aborted'));
+    const t0 = performance.now();
+    return new Promise((resolve, reject) => {
+      // 不经过 shell：参数原样传给 execve，prompt 只走 stdin。
+      // 席位只做纯文本推理：禁用工具 / MCP / 用户设置，cwd 设为 tmpdir 不加载项目 CLAUDE.md，防止点子文本里的提示注入操作本机。
+      const child = spawn(bin, [
+        '-p', '--output-format', 'stream-json', '--verbose', '--model', model, '--system-prompt', req.system,
+        '--tools', '', '--strict-mcp-config', '--setting-sources', '', '--no-session-persistence',
+      ], { cwd: tmpdir() });
+      let settled = false, buf = '', stderr = '';
+      let result: string | undefined, usage: SeatCallResult['usage'], resultError: string | undefined;
+      const finish = (err?: Error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(first); clearTimeout(total);
+        signal.removeEventListener('abort', onAbort);
+        if (err) { child.kill('SIGKILL'); return reject(err); }
+        resolve({ channel: this.id, model, text: result!, latencyMs: elapsed(t0), usage });
+      };
+      const onTimeout = () => finish(new ChannelError('timeout', `claude-cli timeout after ${elapsed(t0)}ms`));
+      const onAbort = () => finish(new ChannelError('timeout', 'aborted'));
+      const first = setTimeout(onTimeout, 30_000); // 首个输出 30s
+      const total = setTimeout(onTimeout, totalTimeoutMs);
+      signal.addEventListener('abort', onAbort, { once: true });
+
+      const line = (raw: string) => {
+        let ev: any;
+        try { ev = JSON.parse(raw); } catch { return; } // ponytail: 非 JSON 行直接忽略
+        if (ev.type === 'assistant') {
+          for (const c of ev.message?.content ?? []) if (c.type === 'text' && c.text) onDelta?.(c.text);
+        } else if (ev.type === 'result') {
+          if (ev.is_error || typeof ev.result !== 'string') resultError = String(ev.result ?? ev.subtype ?? 'result error');
+          else result = ev.result;
+          if (ev.usage) usage = { inputTokens: ev.usage.input_tokens ?? 0, outputTokens: ev.usage.output_tokens ?? 0 };
+        }
+      };
+      child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+        clearTimeout(first);
+        buf += chunk;
+        for (let i; (i = buf.indexOf('\n')) >= 0; buf = buf.slice(i + 1)) line(buf.slice(0, i));
+      });
+      child.stderr.setEncoding('utf8').on('data', (c: string) => { if (stderr.length < 500) stderr += c; });
+      child.on('error', (e) => finish(new ChannelError('exit', e.message)));
+      child.on('close', (code) => {
+        if (buf) line(buf);
+        if (code !== 0) return finish(new ChannelError('exit', `exit ${code}: ${stderr.slice(0, 500)}`));
+        if (resultError !== undefined || result === undefined) return finish(new ChannelError('exit', (resultError ?? 'no result line').slice(0, 500)));
+        finish();
+      });
+      child.stdin.on('error', () => {}); // 子进程提前退出时的 EPIPE 由 close 分支处理
+      child.stdin.end(req.prompt);
+    });
+  }
+}
+
+function defaultDshKey(): string | undefined {
+  if (process.env.DSH_OPENAI_GATEWAY_API_KEY) return process.env.DSH_OPENAI_GATEWAY_API_KEY;
+  try { return readFileSync(join(homedir(), '.dsh/openai-gateway/api-key'), 'utf8').trim() || undefined; } catch { return undefined; }
+}
+
+export class DshChannel implements SeatChannel {
+  readonly id = 'dsh' as const;
+  private key: string | undefined;
+  private port: number;
+  private timeoutMs: number;
+  constructor(opts: { port?: number; key?: string; timeoutMs?: number } = {}) {
+    this.port = opts.port ?? 8326;
+    this.key = opts.key ?? defaultDshKey();
+    this.timeoutMs = opts.timeoutMs ?? 120_000;
+  }
+
+  async call(req: SeatCallRequest, model: string, signal: AbortSignal): Promise<SeatCallResult> {
+    const t0 = performance.now();
+    let data: any;
+    try {
+      const res = await fetch(`http://127.0.0.1:${this.port}/v1/chat/completions`, {
+        method: 'POST',
+        signal: AbortSignal.any([signal, AbortSignal.timeout(this.timeoutMs)]),
+        headers: { 'content-type': 'application/json', ...(this.key ? { authorization: `Bearer ${this.key}` } : {}) },
+        body: JSON.stringify({
+          model,
+          messages: [{ role: 'system', content: req.system }, { role: 'user', content: req.prompt }],
+          reasoning_effort: 'max', stream: false,
+        }),
+      });
+      if (res.status >= 400) throw new ChannelError('exit', `HTTP ${res.status}: ${(await res.text()).slice(0, 500)}`);
+      data = await res.json();
+    } catch (e: any) {
+      if (e instanceof ChannelError) throw e;
+      if (signal.aborted || e?.name === 'TimeoutError' || e?.name === 'AbortError') throw new ChannelError('timeout', `dsh ${e?.name ?? 'timeout'}`);
+      throw new ChannelError('exit', `dsh: ${e?.message ?? e}`);
+    }
+    const text = data?.choices?.[0]?.message?.content;
+    if (typeof text !== 'string') throw new ChannelError('exit', 'dsh: missing choices[0].message.content');
+    const u = data.usage;
+    return {
+      channel: this.id, model, text, latencyMs: elapsed(t0),
+      usage: u ? { inputTokens: u.prompt_tokens ?? 0, outputTokens: u.completion_tokens ?? 0 } : undefined,
+    };
+  }
+}
+
+export class CassetteChannel implements SeatChannel {
+  constructor(private fixture: CaseFixture, readonly id: ChannelId = 'claude-cli') {}
+
+  async call(req: SeatCallRequest, model: string, _signal: AbortSignal, onDelta?: (t: string) => void): Promise<SeatCallResult> {
+    const key = `${req.seat}:${req.round}:${req.attempt}`;
+    const fail = this.fixture.failChannels?.[key];
+    if (fail) throw new ChannelError(fail, `cassette ${key}: ${fail}`);
+    const text = this.fixture.replies[key];
+    if (text === undefined) throw new ChannelError('exit', `cassette miss ${key}`);
+    onDelta?.(text);
+    return { channel: this.id, model, text, latencyMs: 0 };
+  }
+}
+
+/** 纯状态熔断器：时间全部由调用方传入。 */
+export class Breaker {
+  state: BreakerState = 'closed';
+  failures = 0;
+  lastError?: string;
+  private probing = false;
+  constructor(readonly id: ChannelId, public since = 0) {}
+
+  private tick(nowMs: number) {
+    if (this.state === 'open' && nowMs - this.since >= 60_000) {
+      this.state = 'half_open'; this.since = nowMs; this.probing = false;
+    }
+  }
+  /** 是否放行一次调用；half_open 只放行 1 次探测。 */
+  allow(nowMs: number): boolean {
+    this.tick(nowMs);
+    if (this.state === 'closed') return true;
+    if (this.state === 'half_open' && !this.probing) return (this.probing = true);
+    return false;
+  }
+  success(nowMs: number) {
+    if (this.state !== 'closed') { this.state = 'closed'; this.since = nowMs; }
+    this.failures = 0; this.probing = false; this.lastError = undefined;
+  }
+  failure(nowMs: number, err: string) {
+    this.failures++; this.lastError = err; this.probing = false;
+    if (this.state === 'half_open' || (this.state === 'closed' && this.failures >= 3)) {
+      this.state = 'open'; this.since = nowMs;
+    }
+  }
+  /** 调用被调用方取消：不算成功也不算失败，归还探测名额。 */
+  cancel() { this.probing = false; }
+  health(nowMs?: number): ChannelHealth {
+    if (nowMs !== undefined) this.tick(nowMs);
+    return { id: this.id, state: this.state, failures: this.failures, since: this.since, lastError: this.lastError };
+  }
+}
+
+/** FIFO 并发闸：释放时把名额直接交给队首。 */
+function limiter(max: number) {
+  let active = 0;
+  const queue: (() => void)[] = [];
+  return async <T>(fn: () => Promise<T>): Promise<T> => {
+    if (active < max) active++;
+    else await new Promise<void>((r) => queue.push(r));
+    try { return await fn(); } finally { const next = queue.shift(); if (next) next(); else active--; }
+  };
+}
+
+/** 席位的全部通道都不可用或都失败；server 据此把会话转 suspended。 */
+export class AllChannelsDownError extends Error {
+  constructor(readonly seat: string, readonly errors: string[]) {
+    super(`all channels down for ${seat}: ${errors.join('; ')}`);
+    this.name = 'AllChannelsDownError';
+  }
+}
+
+export class Router {
+  private breakers = new Map<ChannelId, Breaker>();
+  private limits = new Map<ChannelId, ReturnType<typeof limiter>>();
+
+  /** ChannelBinding.model 只对应 primary；fallback 通道的模型取 fallbackModels[id]。 */
+  constructor(
+    private channels: Map<ChannelId, SeatChannel>,
+    private bindings: ChannelBinding[],
+    private now: () => number = Date.now,
+    private fallbackModels: Partial<Record<ChannelId, string>> = { 'claude-cli': 'claude-opus-5-5', dsh: 'deepseek-account/deepseek-flash' },
+  ) {
+    for (const id of channels.keys()) {
+      this.breakers.set(id, new Breaker(id, now()));
+      this.limits.set(id, limiter(2));
+    }
+  }
+
+  /** 每次都从 primary 开始试（breaker 放行即可），所以主通道恢复后自动切回。 */
+  async call(req: SeatCallRequest, signal: AbortSignal, onDelta?: (t: string) => void): Promise<{ result: SeatCallResult; degradedFrom?: ChannelId }> {
+    const b = this.bindings.find((x) => x.role === req.seat);
+    if (!b) throw new Error(`no channel binding for seat ${req.seat}`);
+    const errors: string[] = [];
+    for (const id of [b.primary, ...b.fallbacks]) {
+      const model = id === b.primary ? b.model : this.fallbackModels[id];
+      if (!model) { errors.push(`${id}: no model`); continue; } // 在 allow() 之前跳过，不占 half_open 探测名额
+      const ch = this.channels.get(id), br = this.breakers.get(id);
+      if (!ch || !br || !br.allow(this.now())) { errors.push(`${id}: unavailable`); continue; }
+      try {
+        // 超时计时从拿到并发名额开始，排队时间不算。
+        const result = await this.limits.get(id)!(() => ch.call(req, model, AbortSignal.any([signal, AbortSignal.timeout(b.timeoutMs)]), onDelta));
+        br.success(this.now());
+        return id === b.primary ? { result } : { result, degradedFrom: b.primary };
+      } catch (e: any) {
+        if (signal.aborted) { br.cancel(); throw e; } // 调用方取消，不算通道故障，也不降级
+        const msg = e?.message ?? String(e);
+        br.failure(this.now(), msg);
+        errors.push(`${id}: ${msg}`);
+      }
+    }
+    throw new AllChannelsDownError(req.seat, errors);
+  }
+
+  health(): ChannelHealth[] {
+    const t = this.now();
+    return [...this.breakers.values()].map((b) => b.health(t));
+  }
+}
