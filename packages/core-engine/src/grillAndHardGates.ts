@@ -151,7 +151,7 @@ export function auditFiveHardGates(input: HardGateAuditInput): FourFieldSeatOutp
     {
       seatId: 'cpa_tax_architect',
       hat: 'black',
-      modelSignature: 'gpt-6.2-sol (xhigh)',
+      modelSignature: 'claude-opus-5-5 (max)',
       plainVerdict: input.hasMissingInputInvoices
         ? isSpark
           ? tr(
@@ -238,7 +238,7 @@ export function auditFiveHardGates(input: HardGateAuditInput): FourFieldSeatOutp
     {
       seatId: 'international_trade_legal',
       hat: 'white',
-      modelSignature: 'gpt-6.2-sol (xhigh)',
+      modelSignature: 'claude-opus-5-5 (max)',
       plainVerdict: input.crossBorderDataOrTrade
         ? tr(
             loc,

@@ -144,7 +144,7 @@
 | 2.1 | Grill Me：85% 清晰度闸门 | M1 | 规则已有，M1 接入 LLM 追问 |
 | 2.1 | 锁定最大可承受净亏损止损线 | M1 | 写进裁决令。运行时告警见 A8（M4） |
 | 2.1 | 拦截“老板兼管/待定”责任人 | M1 | |
-| 2.2 | 按角色绑模 | M1 / M2 | M1 接 `claude -p` 和 DSH。M2 接 `codex exec`、`gemini`、MiniMax |
+| 2.2 | 按角色绑模 | M1 / M2 | M1 接 `claude -p` 和 DSH。M2 接 Gemini.app Carbon（网页额度）、Antigravity Neon、MiniMax M4，只用白名单模型 |
 | 2.2 | 热备熔断 | M1 | |
 | 2.2 | **恢复切回主通道** | M1 | **ROADMAP 只写了切换，没写切回** |
 | 2.3 | 科层指挥链 | M1 | |
@@ -224,7 +224,7 @@
 ```ts
 export type Edition = 'executive' | 'spark';
 export type Locale = 'zh-CN' | 'zh-TW' | 'en-US';
-export type ChannelId = 'claude-cli' | 'dsh' | 'codex-cli' | 'gemini-cli' | 'minimax-api'; // M1 只实现前两个
+export type ChannelId = 'claude-cli' | 'dsh' | 'minimax-api'; // M1 只实现前两个
 export type SeatRole = 'steward' | 'ceo' | 'hrd' | 'cost_analyst'
   | 'cpa' | 'legal_ip' | 'industry_compliance' | 'intl_trade_legal' | 'cto';
 export const CHAIN_ORDER = ['ceo', 'hrd', 'cost_analyst', 'cpa'] as const satisfies readonly SeatRole[];

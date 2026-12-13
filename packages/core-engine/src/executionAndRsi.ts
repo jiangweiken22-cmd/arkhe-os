@@ -17,8 +17,8 @@ export const DEFAULT_ROLE_QUOTA_BINDINGS: ModelChannelBinding[] = [
   {
     seatId: 'chief_of_staff',
     seatLabel: { 'zh-CN': '大内总管 Bot', 'zh-TW': '大內總管 Bot', 'en-US': 'Chief-of-Staff Bot' },
-    primaryModel: 'gemini-carbon-max',
-    primarySource: 'gemini_cli',
+    primaryModel: 'gemini-4-carbon',
+    primarySource: 'gemini_app_carbon',
     fallbackModel: 'claude-opus-5-5',
     effort: 'max',
     circuitState: 'CLOSED',
@@ -35,10 +35,10 @@ export const DEFAULT_ROLE_QUOTA_BINDINGS: ModelChannelBinding[] = [
   {
     seatId: 'cfo_cpa_auditor',
     seatLabel: { 'zh-CN': 'CFO & CPA 财税挑刺官', 'zh-TW': 'CFO & 會計稅務挑刺官', 'en-US': 'CFO & CPA Tax Contrarian' },
-    primaryModel: 'gpt-6.2-sol',
-    primarySource: 'codex_cli',
-    fallbackModel: 'claude-opus-5-5',
-    effort: 'xhigh',
+    primaryModel: 'claude-opus-5-5',
+    primarySource: 'claude_cli_ppai',
+    fallbackModel: 'deepseek-account/deepseek-flash',
+    effort: 'max',
     circuitState: 'CLOSED',
   },
   {
@@ -55,8 +55,8 @@ export const DEFAULT_ROLE_QUOTA_BINDINGS: ModelChannelBinding[] = [
     seatLabel: { 'zh-CN': '人事/采购核价与社媒消费群', 'zh-TW': '人事/採購核價與社群消費群', 'en-US': 'HR/Procurement & Social Consumer Swarm' },
     primaryModel: 'deepseek-account/deepseek-flash',
     primarySource: 'dsh_flash',
-    fallbackModel: 'ollama-qwen3',
-    effort: 'high',
+    fallbackModel: 'claude-opus-5-5',
+    effort: 'max',
     circuitState: 'CLOSED',
   },
 ];

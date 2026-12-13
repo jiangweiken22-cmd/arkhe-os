@@ -1,7 +1,7 @@
 // ArkheOS M1 runtime contract. Source: docs/M1_BLUEPRINT_OPUS.md §三[2]. Locked at tag contracts-m1; read-only afterwards.
 export type Edition = 'executive' | 'spark';
 export type Locale = 'zh-CN' | 'zh-TW' | 'en-US';
-export type ChannelId = 'claude-cli' | 'dsh' | 'codex-cli' | 'gemini-cli' | 'minimax-api'; // M1 只实现前两个
+export type ChannelId = 'claude-cli' | 'dsh' | 'minimax-api'; // M1 只实现前两个
 export type SeatRole = 'steward' | 'ceo' | 'hrd' | 'cost_analyst'
   | 'cpa' | 'legal_ip' | 'industry_compliance' | 'intl_trade_legal' | 'cto';
 export const CHAIN_ORDER = ['ceo', 'hrd', 'cost_analyst', 'cpa'] as const satisfies readonly SeatRole[];

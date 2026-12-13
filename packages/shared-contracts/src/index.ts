@@ -24,7 +24,7 @@ export interface ModelChannelBinding {
   seatId: string;
   seatLabel: Record<LocaleCode, string>;
   primaryModel: string;
-  primarySource: 'claude_cli_ppai' | 'codex_cli' | 'agy_neon' | 'gemini_cli' | 'minimax_m4' | 'dsh_flash' | 'ollama_local';
+  primarySource: 'claude_cli_ppai' | 'agy_neon' | 'gemini_app_carbon' | 'minimax_m4' | 'dsh_flash';
   fallbackModel: string;
   effort: 'max' | 'xhigh' | 'high';
   circuitState: 'CLOSED' | 'OPEN' | 'HALF_OPEN';
