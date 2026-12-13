@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { AddressInfo } from 'node:net';
 import type { ChannelId, SeatCallRequest, SeatChannel, ServerEvent } from '@arkhe/shared-contracts';
@@ -149,10 +151,63 @@ test('GET /api/sessions：返回字段、按更新时间倒序与安全校验', 
     const okOrigin = await fetch(`http://127.0.0.1:${port}/api/sessions`, { headers: { 'x-arkhe-token': TOKEN, origin: 'http://localhost:5178' } });
     assert.equal(okOrigin.status, 200);
     assert.equal(okOrigin.headers.get('access-control-allow-origin'), 'http://localhost:5178');
+    const sameOrigin = await fetch(`http://127.0.0.1:${port}/api/sessions`, { headers: { 'x-arkhe-token': TOKEN, origin: `http://127.0.0.1:${port}` } });
+    assert.equal(sameOrigin.status, 200);
     const { request } = await import('node:http');
     const badHost = await new Promise<number>(r => request({ port, host: '127.0.0.1', path: '/api/sessions', headers: { host: 'evil.example', 'x-arkhe-token': TOKEN } }, res => { res.resume(); r(res.statusCode!); }).end());
     assert.equal(badHost, 403);
   } finally { await s.close(); }
+});
+
+test('静态托管 /：托管 workbench 产物、SPA 回退、防路径穿越且不绕过 /api 鉴权', async () => {
+  const f = fixtures[0];
+  const dir = mkdtempSync(join(tmpdir(), 'arkhe-static-'));
+  mkdirSync(join(dir, 'assets'), { recursive: true });
+  writeFileSync(join(dir, 'index.html'), '<!doctype html><html><body>workbench</body></html>');
+  writeFileSync(join(dir, 'assets/app.js'), 'console.log("ok");');
+  const s = await boot(new CassetteChannel(f), new Store(), { staticDir: dir });
+  try {
+    const port = (s.app.address() as AddressInfo).port;
+    const base = `http://127.0.0.1:${port}`;
+
+    const rootRes = await fetch(`${base}/`);
+    assert.equal(rootRes.status, 200);
+    assert.equal(rootRes.headers.get('content-type'), 'text/html; charset=utf-8');
+    assert.equal(rootRes.headers.get('referrer-policy'), 'no-referrer');
+    assert.equal(rootRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.match(await rootRes.text(), /workbench/);
+
+    const jsRes = await fetch(`${base}/assets/app.js`);
+    assert.equal(jsRes.status, 200);
+    assert.equal(jsRes.headers.get('content-type'), 'text/javascript; charset=utf-8');
+    assert.match(jsRes.headers.get('cache-control') ?? '', /immutable/);
+
+    const spaRes = await fetch(`${base}/sessions/demo`);
+    assert.equal(spaRes.status, 200);
+    assert.match(await spaRes.text(), /workbench/);
+
+    assert.equal((await fetch(`${base}/assets/missing.js`)).status, 404);
+    assert.equal((await fetch(`${base}/api/sessions`)).status, 401);
+
+    // 路径穿越（%2e%2e%2f 绕过 URL 规范化后由 resolve 前缀校验拦截为 403）与 DNS rebinding 均被拦截
+    const { request } = await import('node:http');
+    const traversal = await new Promise<number>(r => request({ port, host: '127.0.0.1', path: '/%2e%2e%2fpackage.json' }, res => { res.resume(); r(res.statusCode!); }).end());
+    assert.equal(traversal, 403);
+
+    // 同源 POST 携带自身 Origin 应放行
+    const postRes = await fetch(`${base}/api/sessions`, {
+      method: 'POST',
+      headers: { 'x-arkhe-token': TOKEN, 'content-type': 'application/json', origin: base },
+      body: JSON.stringify({ edition: 'executive', locale: 'zh-CN', idea: '同源创建测试' }),
+    });
+    assert.equal(postRes.status, 201);
+
+    const badHost = await new Promise<number>(r => request({ port, host: '127.0.0.1', path: '/', headers: { host: 'evil.example' } }, res => { res.resume(); r(res.statusCode!); }).end());
+    assert.equal(badHost, 403);
+  } finally {
+    await s.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('安全：token / Host / Origin / grill 闸门 / 输入校验', async () => {

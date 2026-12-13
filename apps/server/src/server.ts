@@ -1,8 +1,10 @@
 // 本地推演服务：HTTP + SSE，只绑 127.0.0.1。编排是纯函数 step()，这里只做 I/O：持久化、调通道、推流。
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { spawn } from 'node:child_process';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { extname, join, resolve, sep } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { AddressInfo } from 'node:net';
 import { evaluateProblemCharter, validateSeatModelBinding } from '@arkhe/core-engine';
 import { initOrchestration, step, type OrchestrationInput } from '@arkhe/core-engine/orchestrator';
@@ -35,7 +37,28 @@ export interface AppOptions {
   bindings?: ChannelBinding[]; now?: () => number;
   /** 允许跨域调用的前端源（workbench dev server） */
   origins?: string[];
+  /** 在 / 托管的前端构建产物目录（apps/workbench/dist） */
+  staticDir?: string;
 }
+
+const MIME: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+  '.ttf': 'font/ttf',
+  '.txt': 'text/plain; charset=utf-8',
+  '.map': 'application/json; charset=utf-8',
+};
 
 export function createApp(o: AppOptions): Server {
   const { store, router, token } = o;
@@ -183,11 +206,12 @@ export function createApp(o: AppOptions): Server {
   const server = createServer(async (req, res) => {
     const port = (server.address() as AddressInfo).port;
     const origin = req.headers.origin;
+    const selfOrigins = new Set([`http://127.0.0.1:${port}`, `http://localhost:${port}`]);
     try {
-      // 防 DNS rebinding：Host 只认本机；防跨站：Origin 只认白名单。
+      // 防 DNS rebinding：Host 只认本机；防跨站：Origin 只认白名单（含本服务同源）。
       if (req.headers.host !== `127.0.0.1:${port}` && req.headers.host !== `localhost:${port}`) throw new HttpError(403, 'bad host');
       if (origin !== undefined) {
-        if (!origins.has(origin)) throw new HttpError(403, 'bad origin');
+        if (!origins.has(origin) && !selfOrigins.has(origin)) throw new HttpError(403, 'bad origin');
         res.setHeader('access-control-allow-origin', origin);
         res.setHeader('vary', 'origin');
       }
@@ -196,6 +220,11 @@ export function createApp(o: AppOptions): Server {
         return res.end();
       }
       const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+      const isApi = url.pathname === '/api' || url.pathname.startsWith('/api/');
+      if (!isApi && o.staticDir) {
+        serveStatic(req, res, url.pathname, o.staticDir);
+        return;
+      }
       // EventSource 不能带自定义头，SSE 允许用 ?token=
       const given = req.headers['x-arkhe-token'] ?? (url.pathname.endsWith('/events') ? url.searchParams.get('token') : null);
       if (typeof given !== 'string' || !safeEqual(given, token)) throw new HttpError(401, 'bad token');
@@ -256,13 +285,60 @@ async function body(req: IncomingMessage): Promise<any> {
   } catch { throw new HttpError(400, 'body must be a JSON object'); }
 }
 
+function serveStatic(req: IncomingMessage, res: ServerResponse, pathname: string, staticDir: string) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(405, 'method not allowed');
+  let decoded: string;
+  try { decoded = decodeURIComponent(pathname); } catch { throw new HttpError(400, 'bad path'); }
+  if (decoded.includes('\0')) throw new HttpError(400, 'bad path');
+  const root = resolve(staticDir);
+  const rel = decoded === '/' ? 'index.html' : decoded.replace(/^\/+/, '');
+  let file = resolve(root, rel);
+  if (file !== root && !file.startsWith(root + sep)) throw new HttpError(403, 'forbidden');
+  let st = statSync(file, { throwIfNoEntry: false });
+  if (st?.isDirectory()) {
+    file = join(file, 'index.html');
+    st = statSync(file, { throwIfNoEntry: false });
+  }
+  if (!st?.isFile()) {
+    if (!extname(rel)) {
+      const indexFile = join(root, 'index.html');
+      const idx = statSync(indexFile, { throwIfNoEntry: false });
+      if (idx?.isFile()) { file = indexFile; st = idx; }
+    }
+  }
+  if (!st?.isFile()) throw new HttpError(404, 'not found');
+  const buf = readFileSync(file);
+  const ext = extname(file).toLowerCase();
+  res.writeHead(200, {
+    'content-type': MIME[ext] ?? 'application/octet-stream',
+    'content-length': String(buf.length),
+    'cache-control': ext === '.html' ? 'no-cache' : rel.startsWith('assets/') ? 'public, max-age=31536000, immutable' : 'no-cache',
+    'x-content-type-options': 'nosniff',
+    'referrer-policy': 'no-referrer',
+  });
+  res.end(req.method === 'HEAD' ? undefined : buf);
+}
+
+export function openBrowser(url: string) {
+  const [cmd, args] = process.platform === 'darwin'
+    ? ['open', [url]]
+    : process.platform === 'win32'
+      ? ['cmd', ['/c', 'start', '', url]]
+      : ['xdg-open', [url]];
+  const child = spawn(cmd, args, { detached: true, stdio: 'ignore' });
+  child.on('error', () => {});
+  child.unref();
+}
+
 /** 入口：`ARKHE_CASSETTE=fixtures/golden/golden-01-go.json` 用录制回放，否则走真实 claude-cli + DSH。 */
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const port = Number(process.env.ARKHE_PORT ?? 8787);
   mkdirSync('.arkhe', { recursive: true, mode: 0o700 });
   const channels = new Map<ChannelId, SeatChannel>();
   if (process.env.ARKHE_CASSETTE) {
-    const fx: CaseFixture = JSON.parse(readFileSync(process.env.ARKHE_CASSETTE, 'utf8'));
+    const repoRoot = fileURLToPath(new URL('../../..', import.meta.url));
+    const cassettePath = existsSync(process.env.ARKHE_CASSETTE) ? process.env.ARKHE_CASSETTE : resolve(repoRoot, process.env.ARKHE_CASSETTE);
+    const fx: CaseFixture = JSON.parse(readFileSync(cassettePath, 'utf8'));
     channels.set('claude-cli', new CassetteChannel(fx));
   } else {
     channels.set('claude-cli', new ClaudeCliChannel());
@@ -270,9 +346,16 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   }
   const token = randomBytes(32).toString('hex');
   writeFileSync('.arkhe/token', token, { mode: 0o600 });
+  const defaultStatic = fileURLToPath(new URL('../../workbench/dist', import.meta.url));
+  const staticDir = process.env.ARKHE_STATIC_DIR ?? (existsSync(defaultStatic) ? defaultStatic : undefined);
   const app = createApp({
     store: new Store('.arkhe/arkhe.db'), router: new Router(channels, DEFAULT_BINDINGS), token,
+    ...(staticDir ? { staticDir } : {}),
     ...(process.env.ARKHE_ORIGINS ? { origins: process.env.ARKHE_ORIGINS.split(',') } : {}),
   });
-  app.listen(port, '127.0.0.1', () => console.log(`arkhe server http://127.0.0.1:${port}  token → .arkhe/token`));
+  app.listen(port, '127.0.0.1', () => {
+    const url = `http://127.0.0.1:${port}/#t=${token}`;
+    console.log(`arkhe server ${url}  token → .arkhe/token`);
+    if (process.env.ARKHE_NO_OPEN !== '1') openBrowser(url);
+  });
 }

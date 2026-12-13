@@ -11,6 +11,7 @@
   "scripts": {
     "dev": "npm --workspace apps/workbench run dev",
     "build": "npm --workspace packages/shared-contracts run build && npm --workspace packages/i18n-locales run build && npm --workspace packages/core-engine run build && npm --workspace packages/seat-runtime run build && npm --workspace apps/server run build && npm --workspace apps/workbench run build",
+    "start": "npm run build && npm --workspace apps/server start",
     "test": "npm --workspace packages/shared-contracts run build && npm --workspace packages/i18n-locales run build && npm --workspace packages/core-engine run test && npm --workspace packages/seat-runtime run test && npm --workspace apps/server run test",
     "typecheck": "npm --workspace packages/shared-contracts run typecheck && npm --workspace packages/i18n-locales run typecheck && npm --workspace packages/core-engine run typecheck && npm --workspace packages/seat-runtime run typecheck && npm --workspace apps/server run typecheck && npm --workspace apps/workbench run typecheck",
     "check:licenses": "node scripts/check-licenses.mjs",
