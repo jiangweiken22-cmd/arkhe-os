@@ -115,6 +115,50 @@ test('全通道故障 → suspended → resume → issued', async () => {
   } finally { await s.close(); }
 });
 
+test('Last-Event-ID 中途断开 → 重连补缺口', async () => {
+  const f = fixtures.find(x => x.id === 'golden-01-go')!;
+  const tape = new CassetteChannel(f);
+  let releaseCto!: () => void;
+  const ctoGate = new Promise<void>(r => { releaseCto = r; });
+  const gated: SeatChannel = {
+    id: 'claude-cli',
+    call: async (req: SeatCallRequest, model, signal, onDelta) => {
+      if (req.seat === 'cto') await ctoGate;
+      return tape.call(req, model, signal, onDelta);
+    },
+  };
+  const s = await boot(gated);
+  try {
+    const id = await s.open(f);
+    assert.equal((await s.api('POST', `/api/sessions/${id}/run`)).status, 202);
+    // 读到 cto 开始即断开 SSE，此时 cto 被 gate 卡住
+    const before = await s.events(id, e => e.type === 'seat.start' && e.seat === 'cto');
+    const lastId = before.at(-1)![0]!;
+    assert.ok(lastId > 0);
+    // 缺口期间推演尚未裁决，audit 返回 409
+    assert.equal((await s.api('GET', `/api/sessions/${id}/audit`)).status, 409);
+
+    // 放行 cto，等断线期间产生新事件落库后再带 Last-Event-ID 重连补缺口
+    releaseCto();
+    const deadline = Date.now() + 5000;
+    while (s.store.eventsAfter(id, lastId).length === 0 && Date.now() < deadline) {
+      await new Promise(r => setTimeout(r, 10));
+    }
+    assert.ok(s.store.eventsAfter(id, lastId).length > 0, '断线期间应有新事件落库');
+
+    const after = await s.events(id, e => e.type === 'verdict', lastId);
+    const allIds = [...before, ...after].flatMap(([i]) => (i === null ? [] : [i]));
+    assert.equal(new Set(allIds).size, allIds.length, '重连事件 id 不应重复');
+    assert.deepEqual(allIds, allIds.map((_, i) => i + 1), '重连前后事件 id 应严格连续');
+    const lastEv = after.at(-1)![1];
+    assert.ok(lastEv.type === 'verdict' && lastEv.order.verdict === f.expect.verdict);
+    assert.equal((await s.api('GET', `/api/sessions/${id}/audit`)).status, 200);
+  } finally {
+    releaseCto();
+    await s.close();
+  }
+});
+
 test('GET /api/sessions：返回字段、按更新时间倒序与安全校验', async () => {
   const f = fixtures.find(x => x.id === 'golden-01-go')!;
   let clock = 1000;
