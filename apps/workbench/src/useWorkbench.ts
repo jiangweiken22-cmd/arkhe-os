@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { ModelChannelBinding } from '@arkhe/shared-contracts';
-import { audit, createSession, getSession, grill, listSessions, resume, run, streamEvents, type SessionSummary } from './api';
+import type { ModelChannelBinding, SeatRole } from '@arkhe/shared-contracts';
+import { createSession, getSession, grill, listSessions, resume, run, streamEvents, type SessionSummary } from './api';
 import { buildThread, type Deltas, type EventRecord, type ProcessItem, type SessionSnapshot, type Thread, type VerdictItem } from './thread';
 import { extractStopLoss } from './stopLoss';
+import { buildVerdictMarkdown } from './exportMarkdown';
 import type { DrawerView } from './DetailDrawer';
 import { loadSeatBindings, resetSeatBindings, toServerSeatModels, updateSeatBinding, type SeatModelChoice } from './seatModels';
 import { readSessionId, writeSessionId } from './sessionHash';
@@ -85,8 +86,8 @@ function composerState(inSession: boolean, mode: Thread['composer']['mode'] | un
       // 本期没有“修改第 k 问回答”的接口，输入框不假装能补充（thread-spec.md §6.3）
       return { visible: true, disabled: true, placeholder: copy.composer.blocked, busy: true };
     case 'rerun':
-      // 发送 = 换个前提再推一次，服务端还没有对应字段，本期不出现，见报告
-      return { visible: false, disabled: true, placeholder: '', busy: true };
+      // 出结论后恢复可输入：发送 = 换个前提再推一次（design.md §4.2、§4.6）
+      return { visible: true, disabled: false, placeholder: copy.composer.rerun, busy };
   }
 }
 
@@ -107,6 +108,7 @@ export function useWorkbench(): Workbench {
   const currentRef = useRef<string | null>(null);
   const streamRef = useRef<AbortController | null>(null);
   const lastIdRef = useRef(0);
+  const seenIdsRef = useRef(new Set<number>());
   const runAsked = useRef(new Set<string>());
   const busyRef = useRef(false);
   // 订阅回调里要用的点子原文。放 ref：subscribe 不能依赖 snapshot，否则 openSession 会跟着快照变化重建，
@@ -144,8 +146,11 @@ export function useWorkbench(): Workbench {
               return;
             }
             if (evId === null) return;
-            lastIdRef.current = evId;
-            setRecords((prev) => [...prev, { id: evId, ev }]);
+            // 重连边界可能把同一条事件重放一遍：已经收过的 evId 不再追加也不重复触发副作用
+            if (seenIdsRef.current.has(evId)) return;
+            seenIdsRef.current.add(evId);
+            lastIdRef.current = Math.max(lastIdRef.current, evId);
+            setRecords((prev) => (prev.some((r) => r.id === evId) ? prev : [...prev, { id: evId, ev }]));
             if (ev.type === 'seat.done') {
               const seat = ev.utterance.seat;
               setDeltas((prev) => {
@@ -155,6 +160,8 @@ export function useWorkbench(): Workbench {
                 return next;
               });
             } else if (ev.type === 'state') {
+              // 挂起和恢复都要同步侧栏，否则会话状态停在旧值直到出裁决
+              if (ev.to === 'suspended' || ev.from === 'suspended') void refreshList();
               if (ev.from === 'suspended') setResuming(false);
             } else if (ev.type === 'verdict') {
               notifyVerdict(ideaRef.current, copy.verdict.names[ev.order.verdict]);
@@ -183,6 +190,7 @@ export function useWorkbench(): Workbench {
       streamRef.current = ac;
       currentRef.current = id;
       lastIdRef.current = 0;
+      seenIdsRef.current = new Set();
       setCurrentId(id);
       setSnapshot(null);
       setRecords([]);
@@ -207,6 +215,8 @@ export function useWorkbench(): Workbench {
     streamRef.current?.abort();
     streamRef.current = null;
     currentRef.current = null;
+    lastIdRef.current = 0;
+    seenIdsRef.current = new Set();
     setCurrentId(null);
     setSnapshot(null);
     setRecords([]);
@@ -282,12 +292,49 @@ export function useWorkbench(): Workbench {
     return () => clearInterval(timer);
   }, [running]);
 
+  /**
+   * 换个前提再推一次（design.md §4.6）：点子和前 5 个回答原样带过去，新前提并进点子。
+   * 现有接口只能在建会话时写 idea（没有改 idea 的端点），回答追加到第 5 个为止，
+   * 所以新会话在发送时才建，而不是点按钮时建；止损线和责任人沿用原会话已确认的值。
+   */
+  const rerun = useCallback(
+    async (premise: string): Promise<boolean> => {
+      const from = snapshot;
+      if (!from || busyRef.current) return false;
+      busyRef.current = true;
+      setBusy(true);
+      try {
+        const created = await createSession({
+          edition: from.edition,
+          locale: from.locale,
+          idea: `${from.idea}\n${premise}`.slice(0, 4000),
+          seatModels: toServerSeatModels(bindings),
+        });
+        for (const answer of from.answers.slice(0, 5)) await grill(created.id, { answer });
+        if (from.stopLossCny > 0) await grill(created.id, { stopLossCny: from.stopLossCny });
+        if (from.owner) await grill(created.id, { owner: from.owner });
+        // 新会话还没有事件：openSession 取到快照后 autoRun 会发 POST /run
+        openSession(created.id);
+        void refreshList();
+        return true;
+      } catch (e) {
+        pushToast(errorText(e));
+        return false;
+      } finally {
+        busyRef.current = false;
+        setBusy(false);
+      }
+    },
+    [snapshot, bindings, openSession, refreshList, pushToast],
+  );
+
   const send = useCallback(
     async (raw: string): Promise<boolean> => {
       const text = raw.trim();
       if (!text || busyRef.current) return false;
       const id = currentRef.current;
       const mode = thread?.composer.mode;
+      if (id && mode === 'rerun') return rerun(text);
       if (id && mode !== 'answer' && mode !== 'stop_loss' && mode !== 'owner') return false;
       let stopLossCny: number | null = null;
       if (mode === 'stop_loss') {
@@ -327,7 +374,7 @@ export function useWorkbench(): Workbench {
         setBusy(false);
       }
     },
-    [thread, bindings, openSession, refreshList, refreshSnapshot, pushToast],
+    [thread, bindings, openSession, refreshList, refreshSnapshot, pushToast, rerun],
   );
 
   const confirmStopLoss = useCallback(
@@ -386,29 +433,29 @@ export function useWorkbench(): Workbench {
     })();
   }, [resuming, pushToast]);
 
-  /** 导出：只下载 GET /api/sessions/:id/audit 返回的 JSON。 */
+  /** 导出：前端直接拼裁决卡与完整审计的 Markdown 下载，不经过服务端（design.md §4.6）。 */
   const exportAudit = useCallback(() => {
     const id = currentRef.current;
-    if (!id || exporting) return;
+    const verdict = thread?.items.find((item): item is VerdictItem => item.kind === 'verdict');
+    if (!id || !verdict || exporting) return;
     setExporting(true);
-    void (async () => {
-      try {
-        const report = await audit(id);
-        const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }));
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = `arkhe-audit-${id}.json`;
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 0);
-      } catch (e) {
-        pushToast(errorText(e));
-      } finally {
-        setExporting(false);
-      }
-    })();
-  }, [exporting, pushToast]);
+    try {
+      const idea = snapshot?.idea ?? ideaRef.current;
+      const md = buildVerdictMarkdown(verdict, idea);
+      const url = URL.createObjectURL(new Blob([md], { type: 'text/markdown;charset=utf-8' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `arkhe-verdict-${id}.md`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 0);
+    } catch (e) {
+      pushToast(errorText(e));
+    } finally {
+      setExporting(false);
+    }
+  }, [thread, snapshot, exporting, pushToast]);
 
   const drawer = useMemo<DrawerView | null>(() => {
     if (!thread || !drawerKey) return null;
@@ -416,23 +463,35 @@ export function useWorkbench(): Workbench {
     if (drawerKey === 'audit') return verdict ? { kind: 'audit', item: verdict } : null;
     const proc = thread.items.find((item): item is ProcessItem => item.kind === 'process');
     if (!proc) return null;
-    const rejects: string[][] = [];
+    // rewrite 备注归属它之前最近一条同席位行（buildThread 在 gate.reject 时把备注排在当前行之后）。
+    // 不按席位过滤会把备注串给排在后面的席位；遇到目标行就 return 会漏掉这条行自己的备注。
+    const rejectsByRow = new Map<string, string[][]>();
+    const lastRowBySeat = new Map<SeatRole, string>();
     for (const entry of proc.entries) {
-      if (entry.type === 'note' && entry.code === 'rewrite' && entry.seat && entry.reasons) rejects.push(entry.reasons);
-      if (entry.type === 'seat' && entry.utterance?.id === drawerKey) {
-        const seat = entry.utterance.seat;
-        const tokens = verdict
-          ? verdict.audit.channels.filter((c) => c.seat === seat).reduce((sum, c) => sum + (c.tokens ?? 0), 0)
-          : null;
-        return {
-          kind: 'seat',
-          utterance: entry.utterance,
-          latencyMs: entry.latencyMs,
-          tokens,
-          degradedFrom: entry.degradedFrom,
-          rejects,
-        };
+      if (entry.type === 'seat') {
+        lastRowBySeat.set(entry.seat, entry.id);
+      } else if (entry.code === 'rewrite' && entry.seat && entry.reasons) {
+        const rowId = lastRowBySeat.get(entry.seat);
+        if (!rowId) continue;
+        const list = rejectsByRow.get(rowId);
+        if (list) list.push(entry.reasons);
+        else rejectsByRow.set(rowId, [entry.reasons]);
       }
+    }
+    for (const entry of proc.entries) {
+      if (entry.type !== 'seat' || entry.utterance?.id !== drawerKey) continue;
+      const seat = entry.utterance.seat;
+      const tokens = verdict
+        ? verdict.audit.channels.filter((c) => c.seat === seat).reduce((sum, c) => sum + (c.tokens ?? 0), 0)
+        : null;
+      return {
+        kind: 'seat',
+        utterance: entry.utterance,
+        latencyMs: entry.latencyMs,
+        tokens,
+        degradedFrom: entry.degradedFrom,
+        rejects: rejectsByRow.get(entry.id) ?? [],
+      };
     }
     return null;
   }, [thread, drawerKey]);

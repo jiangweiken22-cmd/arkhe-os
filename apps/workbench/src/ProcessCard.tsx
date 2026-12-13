@@ -5,6 +5,7 @@ import { copy, seatName } from './shellCopy';
 import { formatDuration, formatSecondsShort, formatTimer } from './format';
 import { CheckIcon, ChevronRightIcon } from './icons';
 import { RichText } from './RichText';
+import { plainMissingFactors } from './plainCopy';
 
 export interface ProcessCardProps {
   item: ProcessItem;
@@ -38,7 +39,7 @@ function noteText(note: NoteEntry): string {
     case 'absent':
       return note.seat ? copy.process.absentNote(seatName(note.seat)) : '';
     case 'missing_factors':
-      return note.message ?? '';
+      return note.message ? plainMissingFactors(note.message) : '';
     default:
       return '';
   }

@@ -5,6 +5,8 @@ import { formatCny } from './format';
 import { ProcessCard } from './ProcessCard';
 import { VerdictCard } from './VerdictCard';
 import { RichText } from './RichText';
+import { extractStopLoss } from './stopLoss';
+import { plainBlockerReason, plainSuspendReason } from './plainCopy';
 
 /**
  * 对话流：把 ThreadItem 一条条渲染出来。
@@ -26,6 +28,7 @@ export interface ThreadViewProps {
   onResume(): void;
   onOpenSeat(utteranceId: string): void;
   onOpenAudit(): void;
+  onRerun(): void;
   onExport(): void;
 }
 
@@ -43,6 +46,7 @@ export function ThreadView({
   onResume,
   onOpenSeat,
   onOpenAudit,
+  onRerun,
   onExport,
 }: ThreadViewProps) {
   const items = thread.items;
@@ -100,7 +104,7 @@ export function ThreadView({
                 <div className="meta">{copy.thread.steward}</div>
                 {item.retry && ownerRetryReason && (
                   <p>
-                    <RichText text={ownerRetryReason} />
+                    <RichText text={plainBlockerReason(ownerRetryReason)} />
                   </p>
                 )}
                 <OwnerAsk onQuick={onQuickOwner} />
@@ -121,7 +125,7 @@ export function ThreadView({
                 <ul>
                   {item.reasons.map((reason, k) => (
                     <li key={k}>
-                      <RichText text={reason} />
+                      <RichText text={plainBlockerReason(reason)} />
                     </li>
                   ))}
                 </ul>
@@ -144,7 +148,7 @@ export function ThreadView({
                 </div>
                 {item.reason && (
                   <div className="suspend-why">
-                    <RichText text={item.reason} />
+                    <RichText text={plainSuspendReason(item.reason)} />
                   </div>
                 )}
               </div>
@@ -166,6 +170,7 @@ export function ThreadView({
                 item={item}
                 onOpenSeat={onOpenSeat}
                 onOpenAudit={onOpenAudit}
+                onRerun={onRerun}
                 onExport={onExport}
                 exporting={exporting}
               />
@@ -202,13 +207,13 @@ function ConfirmChip({ item, onConfirm }: { item: StopLossItem; onConfirm(amount
   const amount = item.amount ?? 0;
 
   const submit = () => {
-    const n = Number(draft.replace(/[,，\s¥￥元]/g, ''));
-    if (!Number.isFinite(n) || n <= 0) {
+    const guess = extractStopLoss(draft.trim());
+    if (!guess) {
       setBad(true);
       return;
     }
     setEditing(false);
-    onConfirm(Math.round(n));
+    onConfirm(guess.amount);
   };
 
   const quote = item.source ? <div className="quote">{copy.thread.confirmQuote(item.source)}</div> : null;
@@ -233,7 +238,6 @@ function ConfirmChip({ item, onConfirm }: { item: StopLossItem; onConfirm(amount
         <div className="row">
           <input
             type="text"
-            inputMode="decimal"
             autoFocus
             value={draft}
             aria-label={copy.thread.confirmInputLabel}

@@ -55,6 +55,7 @@ export function Shell({ wb }: { wb: Workbench }) {
   const [sidebarOpen, setSidebarOpen] = useState(() => !matchMedia('(max-width: 1023px)').matches);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [draft, setDraft] = useState('');
+  const [rerunFocusTick, setRerunFocusTick] = useState(0);
   const [hasNew, setHasNew] = useState(false);
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(new Set());
 
@@ -131,6 +132,20 @@ export function Shell({ wb }: { wb: Workbench }) {
     node.style.transition = 'transform var(--dur-3) var(--ease-out)';
     node.style.transform = '';
   }, [wb.view]);
+
+  const handleRerun = useCallback(() => {
+    setDraft(copy.composer.rerunPrefill);
+    setRerunFocusTick((n) => n + 1);
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!rerunFocusTick) return;
+    const el = inputRef.current;
+    if (!el) return;
+    el.focus();
+    const end = el.value.length;
+    el.setSelectionRange(end, end);
+  }, [rerunFocusTick]);
 
   const handleSend = () => {
     const text = draft.trim();
@@ -231,6 +246,7 @@ export function Shell({ wb }: { wb: Workbench }) {
                 onResume={wb.resume}
                 onOpenSeat={wb.openSeat}
                 onOpenAudit={wb.openAudit}
+                onRerun={handleRerun}
                 onExport={wb.exportAudit}
               />
             )}

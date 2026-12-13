@@ -5,11 +5,14 @@ import { copy, seatName } from './shellCopy';
 import { formatCny, formatMonthDay } from './format';
 import { ChevronRightIcon } from './icons';
 import { RichText } from './RichText';
+import { plainVerdictHeadline } from './plainCopy';
 
 export interface VerdictCardProps {
   item: VerdictItem;
   onOpenSeat(utteranceId: string): void;
   onOpenAudit(): void;
+  /** 页脚“换个前提再推一次”：预填输入框，光标放末尾（design.md §4.6） */
+  onRerun(): void;
   onExport(): void;
   exporting: boolean;
 }
@@ -53,14 +56,15 @@ function Numbers({ item }: { item: VerdictItem }) {
   );
 }
 
-export function VerdictCard({ item, onOpenSeat, onOpenAudit, onExport, exporting }: VerdictCardProps) {
+export function VerdictCard({ item, onOpenSeat, onOpenAudit, onRerun, onExport, exporting }: VerdictCardProps) {
   const [expanded, setExpanded] = useState(false);
   const [flipsOpen, setFlipsOpen] = useState(false);
   const blocked = item.verdict === 'blocked';
   const veto = item.veto;
   const rest = item.audit.conclusion.slice(4);
   const shown = expanded ? [...item.reasons, ...rest] : item.reasons;
-  const headline = blocked && veto ? copy.verdict.blockedWhy(seatName(veto.seat), veto.reason) : item.headline;
+  const headline =
+    blocked && veto ? copy.verdict.blockedWhy(seatName(veto.seat), veto.reason) : plainVerdictHeadline(item.headline);
   const flipSeats = new Set(item.flips.map((f) => f.seat)).size;
 
   return (
@@ -130,7 +134,9 @@ export function VerdictCard({ item, onOpenSeat, onOpenAudit, onExport, exporting
           <button className="btn ghost" onClick={onOpenAudit}>
             {copy.verdict.fullAudit}
           </button>
-          {/* “换个前提再推一次”：POST /api/sessions 没有前提和回答字段，本期不出现，见报告 */}
+          <button className="btn ghost" onClick={onRerun}>
+            {copy.verdict.rerun}
+          </button>
           <button className="btn ghost" onClick={onExport} disabled={exporting}>
             {exporting ? copy.verdict.exporting : copy.verdict.export}
           </button>

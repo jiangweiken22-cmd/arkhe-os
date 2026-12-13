@@ -198,14 +198,12 @@ test('路径 (a) & (d)：只输入不点按钮一路到裁决卡；再验证裁�
   const failedApiOrAsset = [];
   page.on('pageerror', (e) => pageErrors.push(e.message));
   page.on('response', (res) => {
-    if (res.status() >= 400 && !res.url().endsWith('/favicon.ico')) {
+    if (res.status() >= 400) {
       failedApiOrAsset.push(`${res.status()} ${res.url()}`);
     }
   });
   page.on('console', (m) => {
     if (m.type() !== 'error') return;
-    const loc = m.location()?.url ?? '';
-    if (loc.endsWith('/favicon.ico') || (m.text().includes('404') && failedApiOrAsset.length === 0)) return;
     consoleErrors.push(m.text());
   });
 
@@ -235,21 +233,73 @@ test('路径 (a) & (d)：只输入不点按钮一路到裁决卡；再验证裁�
         const processOpen = await page.locator('.card.process').evaluate((el) => el.classList.contains('open'));
         assert.equal(processOpen, false, '出裁决后 ProcessCard 应自动收起');
 
-        assert.deepEqual(failedApiOrAsset, [], `存在非 favicon 4xx/5xx 请求：${failedApiOrAsset.join('; ')}`);
+        // 裁决卡“导出”应前端直接下载 Markdown（含裁决卡与完整审计）
+        const [download] = await Promise.all([
+          page.waitForEvent('download'),
+          page.locator('.card.verdict button:has-text("导出")').click(),
+        ]);
+        assert.match(download.suggestedFilename(), /\.md$/, `导出文件名应为 .md，实际：${download.suggestedFilename()}`);
+        const mdPath = await download.path();
+        assert.ok(mdPath, '应成功生成本地下载文件');
+        const mdContent = readFileSync(mdPath, 'utf8');
+        assert.ok(mdContent.includes('# 源策推演报告'), '导出 Markdown 应包含标题');
+        assert.ok(mdContent.includes('## 裁决结论'), '导出 Markdown 应包含裁决结论');
+        assert.ok(mdContent.includes('## 完整审计'), '导出 Markdown 应包含完整审计');
+        assert.ok(mdContent.includes('快照哈希'), '导出 Markdown 应包含原始快照哈希');
+
+        assert.deepEqual(failedApiOrAsset, [], `存在 4xx/5xx 请求（含 favicon）：${failedApiOrAsset.join('; ')}`);
         assert.deepEqual(pageErrors, [], `页面未捕获异常：${pageErrors.join('; ')}`);
         assert.deepEqual(consoleErrors, [], `控制台报错：${consoleErrors.join('; ')}`);
       });
     });
 
-    await t.test('(d) 裁决卡上“换个前提再推一次”可用', async () => {
+    await t.test('(d) 裁决卡上“换个前提再推一次”可用并能重推到新裁决', async () => {
       await withFailureShot(page, 'path-d-rerun', async () => {
+        const oldHash = await page.evaluate(() => location.hash);
+        assert.match(oldHash, /^#s=[\w-]+$/);
+
         const rerunBtn = page.locator('.card.verdict button:has-text("换个前提再推一次")');
         const btnCount = await rerunBtn.count();
-        assert.ok(btnCount > 0, '裁决卡页脚缺少“换个前提再推一次”按钮（VerdictCard.tsx:133 被注释移除，且 useWorkbench.ts:87-89 隐藏了 rerun 输入框）');
+        assert.ok(btnCount > 0, '裁决卡页脚缺少“换个前提再推一次”按钮');
         await rerunBtn.first().click();
+
         const input = page.locator('.composer textarea');
         await input.waitFor({ state: 'visible', timeout: 5_000 });
         assert.equal(await input.isDisabled(), false, '点击“换个前提再推一次”后输入框应可编辑');
+        const prefillState = await page.evaluate(() => {
+          const el = document.querySelector('.composer textarea');
+          if (!el) return null;
+          return {
+            value: el.value,
+            focused: document.activeElement === el,
+            start: el.selectionStart,
+            end: el.selectionEnd,
+          };
+        });
+        const expectedPrefill = '和上次一样，只是……';
+        assert.deepEqual(
+          prefillState,
+          { value: expectedPrefill, focused: true, start: expectedPrefill.length, end: expectedPrefill.length },
+          `预填与光标状态不符：${JSON.stringify(prefillState)}`,
+        );
+
+        const extraPremise = '把首批楼宇试点从三家扩大到五家';
+        await page.keyboard.type(extraPremise);
+        await page.keyboard.press('Enter');
+
+        // 应切换到新会话并自动运行出新裁决
+        await page.waitForFunction(
+          (prev) => location.hash !== prev && /^#s=[\w-]+$/.test(location.hash),
+          oldHash,
+          { timeout: 10_000 },
+        );
+        await page.locator('.card.verdict').waitFor({ state: 'visible', timeout: 15_000 });
+        const firstBubble = (await page.locator('.msg.user .bubble').first().textContent()) ?? '';
+        assert.ok(firstBubble.includes(goldenGo.idea), '重推新会话应保留原有点子');
+        assert.ok(firstBubble.includes(extraPremise), '重推新会话应包含补充的新前提');
+        assert.deepEqual(failedApiOrAsset, [], `重推后存在 4xx/5xx 请求：${failedApiOrAsset.join('; ')}`);
+        assert.deepEqual(pageErrors, [], `重推后页面未捕获异常：${pageErrors.join('; ')}`);
+        assert.deepEqual(consoleErrors, [], `重推后控制台报错：${consoleErrors.join('; ')}`);
       });
     });
   } finally {
@@ -339,11 +389,18 @@ test('路径 (c)：所有通道断开时出现挂起提示条，恢复后能继�
       await page.goto(srv.url, { waitUntil: 'networkidle' });
       await driveGrillKeyboardOnly(page, goldenGo);
 
-      // 出现挂起提示条 + 原因摘要 + 过程卡进入 suspended 状态
+      // 出现挂起提示条 + 白话原因摘要 + 过程卡进入 suspended 状态 + 侧栏状态点同步为 suspended
       const suspendBanner = page.locator('.suspend');
       await suspendBanner.waitFor({ state: 'visible', timeout: 10_000 });
       assert.ok((await suspendBanner.textContent())?.includes('模型通道全部断开了'));
-      await page.locator('.suspend-why').waitFor({ state: 'visible', timeout: 5_000 });
+      const suspendWhy = page.locator('.suspend-why');
+      await suspendWhy.waitFor({ state: 'visible', timeout: 5_000 });
+      const whyText = (await suspendWhy.textContent()) ?? '';
+      assert.ok(
+        whyText.includes('本机模型通道暂时连不上'),
+        `挂起横幅应展示白话原因，实际：${whyText}`,
+      );
+      await page.locator('.sidebar .item.on .dot.suspended').waitFor({ state: 'visible', timeout: 5_000 });
       assert.equal(await page.locator('.card.process').evaluate((el) => el.classList.contains('suspended')), true);
       assert.equal(await page.locator('.composer textarea').isDisabled(), true);
 
@@ -351,9 +408,10 @@ test('路径 (c)：所有通道断开时出现挂起提示条，恢复后能继�
       down = false;
       await page.locator('.suspend button:has-text("继续推演")').click();
 
-      // 挂起提示条消失，推演继续并出裁决卡
+      // 挂起提示条消失，侧栏状态点离开 suspended，推演继续并出裁决卡
       await suspendBanner.waitFor({ state: 'detached', timeout: 15_000 });
       await page.locator('.card.verdict').waitFor({ state: 'visible', timeout: 15_000 });
+      assert.equal(await page.locator('.sidebar .item.on .dot.suspended').count(), 0, '恢复并出裁决后侧栏状态点不应停留在 suspended');
 
       // 展开过程卡，确认包含“暂停了 …，已继续”记录
       await page.locator('.card.process .p-head').click();
@@ -385,9 +443,12 @@ test('补充路径：blocked 条目“换个说法重来”用同一原始点子
       await page.locator('.msg.bot:has-text("这件事谁来负责？")').waitFor({ state: 'visible', timeout: 10_000 });
       await typeAndEnter(page, '林舟');
 
-      // 清晰度不足 → 出现 blocked 列表 + 禁用输入框 + “换个说法重来”按钮
+      // 清晰度不足 → 出现白话 blocked 列表 + 禁用输入框 + “换个说法重来”按钮
       const restartBtn = page.locator('button:has-text("换个说法重来")');
       await restartBtn.waitFor({ state: 'visible', timeout: 10_000 });
+      const blockedText = (await page.locator('.msg.bot ul').last().textContent()) ?? '';
+      assert.ok(blockedText.includes('关键信息还差一些'), `blocked 应展示白话原因，实际：${blockedText}`);
+      assert.ok(!blockedText.includes('准入红线'), `blocked 默认视图不应露出内部术语：${blockedText}`);
       assert.equal(await page.locator('.composer textarea').isDisabled(), true, 'blocked 状态下输入框应禁用');
       const oldHash = await page.evaluate(() => location.hash);
       assert.match(oldHash, /^#s=[\w-]+$/);
@@ -447,6 +508,46 @@ test('质检回归：DetailDrawer 重写备注只归属被打回的席位，不�
           `未被重写的席位「${lastTitle}」抽屉错误展示了「${rewrittenSeatName}」的重写原因（useWorkbench.ts:421 未按 entry.seat 过滤）`,
         );
       }
+    });
+  } finally {
+    await context.close();
+    await srv.close();
+  }
+});
+
+test('质检回归：止损确认片“改一下”支持中文金额，且责任人重问提示使用白话', async () => {
+  const srv = await startRealServer('fixtures/golden/golden-01-go.json');
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await context.newPage();
+
+  try {
+    await withFailureShot(page, 'confirm-chip-cn-amount', async () => {
+      await page.goto(srv.url, { waitUntil: 'networkidle' });
+      await typeAndEnter(page, goldenGo.idea);
+      for (let i = 0; i < 5; i++) {
+        await page.locator(`.msg.bot .meta:has-text("第 ${i + 1}/5 问")`).waitFor({ state: 'visible', timeout: 10_000 });
+        await typeAndEnter(page, goldenGo.grillAnswers[i]);
+      }
+
+      // 确认片出现 → 点“改一下” → 输入“两万五”回车确认 → 应识别为 ¥25,000
+      const editBtn = page.locator('.card.confirm button:has-text("改一下")');
+      await editBtn.waitFor({ state: 'visible', timeout: 10_000 });
+      await editBtn.click();
+      const chipInput = page.locator('.card.confirm input[type="text"]');
+      await chipInput.waitFor({ state: 'visible', timeout: 5_000 });
+      await chipInput.fill('两万五');
+      await chipInput.press('Enter');
+
+      await page.locator('.card.confirm .big:has-text("¥25,000")').waitFor({ state: 'visible', timeout: 10_000 });
+      await page.locator('.card.confirm .ok:has-text("已确认")').waitFor({ state: 'visible', timeout: 5_000 });
+
+      // 责任人填“老板兼管” → 应收到白话重问提示而非“脱产盯盘的一号位责任人”
+      await page.locator('.msg.bot:has-text("这件事谁来负责？")').waitFor({ state: 'visible', timeout: 10_000 });
+      await typeAndEnter(page, '老板兼管');
+      const retryMsg = page.locator('.msg.bot:has-text("请填一个具体姓名")');
+      await retryMsg.waitFor({ state: 'visible', timeout: 10_000 });
+      const retryText = (await retryMsg.textContent()) ?? '';
+      assert.ok(!retryText.includes('脱产盯盘'), `责任人重问默认视图不应露出内部术语：${retryText}`);
     });
   } finally {
     await context.close();
