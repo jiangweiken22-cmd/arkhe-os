@@ -290,7 +290,7 @@ export interface AuditReport {
   flipThresholds: { seat: SeatRole; condition: string; utteranceId: string }[];
   dissents: { seat: SeatRole; claim: string; utteranceId: string }[];
   conclusion: { sentence: string; utteranceIds: string[] }[]; // 每句至少 1 条溯源
-  channels: { seat: SeatRole; channel: ChannelId; model: string; degradedFrom?: ChannelId; latencyMs: number; tokens?: number }[];
+  channels: { seat: SeatRole; channel: ChannelId; model: string; degradedFrom?: ChannelId | SeatModelId; latencyMs: number; tokens?: number }[];
 }
 export type ServerEvent =
   | { type: 'state'; from: SessionState; to: SessionState; at: number }

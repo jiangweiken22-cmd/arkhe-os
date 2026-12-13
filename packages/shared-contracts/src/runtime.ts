@@ -1,4 +1,5 @@
 // ArkheOS M1 runtime contract. Source: docs/M1_BLUEPRINT_OPUS.md §三[2]. Locked at tag contracts-m1; read-only afterwards.
+import type { SeatModelId } from './index.js';
 export type Edition = 'executive' | 'spark';
 export type Locale = 'zh-CN' | 'zh-TW' | 'en-US';
 export type ChannelId = 'claude-cli' | 'dsh' | 'minimax-api' | 'gemini-web'; // M1 只实现前两个
@@ -67,7 +68,7 @@ export interface AuditReport {
   flipThresholds: { seat: SeatRole; condition: string; utteranceId: string }[];
   dissents: { seat: SeatRole; claim: string; utteranceId: string }[];
   conclusion: { sentence: string; utteranceIds: string[] }[]; // 每句至少 1 条溯源
-  channels: { seat: SeatRole; channel: ChannelId; model: string; degradedFrom?: ChannelId; latencyMs: number; tokens?: number }[];
+  channels: { seat: SeatRole; channel: ChannelId; model: string; degradedFrom?: ChannelId | SeatModelId; latencyMs: number; tokens?: number }[];
 }
 export type ServerEvent =
   | { type: 'state'; from: SessionState; to: SessionState; at: number }

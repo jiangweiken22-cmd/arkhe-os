@@ -241,7 +241,7 @@ export class Router {
   }
 
   /** 每次都从 primary 开始试（breaker 放行即可），所以主通道恢复后自动切回。 */
-  async call(req: SeatCallRequest, signal: AbortSignal, onDelta?: (t: string) => void): Promise<{ result: SeatCallResult; degradedFrom?: ChannelId }> {
+  async call(req: SeatCallRequest, signal: AbortSignal, onDelta?: (t: string) => void): Promise<{ result: SeatCallResult; degradedFrom?: ChannelId | SeatModelId }> {
     const b = this.bindings.find((x) => x.role === req.seat);
     if (!b) throw new Error(`no channel binding for seat ${req.seat}`);
     const errors: string[] = [];
@@ -249,7 +249,8 @@ export class Router {
     const plan: { id?: ChannelId; model?: string }[] = choice
       ? [...new Set([choice.primaryModel, choice.fallbackModel])].map((m) => ({ id: MODEL_CHANNEL[m], model: m }))
       : [b.primary, ...b.fallbacks].map((id) => ({ id, model: id === b.primary ? b.model : this.fallbackModels[id] }));
-    const primary = plan[0].id;
+    // 主模型没有通道时（如 gemini-4-neon）没有主通道名，degradedFrom 写主模型名。
+    const primary = plan[0].id, from = primary ?? (plan[0].model as SeatModelId);
     for (const { id, model } of plan) {
       if (!id) { errors.push(`${model}: no channel`); continue; }
       if (!model) { errors.push(`${id}: no model`); continue; } // 在 allow() 之前跳过，不占 half_open 探测名额
@@ -259,7 +260,7 @@ export class Router {
         // 超时计时从拿到并发名额开始，排队时间不算。
         const result = await this.limits.get(id)!(() => ch.call(req, model, AbortSignal.any([signal, AbortSignal.timeout(b.timeoutMs)]), onDelta));
         br.success(this.now());
-        return id === primary || !primary ? { result } : { result, degradedFrom: primary };
+        return id === primary ? { result } : { result, degradedFrom: from };
       } catch (e: any) {
         if (signal.aborted) { br.cancel(); throw e; } // 调用方取消，不算通道故障，也不降级
         const msg = e?.message ?? String(e);

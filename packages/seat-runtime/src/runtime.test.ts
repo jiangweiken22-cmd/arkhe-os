@@ -101,6 +101,12 @@ test('Router：用户改了备用模型后，主通道故障时降级到用户�
   assert.throws(() => new Router(chans, [binding], () => 0, undefined, { ceo: { primaryModel: 'gpt-6.2-sol' as any, fallbackModel: 'minimax-m4', effort: 'max' } }), /primaryModel 不在白名单/);
 });
 
+test('Router：主模型没有通道（gemini-4-neon）时降级到备用模型，degradedFrom 写主模型名', async () => {
+  const dsh = new FakeChannel('dsh');
+  const r = new Router(new Map<ChannelId, SeatChannel>([['dsh', dsh]]), [binding], () => 0, undefined, { ceo: { primaryModel: 'gemini-4-neon', fallbackModel: 'deepseek-account/deepseek-flash', effort: 'max' } });
+  assert.deepEqual(await r.call(req(), sig()), { result: { channel: 'dsh', model: 'deepseek-account/deepseek-flash', text: 'dsh', latencyMs: 1 }, degradedFrom: 'gemini-4-neon' });
+});
+
 test('Router：所有通道失败抛 AllChannelsDownError', async () => {
   const cli = new FakeChannel('claude-cli'), dsh = new FakeChannel('dsh');
   cli.fail = dsh.fail = true;

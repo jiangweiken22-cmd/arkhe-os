@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import type {
   AuditReport, ChannelId, Edition, Factor, Locale, Prediction, QuantResult, Regime, SeatCallRequest,
-  SeatCallResult, SeatRole, SeatUtterance, ServerEvent, SessionState, Verdict, VerdictOrder,
+  SeatCallResult, SeatModelId, SeatRole, SeatUtterance, ServerEvent, SessionState, Verdict, VerdictOrder,
 } from '@arkhe/shared-contracts';
 import { CHAIN_ORDER, FACTOR_KEYS, PARALLEL_SEATS, VETO_SEATS, extractJson, runGates, type SeatReply } from './gates.js';
 import { maskFounderProposal } from './integrityGateway.js';
@@ -15,7 +15,7 @@ export type Effect = { kind: 'call_seat'; req: SeatCallRequest } | { kind: 'emit
 
 export type OrchestrationInput =
   | { type: 'start'; now: number }
-  | { type: 'seat_result'; seat: SeatRole; round: 1 | 2; attempt: 0 | 1 | 2; result: SeatCallResult; degradedFrom?: ChannelId; now: number }
+  | { type: 'seat_result'; seat: SeatRole; round: 1 | 2; attempt: 0 | 1 | 2; result: SeatCallResult; degradedFrom?: ChannelId | SeatModelId; now: number }
   | { type: 'seat_failed'; seat: SeatRole; round: 1 | 2; attempt: 0 | 1 | 2; reason: string; allChannelsOpen: boolean; now: number }
   | { type: 'resume'; now: number };
 
