@@ -53,3 +53,7 @@ cassette 回放通道按 key 取 `replies`，缺 key 视为通道错误（非零
 ## 4. 发言 id
 
 `SeatUtterance.id` 取 `${seat}@${round}`（每席每轮只记一条发言，重写不产生新 id），steward 的 `conclusion[].utteranceIds` 和 fixture 都按这个格式引用。
+
+## 5. 因子缺失（Opus 2026-12-13 定）
+
+scoring 时，若 regime 或五个因子中任一项没有门禁通过的来源（典型情形：负责该因子的席位重写 2 次后仍未通过门禁），不调用 `quantScore`：裁决记为 `watch`，`VerdictOrder.quant = null`，仓位 0%，并发出一条 `error` 事件（code `missing_factors`，message 列出缺失项），流程继续到 summarizing。理由：数据不足应当观望，不能用 0 分把项目判成 graveyard。cost_analyst 缺 `kelly` 同样按缺失处理；缺 `cash` 只让 `strategicSharpe = null`，不影响裁决。
