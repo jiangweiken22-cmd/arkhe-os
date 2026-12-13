@@ -311,7 +311,11 @@ function finish(c: Ctx, stewardText: string | null) {
   const verdict = s.verdict!;
   const passed = s.utterances.filter(u => u.gate.passed);
   const positive = verdict === 'go' || verdict === 'pilot';
-  const dissents = passed.filter(u => u.stance === (positive ? 'oppose' : 'support'))
+  // 每席只看最后一轮发言；否决专席的 support 是“未触碰红线”的放行，不算异议
+  const latest = new Map<SeatRole, SeatUtterance>();
+  for (const u of passed) latest.set(u.seat, u);
+  const dissents = [...latest.values()]
+    .filter(u => positive ? u.stance === 'oppose' : u.stance === 'support' && !(VETO_SEATS as readonly string[]).includes(u.seat))
     .map(u => ({ seat: u.seat, claim: u.claim, utteranceId: u.id }));
   s.predictions = passed.flatMap(u => (s.replies[u.id]?.predictions ?? []).map((p, i): Prediction => ({
     id: `${s.sessionId}:${u.id}:${i}`, sessionId: s.sessionId, seat: u.seat, statement: p.statement, prob: p.prob,

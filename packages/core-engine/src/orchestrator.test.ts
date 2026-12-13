@@ -94,6 +94,16 @@ test('全通道 open → suspended → resume → issued，保留已完成发言
   assert.equal(s.order!.verdict, 'go');
 });
 
+test('异议：否决专席放行不算异议；多轮只看每席最后一轮', () => {
+  const watch = drive(fixtures.find(x => x.id === 'adv-02-jargon')!).s.order!;
+  assert.equal(watch.verdict, 'watch');
+  assert.ok(!watch.dissents.some(d => d.seat === 'intl_trade_legal' || d.seat === 'cto'), JSON.stringify(watch.dissents));
+  const pilot = drive(fixtures.find(x => x.id === 'golden-02-pilot-round2')!).s.order!;
+  assert.equal(pilot.verdict, 'pilot');
+  assert.ok(!pilot.dissents.some(d => d.utteranceId === 'cto@1'), '第 1 轮已改判的 cto 不应残留');
+  assert.equal(new Set(pilot.dissents.map(d => d.seat)).size, pilot.dissents.length, '每席至多一条异议');
+});
+
 test('step 不原地修改输入；非法输入发 error 不抛', () => {
   const s0 = initOrchestration({ sessionId: 'S', edition: 'executive', locale: 'zh-CN', idea: '老板非常看好的点子', stopLossCny: 1, owner: 'o' });
   const snap = JSON.stringify(s0);
