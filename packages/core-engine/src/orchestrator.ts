@@ -7,7 +7,7 @@ import {
   type SeatCallResult, type SeatId, type SeatModelId, type SeatSpec, type SeatUtterance, type ServerEvent,
   type SessionState, type Verdict, type VerdictOrder,
 } from '@arkhe/shared-contracts';
-import { formatAudienceBrief } from './audience.js';
+import { formatAudienceBrief, formatAudienceOpponentsBrief } from './audience.js';
 import { CHAIN_ORDER, FACTOR_KEYS, PARALLEL_SEATS, extractJson, runGates, type SeatReply } from './gates.js';
 import { maskFounderProposal } from './integrityGateway.js';
 import { ECHO_MAX, quantScore, quarterKelly, strategicSharpe, toVerdict } from './kernel.js';
@@ -42,6 +42,8 @@ export interface Orchestration {
   audience?: AudiencePanelSummary | null;
   audiencePredictions?: Prediction<SeatId>[];
   audienceEvidence?: EvidenceRef[];
+  autoPreMortem?: boolean;
+  preMortemActive?: boolean;
   round: 1 | 2; seq: number;
   /** 本轮进度：0..3 = CHAIN_ORDER 下标，4 = 四专席（及列席顾问）并行 */
   phase: number;
@@ -65,6 +67,7 @@ export function initOrchestration(p: {
   audience?: AudiencePanelSummary | null;
   audiencePredictions?: readonly Prediction<SeatId>[];
   audienceEvidence?: readonly EvidenceRef[];
+  autoPreMortem?: boolean;
 }): Orchestration {
   return {
     sessionId: p.sessionId, edition: p.edition, locale: p.locale, state: 'grilling', path: ['grilling'],
@@ -74,6 +77,7 @@ export function initOrchestration(p: {
     ...(p.audience ? { audience: structuredClone(p.audience) } : {}),
     ...(p.audiencePredictions?.length ? { audiencePredictions: p.audiencePredictions.map(x => ({ ...x })) } : {}),
     ...(p.audienceEvidence?.length ? { audienceEvidence: structuredClone([...p.audienceEvidence]) } : {}),
+    ...(p.autoPreMortem ? { autoPreMortem: true } : {}),
     round: 1, seq: 0, phase: 0, subQuestions: [],
     utterances: [], replies: {}, pending: {}, suspended: null,
     counters: { rewrites: 0, failedGates: 0, echoBlocks: 0 }, channels: [],
@@ -120,8 +124,15 @@ class Ctx {
       .map(({ id, seat, stance, claim, flipCondition }) => ({ id, seat, stance, claim, flipCondition }));
     const parts: string[] = [];
     if (extra) parts.push(extra);
-    if (s.audience && (seat === 'ceo' || seat === 'cost_analyst')) {
-      parts.push(formatAudienceBrief(s.audience));
+    if (s.preMortemActive && s.round === 2) {
+      parts.push('全票一致警报（事前验尸红队）：假设 18 个月后该项目彻底失败，请结合各自职责指出最致命的隐含假设与死因。');
+    }
+    if (s.audience) {
+      if (seat === 'ceo' || seat === 'cost_analyst') {
+        parts.push(formatAudienceBrief(s.audience));
+      } else if ((PARALLEL_SEATS as readonly SeatId[]).includes(seat) || isGuestSeat(seat)) {
+        parts.push(formatAudienceOpponentsBrief(s.audience));
+      }
     }
     const mergedExtra = parts.length ? parts.join('\n') : undefined;
     this.call(seat, 0, { anonId: s.anonId!, proposal: s.proposal, subQuestions: s.subQuestions, prior, round: s.round, ...(mergedExtra ? { extra: mergedExtra } : {}) });
@@ -266,6 +277,11 @@ function vetoReview(c: Ctx) {
   }
   if (s.round === 1 && cur.some(u => u.stance === 'support') && cur.some(u => u.stance === 'oppose')) {
     s.round = 2; s.phase = 0;
+    c.go('deliberating');
+    return c.callFresh('ceo');
+  }
+  if (s.round === 1 && s.autoPreMortem && cur.length > 0 && cur.every(u => u.stance === 'support')) {
+    s.round = 2; s.phase = 0; s.preMortemActive = true;
     c.go('deliberating');
     return c.callFresh('ceo');
   }

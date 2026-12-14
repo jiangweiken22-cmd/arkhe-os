@@ -106,10 +106,14 @@ function buildUserOverlayBlock(seat: SeatId, spec?: SeatSpec): string {
 export function systemPrompt(seat: SeatId, locale: Locale, edition: Edition, spec?: SeatSpec): string {
   const duty = dutyOf(seat);
   const overlay = buildUserOverlayBlock(seat, spec);
+  const sparkGuide = edition === 'spark'
+    ? '少年版引导约束（9–12 岁创客）：请用 9–12 岁孩子能听懂的日常大白话解释观点，多用启发式追问引导思考下一步；禁止使用成人金融术语（如凯利公式、夏普比率、估值、ROI、折现率）与商业黑话。'
+    : '';
 
   if (seat === 'steward') {
     return [
       `你是本次评估的${ROLE.steward}。所有字符串值用${LANG[locale]}书写。`,
+      sparkGuide,
       '只输出一个 JSON 对象，不要任何解释：{"conclusion":[{"sentence":"...","utteranceIds":["ceo@1"]}]}。',
       'utteranceIds 只能引用给出的发言 id；不要编造 id；说人话，不用黑话。',
       '结论里不要出现“委员会、圆桌、门禁、评分机制”这类内部说法。',
@@ -122,7 +126,8 @@ export function systemPrompt(seat: SeatId, locale: Locale, edition: Edition, spe
     : `你是本次评估的列席顾问「${spec?.name ? redact(spec.name).text : seatDisplayName(seat, locale, edition)}」：从你的专业视角给出独立判断、证据与改判条件，不参与打分，没有一票否决权。`;
 
   return [
-    `${roleLine}${edition === 'spark' ? '读者是青少年，用词浅白。' : '读者是企业决策者。'}所有字符串值用${LANG[locale]}书写。`,
+    `${roleLine}${edition === 'spark' ? '读者是 9–12 岁少年创客，用词浅白。' : '读者是企业决策者。'}所有字符串值用${LANG[locale]}书写。`,
+    sparkGuide,
     '只输出一个 JSON 对象（可放在 ```json 代码块里），不要任何其它文字。字段：',
     'stance: "support"|"oppose"|"conditional"; claim: 一句话结论; evidence: 至少 1 条证据; flipCondition: 什么数据出现会改判; confidence: 0–1;',
     'predictions（可选）: [{statement, prob: 0–1, dueDays: 30|90}]。',

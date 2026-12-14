@@ -6,6 +6,7 @@ import {
   calibrateK,
   detectInconsistency,
   formatAudienceBrief,
+  formatAudienceOpponentsBrief,
   mulberry32,
   pickDeepDive,
   quotaSample,
@@ -213,4 +214,255 @@ test('simulateAudience：每批 ≤5 人、黄牌最多重抽一次并外扩区�
   const brief = formatAudienceBrief(result.summary);
   assert.ok([...brief].length <= 300);
   assert.match(brief, /模拟，非实证/);
+});
+
+test('simulateAudience：importedSamples 回灌对照、偏差 >20pp 触发 real_sim_divergence、无 intent 不编造购买率', async () => {
+  const mkCallBatch = () => async ({ prompt }: { prompt: string }) => {
+    const ids = [...prompt.matchAll(/- (p-\d+):/g)].map((m) => m[1]);
+    const intents: PersonaSample['intent'][] = ['certain', 'probable', 'maybe', 'unlikely', 'never'];
+    const letters = (n: number) => 'z' + n.toString(26).replace(/[0-9]/g, (c) => 'abcdefghij'[Number(c)]);
+    return JSON.stringify(ids.map((id, i) => ({
+      id,
+      intent: intents[i % 5],
+      reason: `${letters(i)} ${letters(i + 40)} ${letters(i + 80)} 独立评价`,
+      trustBlocker: '配送准时率',
+      switchingCost: '习惯现有品牌',
+      vw: { tooCheap: 10 + i, bargain: 18 + i, expensive: 30 + i, tooExpensive: 42 + i },
+    })));
+  };
+
+  // 1) 带 intent 的真实导入样本（0% 购买 vs 合成 ~40% → 差 >20pp 触发 real_sim_divergence）
+  const withIntent = await simulateAudience(
+    {
+      sessionId: 'sess-imp-1',
+      proposal: '写字楼自助咖啡机月卡',
+      locale: 'zh-CN',
+      edition: 'executive',
+      sampleSize: 20,
+      seed: 12,
+      segments: SEGMENTS,
+      importedSamples: [
+        {
+          id: 'imp-1', segmentId: 'imported', inMarket: true, ageGroup: '25-35', cityTier: '一线',
+          incomeBand: '中高', currentAlternative: '手冲', priceSensitivity: 'high',
+          intent: 'unlikely', reason: '售后响应慢', trustBlocker: '售后响应慢',
+        },
+        {
+          id: 'imp-2', segmentId: 'imported', inMarket: true, ageGroup: '30-40', cityTier: '一线',
+          incomeBand: '高', currentAlternative: '星巴克', priceSensitivity: 'medium',
+          intent: 'never', reason: '机器维护卫生堪忧', trustBlocker: '机器卫生顾虑',
+        },
+      ],
+    },
+    { callBatch: mkCallBatch() },
+  );
+  assert.ok(withIntent.summary.realSampleComparison);
+  assert.equal(withIntent.summary.realSampleComparison.count, 2);
+  assert.equal(withIntent.summary.realSampleComparison.realBuyRate, 0);
+  assert.ok(withIntent.summary.realSampleComparison.diffPctPoints > 20);
+  assert.match(withIntent.summary.realSampleComparison.note, /真实导入样本 vs 合成模拟对照/);
+  assert.ok(withIntent.summary.warnings.some((w) => w.code === 'real_sim_divergence'));
+  assert.ok(withIntent.summary.topTrustBlockers.includes('售后响应慢'));
+  assert.ok(withIntent.evidence.some((e) => e.kind === 'audience_simulation' && /真实导入样本 2 条/.test(e.summary)));
+  assert.ok(withIntent.evidence.some((e) => e.kind === 'user_import' && e.simulated === false));
+
+  // 2) 无 intent 字段的真实导入样本：记录样本数与顾虑，不编造购买率、不报 real_sim_divergence
+  const withoutIntent = await simulateAudience(
+    {
+      sessionId: 'sess-imp-2',
+      proposal: '写字楼自助咖啡机月卡',
+      locale: 'zh-CN',
+      edition: 'executive',
+      sampleSize: 20,
+      seed: 12,
+      segments: SEGMENTS,
+      importedSamples: [
+        {
+          id: 'imp-1', segmentId: 'imported', inMarket: true, ageGroup: '25-35', cityTier: '一线',
+          incomeBand: '中高', currentAlternative: '手冲', priceSensitivity: 'high',
+          reason: '担心高峰期排队太久',
+        },
+      ],
+    },
+    { callBatch: mkCallBatch() },
+  );
+  assert.equal(withoutIntent.summary.realSampleComparison, undefined);
+  assert.ok(!withoutIntent.summary.warnings.some((w) => w.code === 'real_sim_divergence'));
+  assert.ok(withoutIntent.summary.topTrustBlockers.includes('担心高峰期排队太久'));
+  assert.ok(withoutIntent.evidence.some((e) => e.kind === 'audience_simulation' && /真实导入样本 1 条/.test(e.summary)));
+});
+
+test('simulateAudience：单批失败自动切另一通道重试 1 次、进度回调 onProgress、双通道全失败才抛错', async () => {
+  const spec: AudiencePanelSpec = {
+    sessionId: 'sess-failover',
+    proposal: '智能记账助手',
+    locale: 'zh-CN',
+    edition: 'executive',
+    sampleSize: 20,
+    seed: 9,
+    segments: SEGMENTS,
+  };
+  let dshFailedOnce = false;
+  const usedChannels: string[] = [];
+  const progressEvents: Array<{ completed: number; total: number; failedBatches: number }> = [];
+  const letters = (n: number) => 'q' + n.toString(26).replace(/[0-9]/g, (c) => 'abcdefghij'[Number(c)]);
+  const intents: PersonaSample['intent'][] = ['certain', 'probable', 'maybe', 'unlikely', 'never'];
+
+  const res = await simulateAudience(spec, {
+    availableChannels: ['dsh', 'claude-cli'],
+    onProgress: (p) => progressEvents.push(p),
+    callBatch: async ({ channel, prompt }) => {
+      usedChannels.push(channel);
+      if (channel === 'dsh' && !dshFailedOnce) {
+        dshFailedOnce = true;
+        throw new Error('dsh transient 502');
+      }
+      const ids = [...prompt.matchAll(/- (p-\d+):/g)].map((m) => m[1]);
+      return JSON.stringify(ids.map((id, i) => ({
+        id,
+        intent: intents[i % 5],
+        reason: `${letters(i)} ${letters(i + 50)} ${letters(i + 100)} 正常理由`,
+        trustBlocker: '数据隐私',
+        vw: { tooCheap: 10 + i, bargain: 20 + i, expensive: 30 + i, tooExpensive: 40 + i },
+      })));
+    },
+  });
+
+  assert.equal(dshFailedOnce, true);
+  assert.ok(usedChannels.filter((c) => c === 'claude-cli').length >= 3, 'dsh 失败的批次应自动切换到 claude-cli 重试成功');
+  assert.ok(!res.summary.warnings.some((w) => w.code === 'partial_batch_failed'));
+  assert.ok(progressEvents.length >= 4);
+  assert.equal(progressEvents.at(-1)!.failedBatches, 0);
+  assert.equal(progressEvents.at(-1)!.completed, progressEvents.at(-1)!.total);
+
+  // 全批失败必须抛出错误以触发上层整场降级
+  await assert.rejects(
+    simulateAudience(spec, {
+      callBatch: async () => { throw new Error('all down'); },
+    }),
+    /all down/,
+  );
+});
+
+test('simulateAudience：VW 全局问序不撞车、乱序脏样本剔除计入 invalidVwCount、zh-TW 统一 CNY、脱敏占位符还原与反对者摘要', async () => {
+  const ordersByChannel: Record<string, string[]> = { dsh: [], 'claude-cli': [] };
+  const promptsSeen: string[] = [];
+  const letters = (n: number) => 'm' + n.toString(26).replace(/[0-9]/g, (c) => 'abcdefghij'[Number(c)]);
+  const intents: PersonaSample['intent'][] = ['certain', 'probable', 'maybe', 'unlikely', 'never'];
+
+  const twRes = await simulateAudience(
+    {
+      sessionId: 'sess-tw-red',
+      proposal: '王总计划投入 50万元 做企业 SaaS 工具',
+      locale: 'zh-TW',
+      edition: 'executive',
+      sampleSize: 20,
+      seed: 77,
+      segments: SEGMENTS,
+    },
+    {
+      availableChannels: ['dsh', 'claude-cli'],
+      callBatch: async ({ channel, prompt }) => {
+        promptsSeen.push(prompt);
+        assert.ok(!prompt.includes('王总'), '发出前人名必须脱敏');
+        assert.ok(!prompt.includes('50万元'), '发出前金额必须脱敏');
+        const personPh = /\[PERSON_\d+\]/.exec(prompt)?.[0] ?? '';
+        const amountPh = /\[AMOUNT_\d+\]/.exec(prompt)?.[0] ?? '';
+        for (const m of prompt.matchAll(/价格四问顺序:\[([^\]]+)\]/g)) {
+          ordersByChannel[channel].push(m[1]);
+        }
+        const ids = [...prompt.matchAll(/- (p-\d+):/g)].map((m) => m[1]);
+        return JSON.stringify(ids.map((id, i) => ({
+          id,
+          intent: intents[i % 5],
+          reason: `${letters(i)} ${letters(i + 30)} ${letters(i + 70)} 对 ${personPh} 的方案预算 ${amountPh} 存疑`,
+          trustBlocker: `${personPh} 团队交付经验不足`,
+          switchingCost: `前期要花 ${amountPh} 迁移旧系统`,
+          // 每批第 0 人故意给乱序 VW（tooCheap > bargain），验证被剔除并计入 invalidVwCount
+          vw: i === 0
+            ? { tooCheap: 90, bargain: 10, expensive: 20, tooExpensive: 30 }
+            : { tooCheap: 10 + i, bargain: 20 + i, expensive: 30 + i, tooExpensive: 40 + i },
+        })));
+      },
+    },
+  );
+
+  // 双通道首批问序不得完全撞车
+  assert.ok(ordersByChannel.dsh.length > 0 && ordersByChannel['claude-cli'].length > 0);
+  assert.notDeepEqual(ordersByChannel.dsh.slice(0, 5), ordersByChannel['claude-cli'].slice(0, 5));
+  // 乱序脏样本被剔除并统计（4 批每批第 0 人 → invalidVwCount === 4）
+  assert.equal(twRes.summary.invalidVwCount, 4);
+  assert.ok(twRes.summary.priceRange);
+  // zh-TW 统一使用 CNY
+  assert.equal(twRes.summary.priceRange.currency, 'CNY');
+  // 脱敏占位符在 reason / trustBlocker / switchingCost 中全部还原
+  const responded = twRes.samples.filter((s) => s.inMarket);
+  assert.ok(responded.every((s) => (s.reason ?? '').includes('王总') && (s.reason ?? '').includes('50万元')));
+  assert.ok(responded.every((s) => (s.trustBlocker ?? '').includes('王总')));
+  assert.ok(responded.every((s) => (s.switchingCost ?? '').includes('50万元')));
+
+  // 反对者摘要 ≤ 250 字且含“模拟，非实证”与顾虑
+  const oppBrief = formatAudienceOpponentsBrief(twRes.summary);
+  assert.ok([...oppBrief].length <= 250);
+  assert.match(oppBrief, /模拟，非实证/);
+  assert.match(oppBrief, /核心顾虑/);
+
+  // en-US 使用 USD
+  const enRes = await simulateAudience(
+    {
+      sessionId: 'sess-en',
+      proposal: 'Team scheduling tool',
+      locale: 'en-US',
+      edition: 'executive',
+      sampleSize: 10,
+      seed: 5,
+      segments: SEGMENTS,
+    },
+    {
+      callBatch: async ({ prompt }) => {
+        const ids = [...prompt.matchAll(/- (p-\d+):/g)].map((m) => m[1]);
+        return JSON.stringify(ids.map((id, i) => ({
+          id,
+          intent: intents[i % 5],
+          reason: `${letters(i)} ${letters(i + 30)} ${letters(i + 70)} clear value`,
+          vw: { tooCheap: 10, bargain: 20, expensive: 30, tooExpensive: 40 },
+        })));
+      },
+    },
+  );
+  assert.equal(enRes.summary.priceRange?.currency, 'USD');
+});
+
+test('simulateAudience：黄牌定向补抽切换异构通道并在 prompt 强调反方与真实预算硬约束', async () => {
+  const promptsByPass: Array<{ channel: string; prompt: string }> = [];
+  const res = await simulateAudience(
+    {
+      sessionId: 'sess-supp-prompt',
+      proposal: '智能健身镜月费会员',
+      locale: 'zh-CN',
+      edition: 'executive',
+      sampleSize: 60,
+      seed: 88,
+      segments: SEGMENTS,
+    },
+    {
+      availableChannels: ['dsh', 'claude-cli'],
+      callBatch: async ({ channel, prompt }) => {
+        promptsByPass.push({ channel, prompt });
+        const ids = [...prompt.matchAll(/- (p-\d+):/g)].map((m) => m[1]);
+        return JSON.stringify(ids.map((id) => ({
+          id,
+          intent: 'certain',
+          reason: '每天在家跟着练非常方便愿意马上买单',
+          trustBlocker: '占用客厅空间',
+          vw: { tooCheap: 50, bargain: 100, expensive: 180, tooExpensive: 260 },
+        })));
+      },
+    },
+  );
+  assert.equal(res.summary.resampled, true);
+  assert.equal(res.summary.sampleSize, 60);
+  const suppCalls = promptsByPass.slice(10);
+  assert.ok(suppCalls.length >= 1 && suppCalls.length <= 4);
+  assert.ok(suppCalls.every((c) => c.prompt.includes('独立反方视角') && c.prompt.includes('真实预算硬约束')));
 });

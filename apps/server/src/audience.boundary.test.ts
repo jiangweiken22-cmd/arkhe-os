@@ -17,8 +17,6 @@ const fixtures: CaseFixture[] = ['golden', 'adversarial'].flatMap((d) =>
   readdirSync(root + d).filter((f) => f.endsWith('.json')).sort().map((f) => JSON.parse(readFileSync(`${root}${d}/${f}`, 'utf8'))),
 );
 const TOKEN = 't'.repeat(64);
-const CONTRACT = process.env.AUDIENCE_CONTRACT === '1';
-const CONTRACT_SKIP = CONTRACT ? false : '待 Neon 实现：设 AUDIENCE_CONTRACT=1 运行（实现后去掉 skip）';
 const f = fixtures.find((x) => x.id === 'golden-01-go')!;
 
 async function boot(ch: SeatChannel, extra: Partial<AppOptions> = {}) {
@@ -164,8 +162,8 @@ test('M1.7 边界：校准接口参数校验（缺 n / n≤0 / kObs 越界 / obs
     assert.ok(Math.abs(viaRate.body.k - 0.5) < 1e-9);
     assert.equal(viaRate.body.n, 10);
 
-    // scope 隔离：写非 global scope 不影响 global
-    const scoped = await s.api('POST', '/api/audience/calibration', { scope: 'executive:zh-CN', kObs: 0.1, n: 5 });
+    // scope 隔离：写非 global scope 不影响 global（使用 observedRate + predictedUpper 向后兼容分支）
+    const scoped = await s.api('POST', '/api/audience/calibration', { scope: 'executive:zh-CN', observedRate: 0.05, predictedUpper: 0.5, n: 5 });
     assert.equal(scoped.status, 200);
     const g = await s.api('GET', '/api/audience/calibration');
     assert.equal(g.body.n, 10);
@@ -176,7 +174,7 @@ test('M1.7 边界：校准接口参数校验（缺 n / n≤0 / kObs 越界 / obs
   }
 });
 
-test('[P1契约·待实现] 校准必须绑定已出结果的人群预测：裸 kObs 被拒 400，predictionId + observedRate 才更新', { skip: CONTRACT_SKIP }, async () => {
+test('[P1契约] 校准必须绑定已出结果的人群预测：裸 kObs 被拒 400，predictionId + observedRate 才更新', async () => {
   const audDir = mkdtempSync(join(tmpdir(), 'arkhe-aud-bind-'));
   const s = await boot(fakeAudienceChannel(f), { audienceDir: audDir });
   try {

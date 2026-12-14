@@ -33,11 +33,13 @@ import {
   type CoreSeat,
   type Edition,
   type EvidenceRef,
+  type FermiStep,
   type GuestId,
   type Locale,
   type PersonaCard,
   type PersonaSample,
   type Prediction,
+  type PurchaseIntent,
   type SeatCallRequest,
   type SeatChannel,
   type SeatId,
@@ -73,6 +75,7 @@ export const DEFAULT_BINDINGS: ChannelBinding[] = SEATS.map(role => ({
 class HttpError extends Error { constructor(readonly status: number, message: string) { super(message); } }
 
 const AUDIENCE_MODES: readonly AudienceMode[] = ['off', 'draft', 'simulate'];
+const PURCHASE_INTENTS: readonly PurchaseIntent[] = ['certain', 'probable', 'maybe', 'unlikely', 'never'];
 
 export interface AppOptions {
   store: Store; router: Router; token: string;
@@ -83,7 +86,7 @@ export interface AppOptions {
   staticDir?: string;
   /** 60 人模拟明细落盘目录（默认 .arkhe/audience，绝不写进 docs/） */
   audienceDir?: string;
-  /** 人群模拟超时毫秒数（默认 90s） */
+  /** 人群模拟超时毫秒数（默认 180s） */
   audienceTimeoutMs?: number;
   /** 测试可注入自定义模拟实现 */
   audienceSimulator?: typeof simulateAudience;
@@ -114,7 +117,7 @@ export function createApp(o: AppOptions): Server {
   const now = o.now ?? Date.now;
   const origins = new Set(o.origins ?? ['http://localhost:5178', 'http://127.0.0.1:5178']);
   const audienceDir = o.audienceDir ?? '.arkhe/audience';
-  const audienceTimeoutMs = o.audienceTimeoutMs ?? 90_000;
+  const audienceTimeoutMs = o.audienceTimeoutMs ?? 180_000;
   const runAudienceSim = o.audienceSimulator ?? simulateAudience;
   const subs = new Map<string, Set<(id: number | null, ev: ServerEvent<SeatId>) => void>>();
   const abort = new AbortController();
@@ -188,11 +191,15 @@ export function createApp(o: AppOptions): Server {
           fermi: draft.fermi,
           calibrationK: cal.k,
           calibrationN: cal.n,
+          ...(draft.importedSamples?.length ? { importedSamples: draft.importedSamples } : {}),
         },
         {
           now,
           signal: simSignal,
           availableChannels: channels,
+          onProgress: (p) => {
+            publish(r.id, null, { type: 'audience.progress', completed: p.completed, total: p.total, failedBatches: p.failedBatches });
+          },
           callBatch: async ({ channel, system, prompt, signal }) => {
             const target: ChannelId = available.includes(channel) ? channel : channels[0];
             const out = await router.rawCall(target, { sessionId: r.id, system, prompt, timeoutMs: audienceTimeoutMs }, signal);
@@ -350,18 +357,49 @@ export function createApp(o: AppOptions): Server {
     if (req.method === 'POST' && url.pathname === '/api/audience/calibration') {
       const b = await body(req);
       const scope = typeof b.scope === 'string' && b.scope.trim() ? b.scope.trim().slice(0, 64) : 'global';
-      const n = Number(b.n);
-      if (!Number.isFinite(n) || n <= 0) throw new HttpError(400, 'n must be a positive number');
+      let predictionId: string | undefined;
+      let resolvedPred: Prediction<SeatId> | undefined;
+      if (b.predictionId !== undefined) {
+        if (typeof b.predictionId !== 'string' || !b.predictionId.trim()) {
+          throw new HttpError(400, 'predictionId must be a non-empty string');
+        }
+        const pid = b.predictionId.trim();
+        predictionId = pid;
+        resolvedPred = store.getPrediction(pid);
+        if (!resolvedPred) throw new HttpError(404, 'prediction not found');
+      } else if (b.kObs !== undefined) {
+        throw new HttpError(400, 'kObs requires predictionId; or provide observedRate + predictedUpper + n');
+      }
+
+      const rawN = b.n === undefined && predictionId ? 1 : Number(b.n);
+      if (!Number.isFinite(rawN) || rawN <= 0) throw new HttpError(400, 'n must be a positive number');
+
       let kObs: number;
-      if (typeof b.kObs === 'number' && Number.isFinite(b.kObs)) {
+      if (predictionId && typeof b.kObs === 'number' && Number.isFinite(b.kObs)) {
         kObs = b.kObs;
-      } else if (typeof b.observedRate === 'number' && typeof b.predictedUpper === 'number' && b.predictedUpper > 0) {
-        kObs = b.observedRate / b.predictedUpper;
+      } else if (typeof b.observedRate === 'number' && Number.isFinite(b.observedRate)) {
+        if (b.observedRate < 0 || b.observedRate > 1) throw new HttpError(400, 'observedRate must be within 0..1');
+        if (typeof b.predictedUpper === 'number' && Number.isFinite(b.predictedUpper)) {
+          if (b.predictedUpper <= 0) throw new HttpError(400, 'predictedUpper must be positive');
+          kObs = b.observedRate / b.predictedUpper;
+        } else if (resolvedPred) {
+          const sess = store.get(resolvedPred.sessionId);
+          const sessionUpper = sess?.orch?.order?.audience?.willingness.upper;
+          const curCal = store.getAudienceCalibration(scope);
+          const inferredUpper = resolvedPred.prob > 0
+            ? Math.min(1, Math.max(1e-6, resolvedPred.prob / Math.max(0.05, curCal.k)))
+            : 0;
+          const denom = sessionUpper && sessionUpper > 0 ? sessionUpper : inferredUpper;
+          if (!(denom > 0)) throw new HttpError(400, 'predictedUpper required when prediction has no positive baseline');
+          kObs = Math.min(1, Math.max(0, b.observedRate / denom));
+        } else {
+          throw new HttpError(400, 'provide predictionId + observedRate or observedRate + predictedUpper + n');
+        }
       } else {
-        throw new HttpError(400, 'provide kObs (0..1) or observedRate + predictedUpper');
+        throw new HttpError(400, 'provide predictionId + observedRate or observedRate + predictedUpper + n');
       }
       if (!Number.isFinite(kObs) || kObs < 0 || kObs > 1) throw new HttpError(400, 'kObs must be within 0..1');
-      return json(200, store.updateAudienceCalibration(kObs, n, scope, now()));
+      return json(200, store.updateAudienceCalibration(kObs, rawN, scope, now(), predictionId));
     }
     if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/run$/))) {
       const r = session(g[1]);
@@ -454,9 +492,22 @@ export function createApp(o: AppOptions): Server {
   });
   server.on('close', () => abort.abort());
 
-  // 重启恢复：运行中会话的 pending 调用重新发出（请求已存在快照里）。
+  // 重启恢复：运行中会话的 pending 调用重新发出；若尚在 grilling 且无 pending（如人群模拟中途重启），恢复启动流程。
   server.once('listening', () => {
-    for (const sid of store.active()) for (const p of Object.values(store.get(sid)!.orch!.pending)) if (p) void call(sid, p.req);
+    for (const sid of store.active()) {
+      const r = store.get(sid);
+      if (!r?.orch) continue;
+      const pendingList = Object.values(r.orch.pending).filter((p): p is NonNullable<typeof p> => Boolean(p));
+      if (r.orch.state === 'grilling' && pendingList.length === 0) {
+        if (r.audience?.mode === 'simulate') {
+          void startWithAudienceSimulation(r);
+        } else {
+          drive(r.id, { type: 'start', now: now() });
+        }
+        continue;
+      }
+      for (const p of pendingList) void call(sid, p.req);
+    }
   });
   return server;
 }
@@ -514,14 +565,62 @@ function mergeAudienceDraft(
         };
       });
     }
-    if (Array.isArray(p.fermi)) out.fermi = p.fermi;
+    if (p.fermi !== undefined) {
+      if (!Array.isArray(p.fermi)) throw new HttpError(400, 'draft.fermi must be an array');
+      out.fermi = p.fermi.map((step: any, idx: number): FermiStep => {
+        if (!step || typeof step !== 'object' || Array.isArray(step)) throw new HttpError(400, `draft.fermi[${idx}] invalid`);
+        if (typeof step.low !== 'number' || !Number.isFinite(step.low) || step.low < 0) {
+          throw new HttpError(400, `draft.fermi[${idx}].low must be a finite non-negative number`);
+        }
+        if (typeof step.high !== 'number' || !Number.isFinite(step.high) || step.high < 0) {
+          throw new HttpError(400, `draft.fermi[${idx}].high must be a finite non-negative number`);
+        }
+        if (step.low > step.high) {
+          throw new HttpError(400, `draft.fermi[${idx}].low must be <= high`);
+        }
+        return {
+          label: typeof step.label === 'string' && step.label.trim() ? step.label.trim() : `步骤 ${idx + 1}`,
+          low: step.low,
+          high: step.high,
+          ...(typeof step.unit === 'string' && step.unit.trim() ? { unit: step.unit.trim() } : {}),
+          ...(step.source && typeof step.source === 'object' ? { source: step.source } : {}),
+          ...(step.estimated !== undefined ? { estimated: Boolean(step.estimated) } : {}),
+        };
+      });
+    }
     if (typeof p.estimated === 'boolean') out.estimated = p.estimated;
   }
   if (importedRaw !== undefined) {
     if (!Array.isArray(importedRaw)) throw new HttpError(400, 'importedSamples must be an array');
     out.importedSamples = importedRaw.slice(0, 200).map((item: any, idx: number): PersonaSample => {
-      if (!item || typeof item !== 'object') throw new HttpError(400, `importedSamples[${idx}] invalid`);
+      if (!item || typeof item !== 'object' || Array.isArray(item)) throw new HttpError(400, `importedSamples[${idx}] invalid`);
       const cleanStr = (v: unknown) => (typeof v === 'string' ? redact(v.trim()).text : '');
+      let intent: PurchaseIntent | undefined;
+      if (item.intent !== undefined) {
+        if (typeof item.intent !== 'string' || !PURCHASE_INTENTS.includes(item.intent as PurchaseIntent)) {
+          throw new HttpError(400, `importedSamples[${idx}].intent invalid`);
+        }
+        intent = item.intent as PurchaseIntent;
+      }
+      let vw: PersonaSample['vw'] | undefined;
+      if (item.vw !== undefined) {
+        if (!item.vw || typeof item.vw !== 'object' || Array.isArray(item.vw)) {
+          throw new HttpError(400, `importedSamples[${idx}].vw must be an object`);
+        }
+        const keys = ['tooCheap', 'bargain', 'expensive', 'tooExpensive'] as const;
+        for (const k of keys) {
+          const val = item.vw[k];
+          if (typeof val !== 'number' || !Number.isFinite(val) || val <= 0) {
+            throw new HttpError(400, `importedSamples[${idx}].vw.${k} must be a finite positive number`);
+          }
+        }
+        vw = {
+          tooCheap: item.vw.tooCheap,
+          bargain: item.vw.bargain,
+          expensive: item.vw.expensive,
+          tooExpensive: item.vw.tooExpensive,
+        };
+      }
       return {
         id: `imp-${idx + 1}`,
         segmentId: cleanStr(item.segmentId) || 'imported',
@@ -531,10 +630,10 @@ function mergeAudienceDraft(
         incomeBand: cleanStr(item.incomeBand) || '未知',
         currentAlternative: cleanStr(item.currentAlternative) || '未知',
         priceSensitivity: item.priceSensitivity === 'low' || item.priceSensitivity === 'high' ? item.priceSensitivity : 'medium',
-        ...(item.intent ? { intent: item.intent } : {}),
+        ...(intent ? { intent } : {}),
         ...(item.reason ? { reason: cleanStr(item.reason) } : {}),
         ...(item.trustBlocker ? { trustBlocker: cleanStr(item.trustBlocker) } : {}),
-        ...(item.vw ? { vw: item.vw } : {}),
+        ...(vw ? { vw } : {}),
       };
     });
   }

@@ -15,7 +15,7 @@ import type {
 } from '@arkhe/shared-contracts';
 import { extractJson } from './gates.js';
 import { ECHO_MAX, jaccard, shingles } from './kernel.js';
-import { redact } from './redact.js';
+import { redact, restore } from './redact.js';
 
 export const AUDIENCE_BATCH_SIZE = 5;
 export const DEFAULT_CALIBRATION_K = 0.5;
@@ -121,11 +121,20 @@ export interface VwRow {
   tooExpensive: number;
 }
 
+/** 校验 Van Westendorp 四价满足有限正数且单调递增：tooCheap <= bargain <= expensive <= tooExpensive。 */
+export function isValidVwRow(r: VwRow): boolean {
+  return [r.tooCheap, r.bargain, r.expensive, r.tooExpensive].every((x) => Number.isFinite(x) && x > 0)
+    && r.tooCheap <= r.bargain
+    && r.bargain <= r.expensive
+    && r.expensive <= r.tooExpensive;
+}
+
 /**
  * 代码线性插值计算 Van Westendorp 可接受价格区间 [pmc, pme] 与最优价格点 opp。
  * - pmc：太便宜(递减) 与 有点贵(递增) 交点
  * - pme：划算(递减) 与 太贵(递增) 交点
  * - opp：太便宜(递减) 与 太贵(递增) 交点
+ * 对直接调用本函数的乱序输入保留规整兜底；模型批量回包在 simulateAudience 中先经 isValidVwRow 过滤并计入 invalidVwCount。
  */
 export function vanWestendorp(rows: readonly VwRow[]): { pmc: number; pme: number; opp: number } | null {
   const valid = rows
@@ -199,8 +208,13 @@ export function calibrateK(kOld: number, kObs: number, n: number): number {
 export function computeIntentDist(samples: readonly PersonaSample[]): IntentDist {
   const dist: IntentDist = { certain: 0, probable: 0, maybe: 0, unlikely: 0, never: 0, total: 0 };
   for (const s of samples) {
-    const intent = s.inMarket ? (s.intent ?? 'maybe') : 'never';
-    dist[intent]++;
+    if (!s.inMarket) {
+      dist.never++;
+      dist.total++;
+      continue;
+    }
+    if (!s.intent) continue;
+    dist[s.intent]++;
     dist.total++;
   }
   return dist;
@@ -333,7 +347,19 @@ function topCounts(values: readonly (string | undefined)[], limit = 3): string[]
   return [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, limit).map(([k]) => k);
 }
 
-function buildBatchPrompt(proposal: string, batch: readonly PersonaSample[], seed: number, baseIdx: number, locale: Locale): { system: string; prompt: string } {
+function sampleGlobalIndex(sample: PersonaSample, fallbackIdx: number): number {
+  const m = /^p-(\d+)$/.exec(sample.id);
+  if (m) return Math.max(0, Number(m[1]) - 1);
+  return fallbackIdx;
+}
+
+function buildBatchPrompt(
+  proposal: string,
+  batch: readonly PersonaSample[],
+  seed: number,
+  locale: Locale,
+  extraInstruction?: string,
+): { system: string; prompt: string; redactMap: Record<string, string> } {
   const lang = locale === 'en-US' ? 'English' : locale === 'zh-TW' ? '繁體中文' : '简体中文';
   const vwLabels: Record<VwKey, string> = {
     tooCheap: 'tooCheap(低到怀疑质量的价)',
@@ -341,42 +367,54 @@ function buildBatchPrompt(proposal: string, batch: readonly PersonaSample[], see
     expensive: 'expensive(有点贵但会考虑的价)',
     tooExpensive: 'tooExpensive(太贵直接放弃的价)',
   };
-  const system = [
+  const systemLines = [
     `你负责按给定画像独立扮演 ${batch.length} 位真实消费者受访者（不要替产品说话，按各自预算和替代品真实作答）。`,
     `所有字符串值用${lang}书写。不要假定拟定价，按每人各自的四问顺序给出 Van Westendorp 价格数字。`,
     '只输出一个 JSON 数组，长度与受访者数量一致，每项格式：',
     '{"id":"p-1","intent":"certain|probable|maybe|unlikely|never","reason":"具体理由(30-80字)","trustBlocker":"最大顾虑","switchingCost":"切换成本","vw":{"tooCheap":10,"bargain":20,"expensive":40,"tooExpensive":60}}',
-  ].join('\n');
+  ];
+  if (extraInstruction) systemLines.push(extraInstruction);
+  const system = systemLines.join('\n');
 
-  const safeProposal = redact(proposal).text;
+  const redacted = redact(proposal);
   const profiles = batch.map((s, idx) => {
-    const order = vwQuestionOrder(seed, baseIdx + idx).map((k) => vwLabels[k]).join(' → ');
+    const order = vwQuestionOrder(seed, sampleGlobalIndex(s, idx)).map((k) => vwLabels[k]).join(' → ');
     return `- ${s.id}: ${s.cityTier} / ${s.ageGroup} / ${s.incomeBand} / 现用替代品:${s.currentAlternative} / 价格敏感度:${s.priceSensitivity} / 价格四问顺序:[${order}]`;
   });
-  const prompt = [`待评估产品描述（无拟定价）：${safeProposal}`, '请逐位扮演以下受访者：', ...profiles].join('\n');
-  return { system, prompt };
+  const prompt = [
+    `待评估产品描述（无拟定价）：${redacted.text}`,
+    ...(extraInstruction ? [extraInstruction] : []),
+    '请逐位扮演以下受访者：',
+    ...profiles,
+  ].join('\n');
+  return { system, prompt, redactMap: redacted.map };
 }
 
-function parseBatchReplies(text: string, batch: readonly PersonaSample[]): Map<string, Partial<PersonaSample>> {
+function parseBatchReplies(
+  text: string,
+  batch: readonly PersonaSample[],
+  redactMap: Record<string, string> = {},
+): Map<string, Partial<PersonaSample>> {
   const out = new Map<string, Partial<PersonaSample>>();
   const parsed = extractJson(text);
   const arr = Array.isArray(parsed)
     ? parsed
     : (parsed && typeof parsed === 'object' && Array.isArray((parsed as any).samples) ? (parsed as any).samples : []);
+  const unredact = (v: unknown): string | undefined => (typeof v === 'string' ? restore(v.trim(), redactMap) : undefined);
   for (let i = 0; i < batch.length; i++) {
     const item = arr.find((x: any) => x && x.id === batch[i].id) ?? arr[i];
     if (!item || typeof item !== 'object') continue;
     const intent = INTENTS.includes(item.intent) ? (item.intent as PurchaseIntent) : 'maybe';
     const vwRaw = item.vw;
     const vw = vwRaw && typeof vwRaw === 'object'
-      && ['tooCheap', 'bargain', 'expensive', 'tooExpensive'].every((k) => typeof vwRaw[k] === 'number' && Number.isFinite(vwRaw[k]) && vwRaw[k] > 0)
+      && ['tooCheap', 'bargain', 'expensive', 'tooExpensive'].every((k) => typeof vwRaw[k] === 'number' && Number.isFinite(vwRaw[k]))
       ? { tooCheap: vwRaw.tooCheap, bargain: vwRaw.bargain, expensive: vwRaw.expensive, tooExpensive: vwRaw.tooExpensive }
       : undefined;
     out.set(batch[i].id, {
       intent,
-      reason: typeof item.reason === 'string' ? item.reason.trim() : '',
-      trustBlocker: typeof item.trustBlocker === 'string' ? item.trustBlocker.trim() : undefined,
-      switchingCost: typeof item.switchingCost === 'string' ? item.switchingCost.trim() : undefined,
+      reason: unredact(item.reason) ?? '',
+      trustBlocker: unredact(item.trustBlocker),
+      switchingCost: unredact(item.switchingCost),
       ...(vw ? { vw } : {}),
     });
   }
@@ -388,6 +426,98 @@ export interface SimulateAudienceDeps {
   now?: () => number;
   signal?: AbortSignal;
   availableChannels?: readonly ('dsh' | 'claude-cli')[];
+  onProgress?: (p: { completed: number; total: number; failedBatches: number }) => void;
+}
+
+interface BatchRunResult {
+  samples: PersonaSample[];
+  totalBatches: number;
+  failedBatches: number;
+}
+
+async function runBatchItems(
+  spec: AudiencePanelSpec,
+  samples: PersonaSample[],
+  seed: number,
+  deps: SimulateAudienceDeps,
+  channels: readonly ('dsh' | 'claude-cli')[],
+  opts: { extraInstruction?: string; progressBase?: { completed: number; total: number; failedBatches: number } } = {},
+): Promise<BatchRunResult> {
+  const byId = new Map(samples.map((s) => [s.id, s]));
+  const inMarket = samples.filter((s) => s.inMarket);
+  const signal = deps.signal ?? new AbortController().signal;
+
+  // 按通道切分为每批 ≤ 5 人的批次并行调用
+  const batches: Array<{ channel: 'dsh' | 'claude-cli'; items: PersonaSample[] }> = [];
+  for (const ch of channels) {
+    const group = inMarket.filter((s) => s.channel === ch);
+    for (let i = 0; i < group.length; i += AUDIENCE_BATCH_SIZE) {
+      batches.push({ channel: ch, items: group.slice(i, i + AUDIENCE_BATCH_SIZE) });
+    }
+  }
+
+  if (batches.length === 0) {
+    return { samples, totalBatches: 0, failedBatches: 0 };
+  }
+
+  const base = opts.progressBase ?? { completed: 0, total: 0, failedBatches: 0 };
+  const grandTotal = base.total + batches.length;
+  let localCompleted = 0;
+  let localFailed = 0;
+  const succeededIds = new Set<string>();
+  let firstError: unknown;
+
+  const settled = await Promise.allSettled(
+    batches.map(async (b) => {
+      const { system, prompt, redactMap } = buildBatchPrompt(spec.proposal, b.items, seed, spec.locale, opts.extraInstruction);
+      let usedChannel = b.channel;
+      let rawText: string;
+      try {
+        rawText = await deps.callBatch({ channel: b.channel, system, prompt, signal });
+      } catch (err) {
+        if (signal.aborted) throw err;
+        const alt = channels.find((c) => c !== b.channel);
+        if (!alt) throw err;
+        usedChannel = alt;
+        rawText = await deps.callBatch({ channel: alt, system, prompt, signal });
+      }
+      const parsed = parseBatchReplies(rawText, b.items, redactMap);
+      for (const s of b.items) {
+        const patch = parsed.get(s.id);
+        const target = byId.get(s.id)!;
+        target.channel = usedChannel;
+        if (patch) Object.assign(target, patch);
+        else target.intent = target.intent ?? 'maybe';
+        succeededIds.add(s.id);
+      }
+      localCompleted++;
+      deps.onProgress?.({
+        completed: base.completed + localCompleted,
+        total: grandTotal,
+        failedBatches: base.failedBatches + localFailed,
+      });
+    }),
+  );
+
+  for (const r of settled) {
+    if (r.status === 'rejected') {
+      if (firstError === undefined) firstError = r.reason;
+      localFailed++;
+      localCompleted++;
+      deps.onProgress?.({
+        completed: base.completed + localCompleted,
+        total: grandTotal,
+        failedBatches: base.failedBatches + localFailed,
+      });
+    }
+  }
+
+  if (localFailed === batches.length) {
+    throw firstError instanceof Error ? firstError : new Error(String(firstError ?? 'all audience batches failed'));
+  }
+
+  // 保留全部样本槽位（失败批次的 inMarket 样本不填伪造 intent，由 computeIntentDist / vanWestendorp 跳过）
+  return { samples, totalBatches: batches.length, failedBatches: localFailed };
 }
 
 async function runSinglePass(
@@ -395,42 +525,16 @@ async function runSinglePass(
   seed: number,
   deps: SimulateAudienceDeps,
   channels: readonly ('dsh' | 'claude-cli')[],
-): Promise<PersonaSample[]> {
+): Promise<BatchRunResult> {
   const samples = quotaSample({ sampleSize: spec.sampleSize, seed, segments: spec.segments }, channels);
-  const byId = new Map(samples.map((s) => [s.id, s]));
-  const inMarket = samples.filter((s) => s.inMarket);
-  const signal = deps.signal ?? new AbortController().signal;
-
-  // 按通道切分为每批 ≤ 5 人的批次并行调用
-  const batches: Array<{ channel: 'dsh' | 'claude-cli'; items: PersonaSample[]; offset: number }> = [];
-  for (const ch of channels) {
-    const group = inMarket.filter((s) => s.channel === ch);
-    for (let i = 0; i < group.length; i += AUDIENCE_BATCH_SIZE) {
-      batches.push({ channel: ch, items: group.slice(i, i + AUDIENCE_BATCH_SIZE), offset: i });
-    }
-  }
-
-  await Promise.all(
-    batches.map(async (b) => {
-      const { system, prompt } = buildBatchPrompt(spec.proposal, b.items, seed, b.offset, spec.locale);
-      const rawText = await deps.callBatch({ channel: b.channel, system, prompt, signal });
-      const parsed = parseBatchReplies(rawText, b.items);
-      for (const s of b.items) {
-        const patch = parsed.get(s.id);
-        const target = byId.get(s.id)!;
-        if (patch) Object.assign(target, patch);
-        else target.intent = target.intent ?? 'maybe';
-      }
-    }),
-  );
-
-  return samples;
+  return runBatchItems(spec, samples, seed, deps, channels);
 }
 
 /**
  * 目标人群模拟完整引擎：
- * 配额抽样 → 每批 ≤ 5 人并发扮演 → 一致性黄牌检测（命中以 seed + 1 最多重抽一次，仍命中则外扩区间 20%）
- * → Van Westendorp 线性插值 + 意愿双重折算 + 9 人深访摘要 + 48h 最小真实测试 Prediction。
+ * 配额抽样 → 每批 ≤ 5 人并发扮演（Promise.allSettled 单批断路切换备用通道重试、保留成功批次）
+ * → 一致性黄牌检测（命中定向补抽最多 15–20 人并切换异构通道，仍命中则外扩区间 20%）
+ * → 真实导入样本对照回灌 → Van Westendorp 严格单调校验与线性插值 + 意愿双重折算 + 9 人深访摘要 + 48h Prediction。
  */
 export async function simulateAudience(
   spec: AudiencePanelSpec,
@@ -441,33 +545,121 @@ export async function simulateAudience(
   const k = spec.calibrationK ?? DEFAULT_CALIBRATION_K;
   const calibrationN = spec.calibrationN ?? 0;
 
-  let samples = await runSinglePass(spec, spec.seed, deps, channels);
+  const pass1 = await runSinglePass(spec, spec.seed, deps, channels);
+  let samples = pass1.samples;
+  let totalFailedBatches = pass1.failedBatches;
   let check = detectInconsistency(samples);
   let resampled = false;
 
   if (check.warnings.length > 0) {
     resampled = true;
-    samples = await runSinglePass(spec, spec.seed + 1, deps, channels);
-    check = detectInconsistency(samples);
+    const inMarketSamples = samples.filter((s) => s.inMarket);
+    const suppCount = Math.min(20, inMarketSamples.length);
+    if (suppCount > 0) {
+      const altChannel = (ch: 'dsh' | 'claude-cli' | undefined): 'dsh' | 'claude-cli' => {
+        if (channels.length > 1) return channels.find((c) => c !== ch) ?? channels[0];
+        return ch ?? channels[0];
+      };
+      // 从原样本池中均匀选取最多 20 位在市场受访者，切换至异构通道并用反方/预算约束定向补抽后回填合并，严格保持配额比例与总样本量不变
+      const picked = inMarketSamples.slice(0, suppCount);
+      const suppSamples: PersonaSample[] = picked.map((s) => ({
+        id: s.id,
+        segmentId: s.segmentId,
+        inMarket: s.inMarket,
+        ageGroup: s.ageGroup,
+        cityTier: s.cityTier,
+        incomeBand: s.incomeBand,
+        currentAlternative: s.currentAlternative,
+        priceSensitivity: s.priceSensitivity,
+        channel: altChannel(s.channel),
+      }));
+      const suppChannels: readonly ('dsh' | 'claude-cli')[] = channels.length > 1
+        ? [...channels.slice(1), channels[0]]
+        : channels;
+      const extraInstruction = '【定向补抽要求】请严格立足独立反方视角与真实预算硬约束作答，结合现有替代品与现金压力给出独立判断，避免与既有群体趋同。';
+      try {
+        const pass2 = await runBatchItems(spec, suppSamples, spec.seed + 1, deps, suppChannels, {
+          extraInstruction,
+          progressBase: { completed: pass1.totalBatches, total: pass1.totalBatches, failedBatches: pass1.failedBatches },
+        });
+        totalFailedBatches += pass2.failedBatches;
+        const replacedById = new Map(pass2.samples.filter((s) => s.intent).map((s) => [s.id, s]));
+        samples = samples.map((s) => replacedById.get(s.id) ?? s);
+      } catch (err) {
+        if (deps.signal?.aborted) throw err;
+        // 定向补抽批次全部失败时保留第一轮样本并标记部分批次失败，不销毁已有结果
+        totalFailedBatches += Math.ceil(suppSamples.length / AUDIENCE_BATCH_SIZE);
+      }
+      check = detectInconsistency(samples);
+    }
+  }
+
+  const warnings: AudienceWarning[] = [...check.warnings];
+  if (totalFailedBatches > 0) {
+    warnings.push({
+      code: 'partial_batch_failed',
+      message: `部分受访批次调用失败（${totalFailedBatches} 批失败，已按实际成功样本统计）`,
+      metric: totalFailedBatches,
+    });
   }
 
   const dist = computeIntentDist(samples);
   let will = willingness(dist, k);
   if (check.warnings.length > 0) {
-    // 仍命中黄牌：外扩区间 20%（clamp 0..1）
+    // 仍命中一致性黄牌：外扩区间 20%（clamp 0..1），且只外扩一次
     const lower = round4(clamp01(will.lower * 0.8));
     const upper = round4(clamp01(Math.max(lower, will.upper * 1.2)));
     will = { lower, upper, k: will.k };
   }
 
+  // 真实导入样本回灌对照与顾虑汇总
+  const imported = spec.importedSamples ?? [];
+  let realSampleComparison: AudiencePanelSummary['realSampleComparison'];
+  const importedBlockers = imported
+    .map((s) => s.trustBlocker?.trim() || s.reason?.trim())
+    .filter((x): x is string => Boolean(x));
+
+  if (imported.length > 0) {
+    const realWithIntent = imported.filter((s) => s.intent && INTENTS.includes(s.intent));
+    if (realWithIntent.length > 0) {
+      const realBuyRate = round4(
+        realWithIntent.filter((s) => s.intent === 'certain' || s.intent === 'probable').length / realWithIntent.length,
+      );
+      const simInMarket = samples.filter((s) => s.inMarket && s.intent);
+      const simPool = simInMarket.length ? simInMarket : samples;
+      const simBuyRate = simPool.length
+        ? round4(simPool.filter((s) => s.intent === 'certain' || s.intent === 'probable').length / simPool.length)
+        : 0;
+      const diffPctPoints = round2(Math.abs(realBuyRate - simBuyRate) * 100);
+      realSampleComparison = {
+        count: imported.length,
+        realBuyRate,
+        simBuyRate,
+        diffPctPoints,
+        note: `真实导入样本 vs 合成模拟对照（有效意向 ${realWithIntent.length}/${imported.length} 条）：真实购买率 ${Math.round(realBuyRate * 100)}% vs 合成 ${Math.round(simBuyRate * 100)}%，相差 ${diffPctPoints} 个百分点`,
+      };
+      if (diffPctPoints > 20) {
+        warnings.push({
+          code: 'real_sim_divergence',
+          message: `真实导入样本与合成模拟购买率偏差超过 20 个百分点（真实 ${Math.round(realBuyRate * 100)}% vs 合成 ${Math.round(simBuyRate * 100)}%，相差 ${diffPctPoints} 个百分点）`,
+          metric: diffPctPoints,
+        });
+      }
+    }
+  }
+
   const vwRows = samples.filter((s) => s.inMarket && s.vw).map((s) => s.vw!);
-  const vw = vanWestendorp(vwRows);
-  const currency = spec.locale === 'en-US' ? 'USD' : spec.locale === 'zh-TW' ? 'TWD' : 'CNY';
+  const validVwRows = vwRows.filter(isValidVwRow);
+  const invalidVwCount = vwRows.length - validVwRows.length;
+  const vw = vanWestendorp(validVwRows);
+  const currency = spec.locale === 'en-US' ? 'USD' : 'CNY';
   const calibratedLabel = calibrationN > 0 ? `已校准 ${calibrationN} 次` : '经验初值（未校准）';
   const deepDives = pickDeepDive(samples);
   const fermiRange = fermiProduct(spec.fermi);
   const topAlternatives = topCounts(samples.filter((s) => s.inMarket).map((s) => s.currentAlternative), 3);
-  const topTrustBlockers = topCounts(samples.filter((s) => s.inMarket).map((s) => s.trustBlocker), 3);
+  const simTopBlockers = topCounts(samples.filter((s) => s.inMarket).map((s) => s.trustBlocker), 3);
+  const realTopBlockers = topCounts(importedBlockers, 2);
+  const topTrustBlockers = [...new Set([...realTopBlockers, ...simTopBlockers])].slice(0, 4);
 
   const predId = `${spec.sessionId ?? 'audience'}:audience-48h:0`;
   const test48hAction = spec.locale === 'en-US'
@@ -504,22 +696,36 @@ export async function simulateAudience(
     ...(fermiRange ? { fermiRange } : {}),
     topAlternatives,
     topTrustBlockers,
-    warnings: check.warnings,
+    warnings,
     resampled,
     deepDives,
     ...(check.channelComparison ? { channelComparison: check.channelComparison } : {}),
+    ...(realSampleComparison ? { realSampleComparison } : {}),
+    invalidVwCount,
     sources: [...(spec.sources ?? [])],
     test48h: { action: test48hAction, metric: test48hMetric, predictionId: predId },
   };
+
+  const importedNote = imported.length > 0
+    ? `；含真实导入样本 ${imported.length} 条${realSampleComparison ? `（真实购买率 ${Math.round(realSampleComparison.realBuyRate * 100)}% vs 合成 ${Math.round(realSampleComparison.simBuyRate * 100)}%）` : '（未标注意向，已纳入顾虑证据）'}${realTopBlockers.length ? `，真实顾虑：${realTopBlockers.join('、')}` : ''}`
+    : '';
 
   const evidence: EvidenceRef[] = [
     {
       id: `audience:${spec.sessionId ?? 'panel'}`,
       kind: 'audience_simulation',
-      summary: `目标人群模拟（模拟，非实证，N=${summary.sampleSize}）：折算购买意愿 ${Math.round(will.lower * 100)}%–${Math.round(will.upper * 100)}%${vw ? `，可接受价格 ${vw.pmc}–${vw.pme}（最优 ${vw.opp}）` : ''}`,
+      summary: `目标人群模拟（模拟，非实证，N=${summary.sampleSize}）：折算购买意愿 ${Math.round(will.lower * 100)}%–${Math.round(will.upper * 100)}%${vw ? `，可接受价格 ${vw.pmc}–${vw.pme} ${currency}（最优 ${vw.opp}）` : ''}${importedNote}`,
       simulated: true,
       sources: [...(spec.sources ?? [])],
     },
+    ...(imported.length > 0
+      ? [{
+        id: `user_import:${spec.sessionId ?? 'panel'}`,
+        kind: 'user_import' as const,
+        summary: `用户真实导入样本（共 ${imported.length} 条${realSampleComparison ? `，真实购买率 ${Math.round(realSampleComparison.realBuyRate * 100)}% vs 合成 ${Math.round(realSampleComparison.simBuyRate * 100)}%` : '，未标注意向'}）${realTopBlockers.length ? `；主要顾虑：${realTopBlockers.join('、')}` : ''}`,
+        simulated: false,
+      }]
+      : []),
   ];
 
   return { summary, samples, predictions, evidence };
@@ -545,4 +751,26 @@ export function formatAudienceBrief(panel: AudiencePanelSummary): string {
   const full = parts.join('');
   const chars = [...full];
   return chars.length <= 300 ? full : chars.slice(0, 297).join('') + '…';
+}
+
+/** 构造注入并行专席与列席顾问的反对者画像与顾虑摘要（严格 ≤250 字，标明“模拟，非实证”）。 */
+export function formatAudienceOpponentsBrief(panel: AudiencePanelSummary): string {
+  const opponents = panel.deepDives.filter((d) => d.group === 'oppose').slice(0, 3);
+  const parts = [`【人群反对者画像与顾虑（模拟，非实证，N=${panel.sampleSize}）】`];
+  if (panel.topTrustBlockers.length) {
+    parts.push(`核心顾虑：${panel.topTrustBlockers.slice(0, 3).join('、')}。`);
+  }
+  if (opponents.length) {
+    const oppText = opponents
+      .map((o) => `${o.profile}${o.reason ? `：${o.reason.slice(0, 32)}` : ''}`)
+      .join('；');
+    parts.push(`典型反对者：${oppText}。`);
+  } else {
+    const oppCount = panel.intentDist.unlikely + panel.intentDist.never;
+    const pct = panel.intentDist.total > 0 ? Math.round((oppCount / panel.intentDist.total) * 100) : 0;
+    parts.push(`反对/不买占比约 ${pct}%。`);
+  }
+  const full = parts.join('');
+  const chars = [...full];
+  return chars.length <= 250 ? full : chars.slice(0, 247).join('') + '…';
 }

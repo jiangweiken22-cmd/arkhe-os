@@ -169,6 +169,7 @@ export interface AudiencePanelSpec {
   sources?: SourceRef[];
   calibrationK?: number;
   calibrationN?: number;
+  importedSamples?: PersonaSample[];
 }
 
 export type PurchaseIntent = 'certain' | 'probable' | 'maybe' | 'unlikely' | 'never';
@@ -200,7 +201,14 @@ export interface IntentDist {
 }
 
 export interface AudienceWarning {
-  code: 'single_bucket_high' | 'low_entropy' | 'reason_echo' | 'channel_divergence' | 'timeout_degraded';
+  code:
+    | 'single_bucket_high'
+    | 'low_entropy'
+    | 'reason_echo'
+    | 'channel_divergence'
+    | 'timeout_degraded'
+    | 'real_sim_divergence'
+    | 'partial_batch_failed';
   message: string;
   metric?: number;
 }
@@ -251,6 +259,14 @@ export interface AudiencePanelSummary {
   resampled: boolean;
   deepDives: AudienceDeepDive[];
   channelComparison?: { dshRate: number; claudeRate: number; diffPctPoints: number };
+  realSampleComparison?: {
+    count: number;
+    realBuyRate: number;
+    simBuyRate: number;
+    diffPctPoints: number;
+    note: string;
+  };
+  invalidVwCount?: number;
   detailPath?: string;
   sources: SourceRef[];
   test48h?: { action: string; metric: string; predictionId?: string };
@@ -298,6 +314,7 @@ export interface AuditReport<S extends SeatId = SeatRole> {
 }
 export type ServerEvent<S extends SeatId = SeatRole> =
   | { type: 'state'; from: SessionState; to: SessionState; at: number }
+  | { type: 'audience.progress'; completed: number; total: number; failedBatches: number }
   | { type: 'audience.panel'; panel: AudiencePanelSummary }
   | { type: 'seat.start'; seat: S; round: number; channel: ChannelId | SeatModelId } // 主模型没有通道时是模型名
   | { type: 'seat.delta'; seat: S; text: string }

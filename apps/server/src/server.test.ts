@@ -585,16 +585,19 @@ test('M1.7 目标人群路由、60 人明细落盘(.arkhe)、校准持久化与�
   };
   const s = await boot(dual, new Store(), { audienceDir: audDir });
   try {
-    // 1) 校准接口读写与贝叶斯更新
+    // 1) 校准接口读写与贝叶斯更新（裸 kObs 被拒 400，observedRate + predictedUpper 向后兼容）
     const cal0 = await s.api('GET', '/api/audience/calibration');
     assert.equal(cal0.status, 200);
     assert.equal(cal0.body.k, 0.5);
     assert.equal(cal0.body.n, 0);
-    const cal1 = await s.api('POST', '/api/audience/calibration', { kObs: 0.3, n: 20 });
+    assert.deepEqual(cal0.body.history, []);
+    assert.equal((await s.api('POST', '/api/audience/calibration', { kObs: 0.3, n: 20 })).status, 400);
+    const cal1 = await s.api('POST', '/api/audience/calibration', { observedRate: 0.18, predictedUpper: 0.6, n: 20 });
     assert.equal(cal1.status, 200);
     assert.ok(Math.abs(cal1.body.k - 0.4) < 1e-9);
     assert.equal(cal1.body.n, 20);
-    assert.equal((await s.api('POST', '/api/audience/calibration', { kObs: 1.5, n: 10 })).status, 400);
+    assert.equal(cal1.body.history.length, 1);
+    assert.equal((await s.api('POST', '/api/audience/calibration', { observedRate: 0.9, predictedUpper: 0.5, n: 10 })).status, 400);
 
     // 2) 创建会话 → 设 draft + 导入脱敏样本 → 切 simulate → 开跑落盘
     const id = await s.open(f);
@@ -693,5 +696,134 @@ test('POST /api/sessions/:id/seats：开跑前可更新核心 focus 与列席顾
     assert.ok(evs.some(e => e.type === 'seat.done' && (e.utterance.seat as string) === 'guest:pricing-pro'));
   } finally {
     await s.close();
+  }
+});
+
+test('P0/P1 稳定性：人群模拟中途重启恢复、SSE 推 audience.progress 不写库、draft/importedSamples 严格校验与校准 history', async () => {
+  const f = fixtures.find(x => x.id === 'golden-01-go')!;
+  const audDir = mkdtempSync(join(tmpdir(), 'arkhe-aud-recover-'));
+  const store = new Store();
+
+  // 1) 严格校验：fermi low>high / 负数、importedSamples 非法 intent / vw 均返回 400
+  const tape = new CassetteChannel(f);
+  const dual: SeatChannel = {
+    id: 'claude-cli',
+    call: async (req, model, signal, onDelta) => {
+      if (req.seat === 'guest:audience') {
+        const ids = [...req.prompt.matchAll(/- (p-\d+):/g)].map((m) => m[1]);
+        const intents = ['certain', 'probable', 'maybe', 'unlikely', 'never'];
+        const letters = (n: number) => 'r' + n.toString(26).replace(/[0-9]/g, (c) => 'abcdefghij'[Number(c)]);
+        return {
+          channel: 'claude-cli', model, latencyMs: 1,
+          text: JSON.stringify(ids.map((id, i) => ({
+            id,
+            intent: intents[i % 5],
+            reason: `${letters(i)} ${letters(i + 40)} ${letters(i + 80)} 独立评价`,
+            trustBlocker: '交付稳定性',
+            switchingCost: '切换流程麻烦',
+            vw: { tooCheap: 10 + i, bargain: 18 + i, expensive: 30 + i, tooExpensive: 45 + i },
+          }))),
+        };
+      }
+      return tape.call(req, model, signal, onDelta);
+    },
+  };
+
+  let simPaused = true;
+  const hangingSim: NonNullable<AppOptions['audienceSimulator']> = (_spec, deps) =>
+    new Promise((_resolve, reject) => {
+      deps.signal?.addEventListener('abort', () => reject(new Error('server shutting down')));
+    });
+
+  const s1 = await boot(dual, store, { audienceDir: audDir, audienceSimulator: hangingSim });
+  let simSessionId = '';
+  try {
+    simSessionId = await s1.open(f);
+    // 非法 fermi: low > high → 400
+    assert.equal((await s1.api('POST', `/api/sessions/${simSessionId}/audience`, {
+      mode: 'draft',
+      draft: { fermi: [{ label: '总人口', low: 100, high: 50 }] },
+    })).status, 400);
+    // 非法 fermi: 负数 → 400
+    assert.equal((await s1.api('POST', `/api/sessions/${simSessionId}/audience`, {
+      mode: 'draft',
+      draft: { fermi: [{ label: '总人口', low: -1, high: 50 }] },
+    })).status, 400);
+    // 非法 importedSamples.intent → 400
+    assert.equal((await s1.api('POST', `/api/sessions/${simSessionId}/audience`, {
+      mode: 'draft',
+      importedSamples: [{ intent: 'super_buy' }],
+    })).status, 400);
+    // 非法 importedSamples.vw → 400
+    assert.equal((await s1.api('POST', `/api/sessions/${simSessionId}/audience`, {
+      mode: 'draft',
+      importedSamples: [{ intent: 'unlikely', vw: { tooCheap: 0, bargain: 10, expensive: 20, tooExpensive: 30 } }],
+    })).status, 400);
+
+    // 合法配置（含 importedSamples 与 fermi）并开跑 → 停在人群模拟中（orch.state === 'grilling', pending === {}）
+    const okAud = await s1.api('POST', `/api/sessions/${simSessionId}/audience`, {
+      mode: 'simulate',
+      draft: { fermi: [{ label: '目标人数', low: 1000, high: 5000 }] },
+      importedSamples: [{
+        intent: 'unlikely',
+        reason: '价格偏高',
+        trustBlocker: '售后慢',
+        vw: { tooCheap: 10, bargain: 20, expensive: 30, tooExpensive: 40 },
+      }],
+    });
+    assert.equal(okAud.status, 200);
+    assert.equal((await s1.api('POST', `/api/sessions/${simSessionId}/run`)).status, 202);
+    assert.equal(store.get(simSessionId)?.orch?.state, 'grilling');
+    assert.ok(store.active().includes(simSessionId), 'store.active() 必须包含已初始化 orch 但尚在 grilling 的模拟会话');
+    simPaused = false;
+  } finally {
+    await s1.close();
+  }
+  assert.equal(simPaused, false);
+
+  // 2) 使用同一个 Store 重启服务（正常模拟），应自动恢复 startWithAudienceSimulation 并一路跑到 verdict
+  const s2 = await boot(dual, store, { audienceDir: audDir });
+  try {
+    const evs = (await s2.events(simSessionId, e => e.type === 'verdict')).map(([, e]) => e);
+    const panelEv = evs.find(e => e.type === 'audience.panel');
+    assert.ok(panelEv && panelEv.type === 'audience.panel');
+    assert.ok(panelEv.panel.realSampleComparison, 'importedSamples 应已透传并生成对照');
+    assert.equal(panelEv.panel.realSampleComparison.count, 1);
+
+    // SQLite 事件表不持久化 audience.progress
+    const persisted = await s2.api('GET', `/api/sessions/${simSessionId}/events?format=json`);
+    assert.equal(persisted.status, 200);
+    assert.equal(persisted.body.some((x: any) => x.ev.type === 'audience.progress'), false);
+
+    // 3) 绑定真实 predictionId 校准并核验 history 轨迹
+    const verdictEv = evs.at(-1)!;
+    assert.ok(verdictEv.type === 'verdict');
+    const pred = verdictEv.order.predictions.find(p => p.id.endsWith(':audience-48h:0'));
+    assert.ok(pred);
+    const calRes = await s2.api('POST', '/api/audience/calibration', { predictionId: pred.id, observedRate: 0.15, n: 12 });
+    assert.equal(calRes.status, 200);
+    assert.equal(calRes.body.n, 12);
+    assert.equal(calRes.body.history.length, 1);
+    assert.equal(calRes.body.history[0].predictionId, pred.id);
+    assert.equal(calRes.body.history[0].kBefore, 0.5);
+    assert.equal(calRes.body.history[0].kAfter, calRes.body.k);
+    const calGet = await s2.api('GET', '/api/audience/calibration');
+    assert.equal(calGet.body.history.length, 1);
+    assert.equal(calGet.body.history[0].predictionId, pred.id);
+
+    // 4) 实时 SSE 流在模拟过程中能收到 audience.progress（且不写库）
+    const liveId = await s2.open(f);
+    assert.equal((await s2.api('POST', `/api/sessions/${liveId}/audience`, { mode: 'simulate' })).status, 200);
+    // 先挂 SSE 订阅再触发 run，捕获实时 progress 帧
+    const ssePromise = s2.events(liveId, e => e.type === 'verdict');
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal((await s2.api('POST', `/api/sessions/${liveId}/run`)).status, 202);
+    const livePairs = await ssePromise;
+    assert.ok(livePairs.some(([evId, ev]) => evId === null && ev.type === 'audience.progress'), '实时 SSE 应推送无 id 的 audience.progress');
+    const livePersisted = await s2.api('GET', `/api/sessions/${liveId}/events?format=json`);
+    assert.equal(livePersisted.body.some((x: any) => x.ev.type === 'audience.progress'), false);
+  } finally {
+    await s2.close();
+    rmSync(audDir, { recursive: true, force: true });
   }
 });

@@ -4,6 +4,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type { AudiencePanelSummary, EvidenceRef, Prediction, SeatCallRequest, SeatId, SeatSpec, ServerEvent } from '@arkhe/shared-contracts';
 import { initOrchestration, step, type Orchestration, type OrchestrationInput } from './orchestrator.js';
+import { systemPrompt } from './prompts.js';
 
 interface Fixture {
   id: string; edition: 'executive' | 'spark'; locale: 'zh-CN' | 'zh-TW' | 'en-US'; idea: string; grillAnswers: string[];
@@ -353,10 +354,109 @@ test('M1.7 目标人群模拟注入：mode=off 事件逐字节兼容，开启后
   const ceoReq = simRun.reqs.find(r => r.seat === 'ceo');
   const costReq = simRun.reqs.find(r => r.seat === 'cost_analyst');
   const hrdReq = simRun.reqs.find(r => r.seat === 'hrd');
+  const legalReq = simRun.reqs.find(r => r.seat === 'legal_ip');
+  const ctoReq = simRun.reqs.find(r => r.seat === 'cto');
   assert.ok(ceoReq?.prompt.includes('模拟，非实证'));
   assert.ok(costReq?.prompt.includes('模拟，非实证'));
   assert.ok(!hrdReq?.prompt.includes('人群模拟证据'));
+  assert.ok(legalReq?.prompt.includes('人群反对者画像与顾虑'));
+  assert.ok(ctoReq?.prompt.includes('人群反对者画像与顾虑'));
   assert.deepEqual(simRun.s.order!.audience, panel);
   assert.ok(simRun.s.order!.predictions.some(p => p.id === pred.id));
   assert.deepEqual(simRun.s.audit!.evidence, [evRef]);
+});
+
+test('P1 反对者摘要注入列席顾问、autoPreMortem 全票一致触发第 2 轮、spark edition 提示词分化', () => {
+  // 1) spark vs executive 系统提示词分化
+  const sparkCeo = systemPrompt('ceo', 'zh-CN', 'spark');
+  const execCeo = systemPrompt('ceo', 'zh-CN', 'executive');
+  const sparkSteward = systemPrompt('steward', 'zh-CN', 'spark');
+  const execSteward = systemPrompt('steward', 'zh-CN', 'executive');
+  assert.match(sparkCeo, /9–12 岁/);
+  assert.match(sparkCeo, /启发式追问/);
+  assert.match(sparkSteward, /9–12 岁/);
+  assert.ok(!execCeo.includes('少年版引导约束'));
+  assert.ok(!execSteward.includes('少年版引导约束'));
+
+  // 2) autoPreMortem：默认 false 保持 1 轮，开启 true 且全票 support 自动进入 Round 2 事前验尸红队
+  const base = fixtures.find(x => x.id === 'golden-01-go')!;
+  const allSupport: Fixture = structuredClone(base);
+  for (const [k, raw] of Object.entries(allSupport.replies)) {
+    if (k.startsWith('steward:')) continue;
+    const obj = JSON.parse(raw);
+    obj.stance = 'support';
+    allSupport.replies[k] = JSON.stringify(obj);
+  }
+  for (const core of ['ceo', 'hrd', 'cost_analyst', 'cpa', 'legal_ip', 'industry_compliance', 'intl_trade_legal', 'cto', 'steward']) {
+    if (!allSupport.replies[`${core}:2:0`]) allSupport.replies[`${core}:2:0`] = allSupport.replies[`${core}:1:0`];
+  }
+
+  const defaultRun = drive(allSupport);
+  assert.equal(defaultRun.s.round, 1);
+
+  const panel: AudiencePanelSummary = {
+    mode: 'simulate',
+    simulated: true,
+    label: '模拟，非实证',
+    sampleSize: 60,
+    inMarketCount: 45,
+    intentDist: { certain: 10, probable: 15, maybe: 12, unlikely: 8, never: 15, total: 60 },
+    willingness: { lower: 0.1, upper: 0.2, k: 0.5, calibrationN: 0, calibratedLabel: '经验初值（未校准）' },
+    priceRange: { pmc: 15, pme: 32, opp: 22, currency: 'CNY' },
+    topAlternatives: ['连锁门店'],
+    topTrustBlockers: ['担心口感不稳定'],
+    warnings: [],
+    resampled: false,
+    deepDives: [{ group: 'oppose', sampleId: 'p-1', profile: '一线·25-35·中高（现用：瑞幸）', intent: 'never', reason: '价格不划算' }],
+    sources: [],
+  };
+
+  allSupport.replies['guest:critic:1:0'] = JSON.stringify({
+    stance: 'support',
+    claim: '首月体验价在写字楼场景有吸引力，但仍需追踪次月复购曲线。',
+    evidence: ['周边写字楼日均咖啡消费稳定在二十元以上'],
+    flipCondition: '连续两周复购率低于四成则改判反对',
+    confidence: 0.72,
+  });
+  allSupport.replies['guest:critic:2:0'] = allSupport.replies['guest:critic:1:0'];
+
+  const s0 = initOrchestration({
+    sessionId: 'S-premortem',
+    edition: allSupport.edition,
+    locale: allSupport.locale,
+    idea: allSupport.idea,
+    stopLossCny: allSupport.stopLossCny,
+    owner: allSupport.owner,
+    grillAnswers: allSupport.grillAnswers,
+    seats: [{ id: 'guest:critic', name: '红队顾问' }],
+    audience: panel,
+    autoPreMortem: true,
+  });
+
+  let s = s0;
+  const reqs: SeatCallRequest<SeatId>[] = [];
+  const queue: SeatCallRequest<SeatId>[] = [];
+  const startRes = step(s, { type: 'start', now: NOW });
+  s = startRes.next;
+  for (const e of startRes.effects) if (e.kind === 'call_seat') { reqs.push(e.req); queue.push(e.req); }
+  while (queue.length) {
+    const req = queue.shift()!;
+    const text = allSupport.replies[`${req.seat}:${req.round}:${req.attempt}`];
+    assert.ok(text, `missing reply ${req.seat}:${req.round}:${req.attempt}`);
+    const out = step(s, {
+      type: 'seat_result', seat: req.seat, round: req.round, attempt: req.attempt,
+      result: { channel: 'claude-cli', model: 'm', text, latencyMs: 1 }, now: NOW,
+    });
+    s = out.next;
+    for (const e of out.effects) if (e.kind === 'call_seat') { reqs.push(e.req); queue.push(e.req); }
+  }
+
+  assert.equal(s.state, 'issued');
+  assert.equal(s.round, 2, '全票 support + autoPreMortem 应触发 Round 2');
+  const ceoR2 = reqs.find(r => r.seat === 'ceo' && r.round === 2);
+  const ctoR2 = reqs.find(r => r.seat === 'cto' && r.round === 2);
+  const guestR1 = reqs.find(r => r.seat === 'guest:critic' && r.round === 1);
+  assert.ok(ceoR2?.prompt.includes('全票一致警报（事前验尸红队）'));
+  assert.ok(ctoR2?.prompt.includes('全票一致警报（事前验尸红队）'));
+  assert.ok(guestR1?.prompt.includes('人群反对者画像与顾虑') && guestR1?.prompt.includes('担心口感不稳定'));
 });

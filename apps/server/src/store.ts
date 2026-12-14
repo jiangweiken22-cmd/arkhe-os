@@ -22,11 +22,21 @@ export interface SessionRow {
   audience: AudienceDraft | null;
 }
 
+export interface AudienceCalibrationEntry {
+  at: number;
+  kBefore: number;
+  kAfter: number;
+  kObs: number;
+  n: number;
+  predictionId?: string;
+}
+
 export interface AudienceCalibrationRow {
   scope: string;
   k: number;
   n: number;
   updatedAt: number;
+  history: AudienceCalibrationEntry[];
 }
 
 export interface SessionSummary {
@@ -56,8 +66,9 @@ CREATE TABLE IF NOT EXISTS predictions(
 CREATE TRIGGER IF NOT EXISTS predictions_locked BEFORE UPDATE OF prob, statement, locked_at, due_at ON predictions
   BEGIN SELECT RAISE(ABORT, 'prediction locked'); END;
 CREATE TABLE IF NOT EXISTS audience_calibration(
-  scope TEXT PRIMARY KEY, k REAL NOT NULL, n INTEGER NOT NULL, updated_at INTEGER NOT NULL DEFAULT 0);
-INSERT OR IGNORE INTO audience_calibration(scope, k, n, updated_at) VALUES ('global', 0.5, 0, 0);
+  scope TEXT PRIMARY KEY, k REAL NOT NULL, n INTEGER NOT NULL, updated_at INTEGER NOT NULL DEFAULT 0,
+  history TEXT NOT NULL DEFAULT '[]');
+INSERT OR IGNORE INTO audience_calibration(scope, k, n, updated_at, history) VALUES ('global', 0.5, 0, 0, '[]');
 `;
 
 export class Store {
@@ -71,6 +82,7 @@ export class Store {
     try { this.db.exec("ALTER TABLE sessions ADD COLUMN source TEXT NOT NULL DEFAULT 'web'"); } catch {}
     try { this.db.exec("ALTER TABLE sessions ADD COLUMN seats TEXT NOT NULL DEFAULT '[]'"); } catch {}
     try { this.db.exec('ALTER TABLE sessions ADD COLUMN audience TEXT'); } catch {}
+    try { this.db.exec("ALTER TABLE audience_calibration ADD COLUMN history TEXT NOT NULL DEFAULT '[]'"); } catch {}
   }
 
   tx<T>(fn: () => T): T {
@@ -129,20 +141,44 @@ export class Store {
   }
 
   getAudienceCalibration(scope = 'global'): AudienceCalibrationRow {
-    const row = this.db.prepare('SELECT scope, k, n, updated_at FROM audience_calibration WHERE scope = ?').get(scope) as {
-      scope: string; k: number; n: number; updated_at: number;
+    const row = this.db.prepare('SELECT scope, k, n, updated_at, history FROM audience_calibration WHERE scope = ?').get(scope) as {
+      scope: string; k: number; n: number; updated_at: number; history?: string;
     } | undefined;
-    if (!row) return { scope, k: DEFAULT_CALIBRATION_K, n: 0, updatedAt: 0 };
-    return { scope: row.scope, k: row.k, n: row.n, updatedAt: row.updated_at };
+    if (!row) return { scope, k: DEFAULT_CALIBRATION_K, n: 0, updatedAt: 0, history: [] };
+    let history: AudienceCalibrationEntry[] = [];
+    if (row.history) {
+      try {
+        const parsed = JSON.parse(row.history);
+        if (Array.isArray(parsed)) history = parsed as AudienceCalibrationEntry[];
+      } catch {}
+    }
+    return { scope: row.scope, k: row.k, n: row.n, updatedAt: row.updated_at, history };
   }
 
-  updateAudienceCalibration(kObs: number, nObs: number, scope = 'global', updatedAt = Date.now()): AudienceCalibrationRow {
+  updateAudienceCalibration(
+    kObs: number,
+    nObs: number,
+    scope = 'global',
+    updatedAt = Date.now(),
+    predictionId?: string,
+  ): AudienceCalibrationRow {
     const cur = this.getAudienceCalibration(scope);
     const nextK = calibrateK(cur.k, kObs, nObs);
-    const nextN = cur.n + Math.max(0, Math.floor(nObs));
-    this.db.prepare('INSERT INTO audience_calibration(scope, k, n, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(scope) DO UPDATE SET k = excluded.k, n = excluded.n, updated_at = excluded.updated_at')
-      .run(scope, nextK, nextN, updatedAt);
-    return { scope, k: nextK, n: nextN, updatedAt };
+    const safeN = Math.max(0, Math.floor(nObs));
+    const nextN = cur.n + safeN;
+    const entry: AudienceCalibrationEntry = {
+      at: updatedAt,
+      kBefore: cur.k,
+      kAfter: nextK,
+      kObs,
+      n: safeN,
+      ...(predictionId ? { predictionId } : {}),
+    };
+    const history = [...cur.history, entry];
+    this.db.prepare(
+      'INSERT INTO audience_calibration(scope, k, n, updated_at, history) VALUES (?, ?, ?, ?, ?) ON CONFLICT(scope) DO UPDATE SET k = excluded.k, n = excluded.n, updated_at = excluded.updated_at, history = excluded.history',
+    ).run(scope, nextK, nextN, updatedAt, JSON.stringify(history));
+    return { scope, k: nextK, n: nextN, updatedAt, history };
   }
 
   saveGrill(id: string, answers: string[], stopLossCny: number, owner: string, updatedAt = Date.now()) {
@@ -167,10 +203,21 @@ export class Store {
       .all(sessionId, after) as { id: number; data: string }[];
   }
 
-  /** 进行中（非 grilling / issued / suspended）的会话：重启后要把 pending 调用重发 */
+  /** 进行中（已初始化 orch 且非 issued / suspended）的会话：重启后恢复模拟或重发 pending 调用 */
   active(): string[] {
-    return (this.db.prepare(`SELECT id FROM sessions WHERE orch IS NOT NULL AND state NOT IN ('grilling', 'issued', 'suspended')`)
+    return (this.db.prepare(`SELECT id FROM sessions WHERE orch IS NOT NULL AND state NOT IN ('issued', 'suspended')`)
       .all() as { id: string }[]).map(r => r.id);
+  }
+
+  getPrediction(id: string): Prediction<SeatId> | undefined {
+    const p = this.db.prepare('SELECT * FROM predictions WHERE id = ?').get(id) as Record<string, any> | undefined;
+    if (!p) return undefined;
+    return {
+      id: p.id, sessionId: p.session_id, ...(p.seat ? { seat: p.seat } : {}), statement: p.statement, prob: p.prob,
+      lockedAt: p.locked_at, dueAt: p.due_at,
+      ...(p.outcome !== null && p.outcome !== undefined ? { outcome: p.outcome } : {}),
+      ...(p.resolved_at !== null && p.resolved_at !== undefined ? { resolvedAt: p.resolved_at } : {}),
+    };
   }
 
   /** 只能回填一次；返回 undefined 表示不存在或已回填 */

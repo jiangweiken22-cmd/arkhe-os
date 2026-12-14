@@ -312,7 +312,8 @@ export class Router {
   }
 
   /**
-   * 供目标人群批量扮演使用的直连通道调用：使用独立的 limiter(4)，不挤占席位通道 limiter(2)。
+   * 供目标人群批量扮演使用的直连通道调用：使用独立的 limiter(4)，不挤占席位通道 limiter(2)，
+   * 并与 Router.call 共用通道熔断器纪律（allow / success / failure / cancel）。
    */
   async rawCall(
     channelId: ChannelId,
@@ -321,7 +322,9 @@ export class Router {
   ): Promise<SeatCallResult> {
     const ch = this.channels.get(channelId);
     const lim = this.audienceLimits.get(channelId);
-    if (!ch || !lim) throw new ChannelError('exit', `rawCall: channel ${channelId} not registered`);
+    const br = this.breakers.get(channelId);
+    if (!ch || !lim || !br) throw new ChannelError('exit', `rawCall: channel ${channelId} not registered`);
+    if (!br.allow(this.now())) throw new ChannelError('exit', `rawCall: channel ${channelId} unavailable (breaker ${br.state})`);
     const model = req.model ?? this.fallbackModels[channelId] ?? 'deepseek-account/deepseek-flash';
     const timeoutMs = req.timeoutMs ?? 60_000;
     const synthReq: SeatCallRequest = {
@@ -333,7 +336,19 @@ export class Router {
       round: 1,
       attempt: 0,
     };
-    return lim(() => ch.call(synthReq, model, AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])));
+    try {
+      const result = await lim(() => ch.call(synthReq, model, AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])));
+      br.success(this.now());
+      return result;
+    } catch (e: any) {
+      if (signal.aborted) {
+        br.cancel();
+        throw e;
+      }
+      const msg = e?.message ?? String(e);
+      br.failure(this.now(), msg);
+      throw e;
+    }
   }
 
   /** 每次都从 primary 开始试（breaker 放行即可），所以主通道恢复后自动切回。 */

@@ -14,9 +14,6 @@ import {
   willingness,
 } from './audience.js';
 
-const CONTRACT = process.env.AUDIENCE_CONTRACT === '1';
-const CONTRACT_SKIP = CONTRACT ? false : '待 Neon 实现：设 AUDIENCE_CONTRACT=1 运行（实现后去掉 skip）';
-
 const SEGMENTS: AudienceSegment[] = [
   {
     id: 'core', label: '高频写字楼白领', share: 0.35, inMarket: true,
@@ -216,7 +213,7 @@ test('formatAudienceBrief 边界：带黄牌时仍 ≤300 字且保留「模拟�
 
 /* ───────────────────── P0 契约（Neon 修复落地后应变绿） ───────────────────── */
 
-test('[P0契约·待实现] 单批永久失败不击穿全盘：simulateAudience 仍 resolve、健康批回答保留、出降级黄牌', { skip: CONTRACT_SKIP }, async () => {
+test('[P0契约] 单批永久失败不击穿全盘：simulateAudience 仍 resolve、健康批回答保留、出降级黄牌', async () => {
   const spec = makeSpec(20, 42);
   let failedIds: Set<string> | null = null;
   const result = await simulateAudience(spec, {
@@ -248,7 +245,7 @@ test('[P0契约·待实现] 单批永久失败不击穿全盘：simulateAudience
   assert.ok(Number.isFinite(result.summary.willingness.lower));
 });
 
-test('[P0契约·待实现] 黄牌后只定向补抽 ≤20 人（第二波 ≤4 批），不再全量重跑 60 人', { skip: CONTRACT_SKIP }, async () => {
+test('[P0契约] 黄牌后只定向补抽 ≤20 人（第二波 ≤4 批），不再全量重跑 60 人', async () => {
   const spec = makeSpec(60, 100);
   let calls = 0;
   const result = await simulateAudience(spec, {

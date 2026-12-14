@@ -142,6 +142,37 @@ test('Router.rawCall：独立 limiter(4) 并发，不改变席位 limiter(2)', a
   assert.deepEqual(r.availableChannelIds(), ['dsh']);
 });
 
+test('Router.rawCall：接入熔断器（连续 3 次失败 open、open 期间直拒、60s 后 half_open 探测恢复、取消不计失败）', async () => {
+  const dsh = new FakeChannel('dsh');
+  let t = 0;
+  const r = new Router(new Map<ChannelId, SeatChannel>([['dsh', dsh]]), [{ ...binding, primary: 'dsh', fallbacks: [] }], () => t);
+
+  // 调用方取消不计入失败次数
+  const ac = new AbortController();
+  dsh.fail = true;
+  ac.abort();
+  await assert.rejects(r.rawCall('dsh', { system: 'S', prompt: 'P' }, ac.signal));
+  assert.equal(r.health().find((h) => h.id === 'dsh')!.failures, 0);
+
+  // 连续 3 次失败进入 open
+  for (let i = 0; i < 3; i++) {
+    await assert.rejects(r.rawCall('dsh', { system: 'S', prompt: 'P' }, sig()));
+  }
+  assert.equal(r.health().find((h) => h.id === 'dsh')!.state, 'open');
+
+  // open 期间直接拒绝且不触达底层通道
+  const callsBefore = dsh.calls;
+  await assert.rejects(r.rawCall('dsh', { system: 'S', prompt: 'P' }, sig()), /breaker open/);
+  assert.equal(dsh.calls, callsBefore);
+
+  // 60s 后 half_open 放行探测，成功后回到 closed
+  t = 60_000;
+  dsh.fail = false;
+  const ok = await r.rawCall('dsh', { system: 'S', prompt: 'P' }, sig());
+  assert.equal(ok.channel, 'dsh');
+  assert.equal(r.health().find((h) => h.id === 'dsh')!.state, 'closed');
+});
+
 function fakeBin(body: string) {
   const p = join(mkdtempSync(join(tmpdir(), 'seat-rt-')), 'claude');
   writeFileSync(p, `#!/usr/bin/env node\n${body}\n`);
