@@ -1,9 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { AudienceDraft, AudienceMode, CoreSeat, ModelChannelBinding, PersonaSample, SeatId, SeatSpec, SeatUtterance } from '@arkhe/shared-contracts';
+import type {
+  AudienceDraft,
+  AudienceMode,
+  CoreSeat,
+  ModelChannelBinding,
+  PersonaSample,
+  SeatId,
+  SeatRebuttalRecord,
+  SeatSpec,
+  SeatUtterance,
+  StoredPersona,
+} from '@arkhe/shared-contracts';
 import {
   challengeSeat,
   createSession,
   distillPersona,
+  getAudienceCalibration,
   getSession,
   grill,
   listSessions,
@@ -14,6 +26,8 @@ import {
   submitHumanOpinion,
   updateAudience,
   updateAudienceCalibration,
+  verifyPersona,
+  type AudienceCalibrationEntry,
   type SessionSummary,
 } from './api';
 import { buildThread, type Deltas, type EventRecord, type ProcessItem, type Thread, type VerdictItem } from './thread';
@@ -27,6 +41,7 @@ import type {
   HumanStance,
 } from './m18Types';
 import { distillPersonaLocal, evaluateLocalChallenge } from './challenge';
+import { normalizeHumanOpinion } from './decisionMap';
 import { extractStopLoss } from './stopLoss';
 import { buildVerdictMarkdown } from './exportMarkdown';
 import type { SeatDetailView } from './RightPanel';
@@ -58,11 +73,39 @@ function saveLocalOpinions(sessionId: string, list: readonly HumanOpinion[]): vo
   }
 }
 
-function serverSupportsM18(snap: ExtendedSessionSnapshot | null, feature: 'challenge' | 'humanOpinions' | 'distillPersona'): boolean {
-  if (!snap) return false;
-  if (snap.capabilities?.[feature]) return true;
-  if (feature === 'humanOpinions') return Array.isArray(snap.humanOpinions);
-  return 'decisionMap' in snap || Array.isArray(snap.humanOpinions);
+function mapCalibrationHistory(entries?: readonly AudienceCalibrationEntry[]): CalibrationHistoryPoint[] {
+  if (!Array.isArray(entries)) return [];
+  return entries.map((e) => ({
+    at: e.at,
+    k: e.kAfter,
+    n: e.n,
+    observedRate: e.kObs,
+  }));
+}
+
+function rebuttalToChallengeRecord(r: SeatRebuttalRecord<SeatId>, utteranceId: string): ChallengeRecord {
+  const revised = r.finalStance !== r.originalStance || r.finalVeto !== r.originalVeto;
+  return {
+    id: r.id,
+    utteranceId,
+    seat: r.seatId,
+    question: r.challenge,
+    newEvidence: r.newEvidence ?? '',
+    verdict: revised ? 'revised' : 'maintained',
+    reply: r.claim,
+    ...(revised ? { revisedStance: r.finalStance } : {}),
+    originalStance: r.originalStance,
+    finalStance: r.finalStance,
+    originalVeto: r.originalVeto,
+    finalVeto: r.finalVeto,
+    evidence: r.evidence,
+    flipCondition: r.flipCondition,
+    attempts: r.attempts,
+    blockedSycophancy: r.blockedSycophancy,
+    lockedToOriginal: r.lockedToOriginal,
+    source: 'server',
+    createdAt: r.createdAt,
+  };
 }
 
 export interface ComposerState {
@@ -98,6 +141,7 @@ export interface Workbench {
   challengingId: string | null;
   challengeAdvisor(utterance: SeatUtterance<SeatId>, question: string, newEvidence: string): Promise<ChallengeRecord | null>;
   distillGuestPersona(name: string, quotes: string): Promise<DistillPersonaResponse>;
+  verifyGuestPersona(personaId: string, answers: Array<{ questionId: string; answer: 0 | 1 }>): Promise<StoredPersona | null>;
   thread: Thread | null;
   ownerRetryReason: string | null;
   /** 快照里的清晰度（0–1），给“信息齐了”那条的元信息行用 */
@@ -188,7 +232,7 @@ export function useWorkbench(): Workbench {
   const [calibrationOverride, setCalibrationOverride] = useState<{ k: number; n: number } | null>(null);
   const [calibrationHistory, setCalibrationHistory] = useState<CalibrationHistoryPoint[]>([]);
   const [localOpinions, setLocalOpinions] = useState<HumanOpinion[]>([]);
-  const [challenges, setChallenges] = useState<Record<string, ChallengeRecord[]>>({});
+  const [localChallenges, setLocalChallenges] = useState<Record<string, ChallengeRecord[]>>({});
   const [challengingId, setChallengingId] = useState<string | null>(null);
   const [detailUtteranceId, setDetailUtteranceId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ id: number; text: string } | null>(null);
@@ -253,9 +297,20 @@ export function useWorkbench(): Workbench {
               // 挂起和恢复都要同步侧栏，否则会话状态停在旧值直到出裁决
               if (ev.to === 'suspended' || ev.from === 'suspended') void refreshList();
               if (ev.from === 'suspended') setResuming(false);
+            } else if (ev.type === 'seat.rebuttal') {
+              const reb = ev.rebuttal;
+              setSnapshot((prev) => {
+                if (!prev) return prev;
+                const prevRebs = prev.rebuttals ?? [];
+                if (prevRebs.some((x) => x.id === reb.id)) return prev;
+                return { ...prev, rebuttals: [...prevRebs, reb] };
+              });
             } else if (ev.type === 'verdict') {
               notifyVerdict(ideaRef.current, copy.verdict.names[ev.order.verdict]);
               void refreshList();
+              void getSession(id).then((snap) => {
+                if (currentRef.current === id) setSnapshot(snap);
+              }).catch(() => {});
               ac.abort(); // 出结论后没有后续事件，关掉流
             }
           },
@@ -289,14 +344,22 @@ export function useWorkbench(): Workbench {
       setCalibrationOverride(null);
       setCalibrationHistory([]);
       setLocalOpinions(loadLocalOpinions(id));
-      setChallenges({});
+      setLocalChallenges({});
       setChallengingId(null);
       setResuming(false);
       writeSessionId(id);
       void (async () => {
         try {
-          const snap = await getSession(id);
-          if (currentRef.current === id) setSnapshot(snap);
+          const [snap, cal] = await Promise.all([
+            getSession(id),
+            getAudienceCalibration('global').catch(() => null),
+          ]);
+          if (currentRef.current === id) {
+            setSnapshot(snap);
+            if (cal?.history?.length) {
+              setCalibrationHistory(mapCalibrationHistory(cal.history));
+            }
+          }
         } catch (e) {
           if (currentRef.current === id) pushToast(errorText(e));
         }
@@ -320,7 +383,7 @@ export function useWorkbench(): Workbench {
     setCalibrationOverride(null);
     setCalibrationHistory([]);
     setLocalOpinions([]);
-    setChallenges({});
+    setLocalChallenges({});
     setChallengingId(null);
     setResuming(false);
     writeSessionId(null);
@@ -591,10 +654,14 @@ export function useWorkbench(): Workbench {
       try {
         const res = await updateAudienceCalibration(payload);
         setCalibrationOverride({ k: res.k, n: res.n });
-        setCalibrationHistory((prev) => [
-          ...prev,
-          { at: Date.now(), k: res.k, n: res.n, observedRate: payload.observedRate },
-        ]);
+        if (res.history && res.history.length > 0) {
+          setCalibrationHistory(mapCalibrationHistory(res.history));
+        } else {
+          setCalibrationHistory((prev) => [
+            ...prev,
+            { at: Date.now(), k: res.k, n: res.n, observedRate: payload.observedRate },
+          ]);
+        }
         pushToast(`校准参考已更新（累计实测 ${res.n} 次）`);
         return { k: res.k, n: res.n };
       } catch (e) {
@@ -608,7 +675,8 @@ export function useWorkbench(): Workbench {
   const humanOpinions = useMemo<HumanOpinion[]>(() => {
     const out: HumanOpinion[] = [];
     const seen = new Set<string>();
-    for (const op of [...(snapshot?.humanOpinions ?? []), ...localOpinions]) {
+    for (const rawOp of [...(snapshot?.humanOpinions ?? []), ...localOpinions]) {
+      const op = normalizeHumanOpinion(rawOp);
       if (seen.has(op.id)) continue;
       seen.add(op.id);
       out.push(op);
@@ -627,37 +695,48 @@ export function useWorkbench(): Workbench {
       const author = payload.author.trim();
       const note = payload.note.trim();
       if (!id || !author || !note) return false;
-      const fallbackOp: HumanOpinion = {
-        id: `hop:${Date.now()}:${Math.random().toString(36).slice(2, 6)}`,
-        author,
-        stance: payload.stance,
-        note,
-        dimension: payload.dimension ?? 'overall',
-        createdAt: Date.now(),
-      };
-      let saved = fallbackOp;
-      if (serverSupportsM18(snapshot, 'humanOpinions')) {
-        try {
-          const res = await submitHumanOpinion(id, {
+      try {
+        const res = await submitHumanOpinion(id, {
+          authorName: author,
+          stance: payload.stance === 'watch' ? 'caution' : payload.stance,
+          claim: note,
+          dimension: payload.dimension ?? 'overall',
+        });
+        setSnapshot((prev) =>
+          prev
+            ? {
+                ...prev,
+                humanOpinions: res.humanOpinions,
+                ...(res.decisionMap ? { decisionMap: res.decisionMap } : {}),
+              }
+            : prev,
+        );
+        pushToast(`已记入「${author}」的盲投看法`);
+        return true;
+      } catch (e) {
+        // 仅在网络断开等离线场景兜底缓存，服务端校验错误直接提示
+        if (e instanceof TypeError) {
+          const fallbackOp: HumanOpinion = {
+            id: `hop:${Date.now()}:${Math.random().toString(36).slice(2, 6)}`,
             author,
             stance: payload.stance,
             note,
             dimension: payload.dimension ?? 'overall',
+            createdAt: Date.now(),
+          };
+          setLocalOpinions((prev) => {
+            const next = [...prev, fallbackOp];
+            saveLocalOpinions(id, next);
+            return next;
           });
-          saved = 'opinion' in res ? res.opinion : res;
-        } catch {
-          /* 离线或 404 时无缝回退至本地缓存 */
+          pushToast(`已离线暂存「${author}」的盲投看法`);
+          return true;
         }
+        pushToast(errorText(e));
+        return false;
       }
-      setLocalOpinions((prev) => {
-        const next = [...prev, saved];
-        saveLocalOpinions(id, next);
-        return next;
-      });
-      pushToast(`已记入「${author}」的盲投看法`);
-      return true;
     },
-    [snapshot, pushToast],
+    [pushToast],
   );
 
   const removeHumanOpinion = useCallback((opinionId: string) => {
@@ -667,7 +746,56 @@ export function useWorkbench(): Workbench {
       if (id) saveLocalOpinions(id, next);
       return next;
     });
+    setSnapshot((prev) => {
+      if (!prev?.humanOpinions) return prev;
+      return {
+        ...prev,
+        humanOpinions: prev.humanOpinions.filter((o) => o.id !== opinionId),
+      };
+    });
   }, []);
+
+  const challenges = useMemo<Record<string, ChallengeRecord[]>>(() => {
+    const map: Record<string, ChallengeRecord[]> = {};
+    const seenByKey = new Map<string, Set<string>>();
+    const pushItem = (key: string, rec: ChallengeRecord) => {
+      let seen = seenByKey.get(key);
+      if (!seen) {
+        seen = new Set();
+        seenByKey.set(key, seen);
+      }
+      if (seen.has(rec.id)) return;
+      seen.add(rec.id);
+      if (!map[key]) map[key] = [];
+      map[key].push(rec);
+    };
+
+    // 将服务端持久化的 rebuttals 映射到每个席位的最新发言 utteranceId 及 seat:<seatId> 键
+    const latestUtteranceBySeat = new Map<SeatId, string>();
+    const proc = thread?.items.find((item): item is ProcessItem => item.kind === 'process');
+    if (proc) {
+      for (const entry of proc.entries) {
+        if (entry.type === 'seat' && entry.utterance) {
+          latestUtteranceBySeat.set(entry.seat, entry.utterance.id);
+        }
+      }
+    }
+
+    for (const r of snapshot?.rebuttals ?? []) {
+      const targetUid = latestUtteranceBySeat.get(r.seatId) ?? `seat:${r.seatId}`;
+      const rec = rebuttalToChallengeRecord(r, targetUid);
+      pushItem(targetUid, rec);
+      pushItem(`seat:${r.seatId}`, rec);
+    }
+
+    for (const [key, list] of Object.entries(localChallenges)) {
+      for (const rec of list) {
+        pushItem(key, rec);
+        pushItem(`seat:${rec.seat}`, rec);
+      }
+    }
+    return map;
+  }, [snapshot?.rebuttals, localChallenges, thread]);
 
   const challengeAdvisor = useCallback(
     async (
@@ -677,37 +805,30 @@ export function useWorkbench(): Workbench {
     ): Promise<ChallengeRecord | null> => {
       const id = currentRef.current;
       const cleanQ = question.trim();
+      const cleanEv = newEvidence.trim();
       if (!id || !cleanQ) return null;
       setChallengingId(utterance.id);
       try {
         let record: ChallengeRecord;
-        if (serverSupportsM18(snapshot, 'challenge')) {
-          try {
-            const res = await challengeSeat(id, {
-              utteranceId: utterance.id,
-              seat: utterance.seat,
-              question: cleanQ,
-              ...(newEvidence.trim() ? { newEvidence: newEvidence.trim() } : {}),
-            });
-            record = {
-              id: res.id ?? `ch:${utterance.id}:${Date.now()}`,
-              utteranceId: utterance.id,
-              seat: utterance.seat,
-              question: cleanQ,
-              newEvidence: newEvidence.trim(),
-              verdict: res.verdict ?? 'maintained',
-              reply: res.reply,
-              revisedStance: res.revisedStance,
-              source: 'server',
-              createdAt: res.createdAt ?? Date.now(),
-            };
-          } catch {
-            record = evaluateLocalChallenge({ utterance, question: cleanQ, newEvidence });
+        try {
+          const res = await challengeSeat(id, {
+            seatId: utterance.seat,
+            challenge: cleanQ,
+            ...(cleanEv ? { newEvidence: cleanEv } : {}),
+          });
+          record = rebuttalToChallengeRecord(res.rebuttal, utterance.id);
+          if (res.snapshot && currentRef.current === id) {
+            setSnapshot(res.snapshot);
           }
-        } else {
-          record = evaluateLocalChallenge({ utterance, question: cleanQ, newEvidence });
+        } catch (e) {
+          if (e instanceof TypeError) {
+            record = evaluateLocalChallenge({ utterance, question: cleanQ, newEvidence: cleanEv });
+          } else {
+            pushToast(errorText(e));
+            return null;
+          }
         }
-        setChallenges((prev) => ({
+        setLocalChallenges((prev) => ({
           ...prev,
           [utterance.id]: [...(prev[utterance.id] ?? []), record],
         }));
@@ -716,22 +837,75 @@ export function useWorkbench(): Workbench {
         setChallengingId(null);
       }
     },
-    [snapshot],
+    [pushToast],
   );
 
   const distillGuestPersona = useCallback(
     async (name: string, quotes: string): Promise<DistillPersonaResponse> => {
-      if (serverSupportsM18(snapshot, 'distillPersona')) {
-        try {
-          const res = await distillPersona({ name: name.trim(), quotes: quotes.trim() });
-          return { ...res, source: 'server' };
-        } catch {
-          /* 离线或 404 时无缝回退至前端结构化提炼 */
+      const cleanName = name.trim() || '团队实战顾问';
+      const cleanRaw = quotes.trim();
+      const quoteList = cleanRaw
+        .split(/[\n。！？；;]+/)
+        .map((s) => s.trim())
+        .filter((s) => s.length >= 2)
+        .slice(0, 10);
+      try {
+        const res = await distillPersona({
+          name: cleanName,
+          notes: cleanRaw,
+          quotes: quoteList,
+          consentConfirmed: true,
+        });
+        return {
+          id: res.id,
+          slug: res.slug,
+          name: res.name,
+          persona: {
+            ...res.card,
+            personaId: res.id,
+            ...(res.fidelityPct !== undefined ? { fidelityPct: res.fidelityPct } : {}),
+            ...(res.lowFidelityWarning !== undefined ? { lowFidelityWarning: res.lowFidelityWarning } : {}),
+            ...(res.disclaimer ? { disclaimer: res.disclaimer } : {}),
+          },
+          holdoutQuestions: res.holdoutQuestions,
+          fidelityPct: res.fidelityPct,
+          lowFidelityWarning: res.lowFidelityWarning,
+          disclaimer: res.disclaimer,
+          consentConfirmed: res.consentConfirmed,
+          source: 'server',
+        };
+      } catch (e) {
+        if (e instanceof TypeError) {
+          return distillPersonaLocal(cleanName, cleanRaw);
         }
+        pushToast(errorText(e));
+        return distillPersonaLocal(cleanName, cleanRaw);
       }
-      return distillPersonaLocal(name, quotes);
     },
-    [snapshot],
+    [pushToast],
+  );
+
+  const verifyGuestPersona = useCallback(
+    async (
+      personaId: string,
+      answers: Array<{ questionId: string; answer: 0 | 1 }>,
+    ): Promise<StoredPersona | null> => {
+      try {
+        const updated = await verifyPersona(personaId, { answers });
+        if (updated.fidelityPct !== undefined) {
+          pushToast(
+            updated.lowFidelityWarning
+              ? `一致率校验完成：${updated.fidelityPct}%（<70%，仅供参考，仅限无否决权列席）`
+              : `一致率校验通过：与本人一致率 ${updated.fidelityPct}%`,
+          );
+        }
+        return updated;
+      } catch (e) {
+        pushToast(errorText(e));
+        return null;
+      }
+    },
+    [pushToast],
   );
 
   const resumeRun = useCallback(() => {
@@ -838,6 +1012,7 @@ export function useWorkbench(): Workbench {
     challengingId,
     challengeAdvisor,
     distillGuestPersona,
+    verifyGuestPersona,
     thread,
     ownerRetryReason,
     clarity: snapshot ? snapshot.grill.clarity : null,

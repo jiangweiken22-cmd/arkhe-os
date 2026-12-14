@@ -474,6 +474,7 @@ export function Shell({ wb }: { wb: Workbench }) {
               initialDistillOpen={distillOpenTick > 0}
               onSave={wb.saveSeats}
               onDistillPersona={wb.distillGuestPersona}
+              onVerifyPersona={wb.verifyGuestPersona}
             />
           ) : undefined
         }

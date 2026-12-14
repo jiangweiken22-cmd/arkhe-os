@@ -633,19 +633,27 @@ export function createApp(o: AppOptions): Server {
       const r = session(g[1]);
       const authorName = text(b.authorName, 'authorName', 60);
       const roleTitle = b.roleTitle === undefined ? undefined : (typeof b.roleTitle === 'string' ? b.roleTitle.trim().slice(0, 60) || undefined : (() => { throw new HttpError(400, 'roleTitle must be a string'); })());
+      const rawStance = b.stance === 'watch' ? 'caution' : b.stance;
       const allowedStances: readonly HumanOpinion['stance'][] = ['support', 'oppose', 'conditional', 'caution'];
-      if (typeof b.stance !== 'string' || !allowedStances.includes(b.stance as HumanOpinion['stance'])) {
+      if (typeof rawStance !== 'string' || !allowedStances.includes(rawStance as HumanOpinion['stance'])) {
         throw new HttpError(400, 'stance must be support | oppose | conditional | caution');
       }
       const claim = text(b.claim, 'claim');
       const flipCondition = b.flipCondition === undefined ? undefined : (typeof b.flipCondition === 'string' ? b.flipCondition.trim().slice(0, 400) || undefined : (() => { throw new HttpError(400, 'flipCondition must be a string'); })());
+      const allowedDims = ['demand', 'finance', 'risk', 'execution', 'overall'] as const;
+      const dimension = b.dimension === undefined
+        ? undefined
+        : (typeof b.dimension === 'string' && (allowedDims as readonly string[]).includes(b.dimension)
+          ? (b.dimension as HumanOpinion['dimension'])
+          : (() => { throw new HttpError(400, 'dimension must be demand | finance | risk | execution | overall'); })());
       const opinion: HumanOpinion = {
         id: randomUUID(),
         authorName,
         ...(roleTitle ? { roleTitle } : {}),
-        stance: b.stance as HumanOpinion['stance'],
+        stance: rawStance as HumanOpinion['stance'],
         claim,
         ...(flipCondition ? { flipCondition } : {}),
+        ...(dimension ? { dimension } : {}),
         createdAt: now(),
       };
       const humanOpinions = store.addHumanOpinion(r.id, opinion);

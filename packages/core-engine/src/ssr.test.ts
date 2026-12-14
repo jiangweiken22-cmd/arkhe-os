@@ -10,10 +10,32 @@ import {
   SSR_INTENT_ORDER,
   wordPieceTokenize,
 } from './ssr.js';
-import { computeNmsPriceCurve, simulateAudience } from './audience.js';
+import { computeNmsPriceCurve, simulateAudience, willingness } from './audience.js';
 
 const fixturePath = fileURLToPath(new URL('../../../docs/m1.8/ref/tokenizer-fixture.json', import.meta.url));
 const tokenizerFixtures: Array<{ text: string; ids: number[] }> = JSON.parse(readFileSync(fixturePath, 'utf8'));
+
+interface SsrCalibrationCase {
+  id: string;
+  locale: 'zh-CN' | 'zh-TW' | 'en-US';
+  productContext: string;
+  freeResponse: string;
+  category:
+    | 'polite_rejection'
+    | 'status_quo_inertia'
+    | 'price_barrier'
+    | 'genuine_hesitation'
+    | 'urgent_pain_buyer'
+    | 'hard_rejection';
+  expectedPeakBucket: PurchaseIntent;
+  expectedUpperRange: [number, number];
+  notes: string;
+}
+
+const ssrCorpusPath = fileURLToPath(new URL('../../../docs/m1.8/ssr-calibration-cases.json', import.meta.url));
+const ssrCalibrationCorpus: { version: string; cases: SsrCalibrationCase[] } = JSON.parse(
+  readFileSync(ssrCorpusPath, 'utf8'),
+);
 
 /** 构造覆盖 docs/m1.8/ref/tokenizer-fixture.json 6 条样本的最小 bge-small-zh-v1.5 词表，逐 ID 严格对齐。 */
 function buildFixtureVocab(): Map<string, number> {
@@ -285,4 +307,43 @@ test('simulateAudience 集成 SSR + 焦点小组二轮 + NMS 定价双曲线 + p
   assert.equal(computeNmsPriceCurve([], null), undefined);
   const curve = computeNmsPriceCurve(res.samples, res.summary.priceRange, 11);
   assert.ok(curve && curve.points.length === 11);
+});
+
+test('M1.8 黄金语料门禁：36 条三语真实口语 SSR 校准集 100% 通过（15 条客套拒绝/现状惰性绝不误判高意愿）', async () => {
+  assert.equal(ssrCalibrationCorpus.cases.length, 36);
+  let politeOrInertiaCount = 0;
+
+  for (const c of ssrCalibrationCorpus.cases) {
+    const res = await computeSsrDistribution(c.freeResponse, c.locale);
+    assert.equal(res.method, 'ssr-lexical');
+    const sum = SSR_INTENT_ORDER.reduce((acc, k) => acc + res.pmf[k], 0);
+    assert.ok(Math.abs(sum - 1) < 1e-9, `${c.id} PMF 之和应为 1，实际 ${sum}`);
+
+    const { upper } = willingness({ ...res.pmf, total: 1 });
+    const [minUpper, maxUpper] = c.expectedUpperRange;
+
+    if (c.category === 'polite_rejection' || c.category === 'status_quo_inertia') {
+      politeOrInertiaCount++;
+      assert.ok(
+        res.intent !== 'probable' && res.intent !== 'certain',
+        `${c.id} [${c.category}] 客套拒绝/现状惰性不得误判为高意愿档，实际 intent=${res.intent}, upper=${upper}`,
+      );
+      assert.ok(
+        upper <= 0.30,
+        `${c.id} [${c.category}] 上界意愿必须 <= 0.30，实际 ${upper}`,
+      );
+    }
+
+    assert.equal(
+      res.intent,
+      c.expectedPeakBucket,
+      `${c.id} [${c.category}] 峰值档不符：期望 ${c.expectedPeakBucket}，实际 ${res.intent}，pmf=${JSON.stringify(res.pmf)}`,
+    );
+    assert.ok(
+      upper >= minUpper && upper <= maxUpper,
+      `${c.id} [${c.category}] 上界意愿 ${upper} 超出区间 [${minUpper}, ${maxUpper}]，pmf=${JSON.stringify(res.pmf)}`,
+    );
+  }
+
+  assert.equal(politeOrInertiaCount, 15, '语料应包含 15 条 polite_rejection / status_quo_inertia 防假阳性样本');
 });

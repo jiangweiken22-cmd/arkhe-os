@@ -355,6 +355,7 @@ export interface HumanOpinion {
   stance: 'support' | 'oppose' | 'conditional' | 'caution';
   claim: string;
   flipCondition?: string;
+  dimension?: 'demand' | 'finance' | 'risk' | 'execution' | 'overall';
   createdAt: number;
 }
 

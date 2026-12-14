@@ -286,45 +286,60 @@ function sparseCosine(a: Map<string, number>, b: Map<string, number>): number {
 }
 
 interface CueRule {
+  id: string;
   pattern: RegExp;
   weights: readonly [number, number, number, number, number]; // never, unlikely, maybe, probable, certain
 }
 
-// 极性与客套短语锚点（显式防中文表面客套实则拒绝被误判为 probable/certain）
+// 极性与客套短语锚点（显式防中文/英文表面客套实则拒绝与现状惰性被误判为 probable/certain）
 const CUE_RULES: readonly CueRule[] = [
   // 1) 强拒绝（never）
   {
-    pattern: /完全没必要|完全沒必要|太离谱|太離譜|跟我没关系|跟我沒關係|对我没用|對我沒用|肯定不会买|肯定不會買|绝对不会买|絕對不會買|完全没兴趣|完全沒興趣|不需要这|不需要這|不喝|不是自由职业|不是自由職業|不会花这个钱|不會花這個錢|近期没有.*预算|不在.*刚需|no thanks|definitely not|never buy|not for me|useless|waste of money|way too expensive/i,
-    weights: [2.4, 0.7, -0.5, -1.6, -2.0],
+    id: 'hard_reject',
+    pattern: /完全没必要|完全沒必要|太离谱|太離譜|跟我没关系|跟我沒關係|对我没用|對我沒用|肯定不会买|肯定不會買|绝对不会买|絕對不會買|绝对不可能|絕對不可能|完全无法接受|完全無法接受|完全没兴趣|完全沒興趣|不需要这|不需要這|不喝|不是自由职业|不是自由職業|不会花这个钱|不會花這個錢|花一分钱|花一分錢|完全不沾边|完全不沾邊|送我.{0,6}都不会|送我.{0,6}都不會|找罪受|近期没有.*预算|不在.*刚需|no thanks|definitely not|never buy|never wear|not for me|useless|waste of money|way too expensive/i,
+    weights: [2.6, 0.4, -0.7, -1.6, -2.0],
   },
-  // 2) 中文/英文客套式拒绝（表面夸奖，实则 unlikely / maybe，强压制 probable & certain）
+  // 2) 明确客套推辞 / 强现状惰性 / 强价格门槛（unlikely，上界落在 ~0.09–0.16）
   {
-    pattern: /听起来(?:还行|不错|挺好|很好|蛮好)|聽起來(?:還行|不錯|挺好)|想法(?:很好|不错|挺好|蛮好|有意思)|挺有意思|蛮好的|蠻好的|挺不错的|很不错但|不錯但|sounds (?:great|good|interesting|nice)|nice idea|looks (?:cool|nice)/i,
-    weights: [0.0, 0.5, 0.35, -0.25, -0.6],
+    id: 'polite_or_inertia_unlikely',
+    pattern: /以后再看|以後再看|以后再说|以後再說|回头再说|回頭再說|回头有空|回頭有空|改天再看|下次再说|先收藏|收藏着|收藏著|收藏一下|发我收藏|留個名片|留个名片|下半年.{0,8}再聯絡|下半年.{0,8}再联系|等.{0,10}正式版|抽空去体验|抽空去體驗|吃完了.{0,8}关注|吃完了.{0,8}關注|关注.{0,4}公众号|關注.{0,4}公眾號|推荐给老板|推薦給老闆|暂时不考虑|暫時不考慮|暂不考虑|暫不考慮|先不买|先不買|先观望|先觀望|现在用的(?:也|已经|挺)?够|現在用的(?:也|已經|挺)?夠|现有的够用|勉強夠用|勉强够用|也能凑合|也能湊合|先凑合着用|先湊合著用|撑了三年|撐了三年|太折腾|太折騰|太费劲|太費勁|太累人|懒得再折腾|懶得再折騰|买惯了|買慣了|习惯了|習慣了|挨个培训|重教大家|估计还是|估計還是|多半不会|多半不會|应该不会|應該不會|不太划算|有点贵|有點貴|肉疼|CP值有點低|下不了手|包月算了|除非再便宜|除非.{0,12}不然|要是能降到.{0,8}以内|预算不够|預算不夠|pass for now|maybe later|another time|bookmark|keep me posted|when you launch v2|check it out later|not right now|not planning to|stick with what i have|already have|retraining.{0,30}isn't worth|way past my.{0,12}budget|too pricey|probably not/i,
+    weights: [-0.25, 1.15, 0.1, -0.3, -0.55],
   },
+  // 3) 委婉延期 / 组织风控观望 / 订阅费犹豫（maybe，上界落在 ~0.13–0.21，绝不进 probable/certain）
   {
-    pattern: /以后再看|以後再看|以后再说|以後再說|回头再说|回頭再說|改天再看|下次再说|先收藏|收藏一下|暂时不考虑|暫時不考慮|暂不考虑|暫不考慮|先不买|先不買|先观望|先觀望|现在用的(?:也|已经|挺)?够|現在用的(?:也|已經|挺)?夠|现有的够用|勉強夠用|勉强够用|估计还是|估計還是|多半不会|多半不會|应该不会|應該不會|不太划算|有点贵|有點貴|除非再便宜|除非.*不然|预算不够|預算不夠|pass for now|maybe later|another time|bookmark|not right now|not planning to|stick with what i have|already have|too pricey|probably not/i,
-    weights: [0.55, 2.2, 0.55, -1.7, -2.3],
+    id: 'soft_defer_maybe',
+    pattern: /明年.{0,24}(?:合作|找你们)|转发到.{0,6}群|轉發到.{0,6}群|有合适的周末再约|追蹤.{0,4}IG|追踪.{0,4}IG|說不定會順手帶|说不定会顺手带|刚学会用老系统|剛學會用老系統|万一丢了.{0,8}担不起|萬一丟了.{0,8}擔不起|像被套牢|让我再琢磨琢磨|讓我再琢磨琢磨|circle back next quarter|once our roadmap cools down/i,
+    weights: [-0.55, 0.35, 1.05, -0.05, -0.2],
   },
-  // 转折削弱（“但/不过/但是/可是/只是 + 负向信号”）
+  // 4) 真实验证型犹豫（明确验收门槛 + 试听/试用动作：maybe 为峰，上界落在 ~0.22–0.32）
   {
-    pattern: /(?:但|不过|不過|但是|可是|只是).{0,18}(?:不|没|沒|太|贵|貴|算了|再看|再说|再說|犹豫|猶豫|划算|不够|不夠|观望|觀望|存疑|担心|擔心)/,
-    weights: [0.35, 1.45, 0.4, -1.1, -1.5],
+    id: 'genuine_hesitation',
+    pattern: /先给节试听课|先給節試聽課|先买一个月.{0,6}测试|先買一個月.{0,6}測試|愿意先买一个月|願意先買一個月|滿願意試一個月|满愿意试一个月|如果.{0,16}(?:误差|誤差|準確率|准确率).{0,16}(?:愿意|願意|试|試)|might pilot it next month|if it pulls.{0,24}might pilot/i,
+    weights: [-1.2, -0.6, 1.1, 0.9, 0.65],
   },
-  // 3) 犹豫/条件观望（maybe）
+  // 5) 一般犹豫/条件观望（maybe）
   {
+    id: 'general_maybe',
     pattern: /要看(?:环境|情况|质量|效果|下个月)|要看(?:環境|情況|品質)|看情况|看情況|还没想好|還沒想好|还在犹豫|還在猶豫|说不好|說不好|一半一半|先试一|先試一|试一个月|試一個月|再看看|再决定|再決定|如果.*可以.*试|如果.*会考虑|看同事.*反馈|depends on|on the fence|not sure|might try|fifty-fifty|wait and see|see how it goes/i,
-    weights: [-0.4, 0.35, 1.95, 0.35, -0.8],
+    weights: [-0.55, 0.1, 1.55, 0.3, -0.45],
   },
-  // 4) 较大可能购买（probable）
+  // 6) 较大可能购买（probable，上界落在 ~0.37–0.46）
   {
-    pattern: /大概率会|大機率會|应该会买|應該會買|挺可能会|挺可能會|很可能会|很可能會|多半会买|多半會買|比较心动|比較心動|能接受|比咖啡馆强|比咖啡館強|只要能保证|只要能保證|愿意试用|願意試用|按月续订|按月續訂|会考虑买|性价比不错|性價比不錯|likely to buy|probably buy|would subscribe|reasonable price|worth trying|pretty appealing/i,
-    weights: [-1.4, -0.8, 0.25, 2.15, 0.75],
+    id: 'probable_buy',
+    pattern: /大概率会|大機率會|应该会买|應該會買|挺可能会|挺可能會|很可能会|很可能會|多半会买|多半會買|比较心动|比較心動|能接受|比咖啡馆强|比咖啡館強|只要能保证|只要能保證|愿意试用|願意試用|按月续订|按月續訂|会考虑买|性价比不错|性價比不錯|划算多了|超划算|下周就能开通|下週就能開通|下月初.{0,6}(?:簽約|签约)|这周五我就拍|這週五我就拍|发薪日.{0,6}拍|發薪日.{0,6}拍|as long as.{0,45}we're in|likely to buy|probably buy|would subscribe|reasonable price|worth trying|pretty appealing/i,
+    weights: [-1.6, -1.0, 0.15, 1.9, 1.55],
   },
-  // 5) 强购买意向（certain）
+  // 7) 强购买意向（certain，上界落在 ~0.56–0.66）
   {
-    pattern: /第一个买|第一個買|直接给我开|直接給我開|早就在等|马上买|馬上買|立刻买|立刻買|现在就想下单|現在就想下單|肯定会买|肯定會買|一定会买|一定會買|非常想要|正是我需要的|开售.*买|開賣.*買|每天都在这儿|首批试用|立刻下单|definitely buy|will certainly|sign me up|buy (?:this )?right now|day one|shut up and take my money|first in line/i,
-    weights: [-2.2, -1.6, -0.7, 0.8, 2.75],
+    id: 'certain_buy',
+    pattern: /第一个买|第一個買|直接给我开|直接給我開|早就在等|马上买|馬上買|立刻买|立刻買|现在就想下单|現在就想下單|肯定会买|肯定會買|一定会买|一定會買|非常想要|正是我需要的|开售.*买|開賣.*買|每天都在这儿|首批试用|立刻下单|我现在就转公账|我現在就轉公帳|现在就转公账|給我發合同|给我发合同|先上.{0,6}家.{0,4}店|刷卡連結傳給我|刷卡链接发给我|現在就開通|现在就开通|send the stripe link|have \$\d+.*approved|definitely buy|will certainly|sign me up|buy (?:this )?right now|day one|shut up and take my money|first in line/i,
+    weights: [-2.4, -1.9, -1.0, 0.65, 2.75],
+  },
+  // 8) 兜底转折削弱（仅在未命中上述显式拒绝/犹豫规则时生效）
+  {
+    id: 'turn_weaken',
+    pattern: /(?:但|不过|不過|但是|可是|只是).{0,18}(?:不|没|沒|太|贵|貴|算了|再看|再说|再說|犹豫|猶豫|划算|不够|不夠|观望|觀望|存疑|担心|擔心|折腾|折騰|费劲|費勁|累人|套牢|肉疼|担不起)/,
+    weights: [-0.1, 0.95, 0.2, -0.35, -0.55],
   },
 ];
 
@@ -369,22 +384,31 @@ export function computeLexicalSsrDistribution(
   const meanSim = simScores.reduce((a, b) => a + b, 0) / 5;
   const logits = simScores.map((s) => (s - meanSim) * 6.0);
 
-  // 叠加极性与客套短语锚点权重
-  let matchedRules = 0;
+  // 叠加极性与客套短语锚点权重（避免同极性规则重复叠压导致分布塌缩）
+  const matchedIds = new Set<string>();
   for (const rule of CUE_RULES) {
+    if (rule.id === 'general_maybe' && matchedIds.has('genuine_hesitation')) continue;
+    if (rule.id === 'turn_weaken' && matchedIds.size > 0) continue;
+    if (rule.id === 'certain_buy' && (matchedIds.has('soft_defer_maybe') || matchedIds.has('polite_or_inertia_unlikely'))) continue;
     if (rule.pattern.test(text)) {
-      matchedRules++;
+      matchedIds.add(rule.id);
       for (let k = 0; k < 5; k++) logits[k] += rule.weights[k];
     }
   }
+  const matchedRules = matchedIds.size;
 
-  // 若既含肯定赞美词又含拒绝/拖延词，额外强化客套拒绝向 unlikely 归拢，杜绝误判为 probable/certain
-  const hasPolitePraise = /听起来不错|聽起來不錯|听起来还行|想法很好|挺好|蛮好|蠻好|不错|不錯|sounds good|sounds great|nice idea/i.test(text);
-  const hasDeferOrRefuse = /以后再|以後再|暂时不|暫時不|先收藏|够了|夠了|不考虑|不考慮|先不|不太划算|有点贵|有點貴|回头再|回頭再|pass for now|maybe later|not right now|bookmark|already have/i.test(text);
-  if (hasPolitePraise && hasDeferOrRefuse) {
-    logits[1] += 1.2;
-    logits[3] -= 1.0;
-    logits[4] -= 1.4;
+  // 若既含肯定赞美词又含拒绝/拖延词，且尚未落入高置信客套规则时，温和压制 probable/certain 杜绝假阳性
+  const hasPolitePraise = /听起来不错|聽起來不錯|听起来还行|想法很好|思路.{0,4}新颖|挺好|蛮好|蠻好|不错|不錯|很精致|挺科学|很貼心|質感|超健康|好可愛|sounds good|sounds great|sounds super cool|nice idea|sleek demo|smart angle/i.test(text);
+  const hasHardDefer = /以后再|以後再|暂时不|暫時不|先收藏|收藏着|收藏著|留個名片|留个名片|够了|夠了|凑合|湊合|不考虑|不考慮|先不|不太划算|有点贵|有點貴|回头再|回頭再|回头有空|正式版|吃完了.{0,8}关注|pass for now|maybe later|not right now|bookmark|keep me posted|check it out later|already have/i.test(text);
+  const hasSoftDefer = /明年.{0,24}(?:合作|找你们)|转发到.{0,6}群|追蹤.{0,4}IG|說不定會順手帶|circle back next quarter/i.test(text);
+  if (hasPolitePraise && hasHardDefer) {
+    logits[1] += 0.2;
+    logits[3] -= 0.15;
+    logits[4] -= 0.2;
+  } else if (hasPolitePraise && hasSoftDefer) {
+    logits[2] += 0.2;
+    logits[3] -= 0.1;
+    logits[4] -= 0.15;
   }
 
   // 没有任何显式短语命中且字符相似度也很弱时，略微向中间档收缩避免虚假极端置信

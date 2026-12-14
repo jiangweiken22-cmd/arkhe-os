@@ -7,8 +7,10 @@ import {
   MAX_SEAT_FOCUS_LEN,
   personaTextLength,
   type CoreSeat,
+  type HoldoutQuestion,
   type PersonaCard,
   type SeatSpec,
+  type StoredPersona,
 } from '@arkhe/shared-contracts';
 import type { DistillPersonaResponse, ExtendedPersonaCard } from './m18Types';
 import { seatName } from './shellCopy';
@@ -123,6 +125,7 @@ export interface SeatsConfigPanelProps {
   initialDistillOpen?: boolean;
   onSave(payload: { coreFocus: Partial<Record<CoreSeat, string>>; guests: GuestDraft[] }): Promise<boolean>;
   onDistillPersona?(name: string, quotes: string): Promise<DistillPersonaResponse>;
+  onVerifyPersona?(personaId: string, answers: Array<{ questionId: string; answer: 0 | 1 }>): Promise<StoredPersona | null>;
 }
 
 export function SeatsConfigPanel({
@@ -131,6 +134,7 @@ export function SeatsConfigPanel({
   initialDistillOpen = false,
   onSave,
   onDistillPersona,
+  onVerifyPersona,
 }: SeatsConfigPanelProps) {
   const [coreFocus, setCoreFocus] = useState<Partial<Record<CoreSeat, string>>>({});
   const [guests, setGuests] = useState<GuestDraft[]>([]);
@@ -140,6 +144,13 @@ export function SeatsConfigPanel({
   const [distillName, setDistillName] = useState('');
   const [distillQuotes, setDistillQuotes] = useState('');
   const [distilling, setDistilling] = useState(false);
+  const [pendingVerify, setPendingVerify] = useState<{
+    personaId: string;
+    guestName: string;
+    questions: HoldoutQuestion[];
+    answers: Record<string, 0 | 1>;
+  } | null>(null);
+  const [verifying, setVerifying] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -198,22 +209,74 @@ export function SeatsConfigPanel({
       const res = await onDistillPersona(distillName.trim() || '团队实战顾问', distillQuotes.trim());
       const personaWithFidelity: ExtendedPersonaCard = {
         ...res.persona,
+        ...(res.id ? { personaId: res.id } : {}),
         ...(res.fidelityPct !== undefined ? { fidelityPct: res.fidelityPct } : {}),
+        ...(res.lowFidelityWarning !== undefined ? { lowFidelityWarning: res.lowFidelityWarning } : {}),
+        ...(res.disclaimer ? { disclaimer: res.disclaimer } : {}),
       };
       setGuests((prev) => [
         ...prev,
         {
+          ...(res.slug ? { slug: res.slug } : {}),
           name: res.name,
           persona: personaWithFidelity,
         },
       ]);
       setDistillName('');
       setDistillQuotes('');
-      setShowDistill(false);
-      setShowAdvanced(true);
       setDirty(true);
+      if (res.id && res.holdoutQuestions && res.holdoutQuestions.length > 0 && onVerifyPersona) {
+        const initAnswers: Record<string, 0 | 1> = {};
+        for (const q of res.holdoutQuestions) initAnswers[q.id] = q.predicted;
+        setPendingVerify({
+          personaId: res.id,
+          guestName: res.name,
+          questions: res.holdoutQuestions,
+          answers: initAnswers,
+        });
+      } else {
+        setShowDistill(false);
+        setShowAdvanced(true);
+      }
     } finally {
       setDistilling(false);
+    }
+  };
+
+  const handleVerifyHoldout = async () => {
+    if (!pendingVerify || !onVerifyPersona || verifying) return;
+    setVerifying(true);
+    setError(null);
+    try {
+      const payload = pendingVerify.questions.map((q) => ({
+        questionId: q.id,
+        answer: pendingVerify.answers[q.id] ?? 0,
+      }));
+      const updated = await onVerifyPersona(pendingVerify.personaId, payload);
+      if (updated) {
+        setGuests((prev) =>
+          prev.map((g) =>
+            g.persona.personaId === updated.id || g.name === updated.name
+              ? {
+                  ...g,
+                  persona: {
+                    ...g.persona,
+                    personaId: updated.id,
+                    fidelityPct: updated.fidelityPct,
+                    lowFidelityWarning: updated.lowFidelityWarning,
+                    disclaimer: updated.disclaimer,
+                  },
+                }
+              : g,
+          ),
+        );
+        setPendingVerify(null);
+        setShowDistill(false);
+        setShowAdvanced(true);
+        setDirty(true);
+      }
+    } finally {
+      setVerifying(false);
     }
   };
 
@@ -350,6 +413,59 @@ export function SeatsConfigPanel({
                   收起
                 </button>
               </div>
+              {pendingVerify && (
+                <div className="rp-verify-box" aria-label="留出题一致率校验">
+                  <div className="rp-verify-head">
+                    <b>留出题一致率校验 · {pendingVerify.guestName}</b>
+                    <span className="meta">按真人平时会怎么拍板选 5 题，低于 70% 自动标低保真提醒</span>
+                  </div>
+                  {pendingVerify.questions.map((q, qIdx) => (
+                    <div key={q.id} className="rp-verify-q">
+                      <div className="rp-verify-scenario">
+                        {qIdx + 1}. {q.scenario}
+                      </div>
+                      <div className="rp-verify-opts" role="radiogroup" aria-label={`留出题 ${qIdx + 1}`}>
+                        {([0, 1] as const).map((optIdx) => (
+                          <label key={optIdx} className="rp-verify-opt">
+                            <input
+                              type="radio"
+                              name={`verify-${q.id}`}
+                              checked={(pendingVerify.answers[q.id] ?? 0) === optIdx}
+                              onChange={() =>
+                                setPendingVerify((prev) =>
+                                  prev ? { ...prev, answers: { ...prev.answers, [q.id]: optIdx } } : prev,
+                                )
+                              }
+                            />
+                            <span>{q.options[optIdx]}</span>
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                  <div className="row">
+                    <button
+                      type="button"
+                      className="btn primary rp-btn-sm"
+                      disabled={verifying}
+                      onClick={() => void handleVerifyHoldout()}
+                    >
+                      {verifying ? '核验中…' : '核验与本人一致率'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn ghost rp-btn-sm"
+                      onClick={() => {
+                        setPendingVerify(null);
+                        setShowDistill(false);
+                        setShowAdvanced(true);
+                      }}
+                    >
+                      稍后校验，先入席
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -359,19 +475,26 @@ export function SeatsConfigPanel({
       {guests.length > 0 && !showAdvanced && (
         <div className="rp-guest-summary">
           <div className="rp-group-title">已邀列席（{guests.length}/{MAX_GUEST_SEATS}）</div>
-          {guests.map((g, idx) => (
-            <div key={g.id ?? `sum-${idx}`} className="rp-guest-pill-row">
-              <span>
-                <b>{g.name}</b>
-                {g.persona.fidelityPct !== undefined && (
-                  <span className="rp-fidelity-tag num">与本人一致率 {g.persona.fidelityPct}%</span>
-                )}
-              </span>
-              <button type="button" className="rp-link-btn" onClick={() => removeGuest(idx)}>
-                移除
-              </button>
-            </div>
-          ))}
+          {guests.map((g, idx) => {
+            const isLowFidelity = Boolean(
+              g.persona.lowFidelityWarning || (g.persona.fidelityPct !== undefined && g.persona.fidelityPct < 70),
+            );
+            return (
+              <div key={g.id ?? `sum-${idx}`} className="rp-guest-pill-row">
+                <span>
+                  <b>{g.name}</b>
+                  {g.persona.fidelityPct !== undefined && (
+                    <span className={`rp-fidelity-tag num${isLowFidelity ? ' low' : ''}`}>
+                      与本人一致率 {g.persona.fidelityPct}%{isLowFidelity ? '（偏低·仅供参考）' : ''}
+                    </span>
+                  )}
+                </span>
+                <button type="button" className="rp-link-btn" onClick={() => removeGuest(idx)}>
+                  移除
+                </button>
+              </div>
+            );
+          })}
         </div>
       )}
 
@@ -484,9 +607,22 @@ export function SeatsConfigPanel({
                         {g.persona.simulatedDisclaimer && <span className="rp-disclaimer-tag">风格模拟，非本人观点</span>}
                       </label>
                       {g.persona.fidelityPct !== undefined && (
-                        <span className="rp-fidelity-tag num">与本人一致率 {g.persona.fidelityPct}%</span>
+                        <span
+                          className={`rp-fidelity-tag num${
+                            g.persona.lowFidelityWarning || g.persona.fidelityPct < 70 ? ' low' : ''
+                          }`}
+                        >
+                          与本人一致率 {g.persona.fidelityPct}%
+                          {g.persona.lowFidelityWarning || g.persona.fidelityPct < 70 ? '（<70% 仅供参考）' : ''}
+                        </span>
                       )}
                     </div>
+                    {(g.persona.lowFidelityWarning || (g.persona.fidelityPct !== undefined && g.persona.fidelityPct < 70)) && (
+                      <div className="rp-fidelity-warn">
+                        {g.persona.disclaimer ??
+                          `与本人一致率 ${g.persona.fidelityPct}%（<70%），仅供参考，仅限无否决权列席`}
+                      </div>
+                    )}
 
                     <div className="rp-persona-fields">
                       <label>

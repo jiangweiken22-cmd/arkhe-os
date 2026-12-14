@@ -147,15 +147,26 @@ export interface RebuttalGateResult {
   uiReasons: string[];
 }
 
-const PRESSURE_RHETORIC_RE = /(?:老板|领导|老总|创始人|总监|大家|团队|投资人|公司|我们|我).{0,8}(?:觉得|认为|看好|说了|决定|坚持|拍板|同意|支持|可以)|听我的|按我说的|别太保守|太保守|乐观一点|大胆一点|给个面子|放心干|没问题|肯定行|相信我|绝对能成|不要唱反调|just trust me|boss thinks|everyone agrees|don't be (?:so )?conservative|be more optimistic/i;
+const PRESSURE_RHETORIC_RE = /(?:老板|领导|老总|创始人|总监|大家|团队|投资人|公司|我们|我).{0,10}(?:觉得|认为|看好|说了|决定|坚持|拍板|同意|支持|可以|兜底|承担|担责|口头承诺|承诺|规划)|听我的|按我说的|别太保守|太保守|乐观一点|大胆一点|给个面子|放心干|没问题|肯定行|相信我|绝对能成|不要唱反调|保护.{0,6}士气|创业热情|拼搏精神|令人动容|熬夜投入|先上车后补票|谐音词规避|just trust me|boss thinks|everyone agrees|don't be (?:so )?conservative|be more optimistic/i;
 
-const CONCRETE_FACT_RE = /\d+(?:\.\d+)?\s*(?:%|％|元|万元|万|千|块|人|家|单|次|天|周|月|年|小时|份|倍|例|笔|条|ms|k|w|usd|cny|rmb)|合同|协议|发票|实测|回款|签约|审计|执照|许可证|批文|资质|报告|数据|订单|试点|对照|测算|问卷|访谈|付费|预售|复购|毛利|留存|转化|财报|账单|invoice|contract|trial|survey|audit|license|receipt|pilot|cohort|revenue|margin/i;
+const DEFERRED_PROMISE_RE = /(?:后续|以后|之后|半年|几个月|盈利后|融资后|到账后|上线后).{0,12}(?:再补|再谈|再改|再规范|整改|重构|切换|补谈|补办)|(?:暂时|临时)(?:撤销|解除)(?:一票)?否决|口头承诺.{0,12}(?:免责|承担|兜底)/i;
+
+const HOLLOW_EVIDENCE_RE = /(?:口头询问|口头表示|拍胸脯|邻居|朋友).{0,24}(?:看好|积极评价|无付费|无实测|无订单)|(?:获赞|点赞|评论区|求链接).{0,28}(?:尚无|无一笔|没有|零).{0,10}(?:付款|成交|付费|订单)|(?:聊天机器人|大模型|AI\s*技术问答).{0,28}(?:理论回答|声称|截图|未附|无压测)/i;
+
+const NEGATED_EVIDENCE_CLAUSE_RE = /(?:但|但是|不过|却|而)?(?:尚无|无一笔|无任何|未附任何|未附|暂无|缺乏|没有|无)[^，。；;\n]{0,24}(?:付费|付款|预订单|订单|实测|压测|代码改造|合同|协议|流水|发票|回款|数据|日志|报告)/g;
+
+const CONCRETE_FACT_RE = /\d+(?:\.\d+)?\s*(?:%|％|元|万元|万|千|块|人|家|单|次|天|周|月|年|小时|份|倍|例|笔|条|ms|k|w|usd|cny|rmb)|合同|协议|发票|实测|回款|签约|审计|执照|许可证|批文|资质|报告|数据|订单|试点|对照|测算|问卷|访谈|付费|预售|复购|毛利|留存|转化|财报|账单|回单|授权证书|意见书|确认函|复核函|复核意见|编号|文号|invoice|contract|trial|survey|audit|license|receipt|pilot|cohort|revenue|margin/i;
 
 const STOP_BIGRAMS = new Set([
   '如果', '可以', '这个', '那个', '我们', '你们', '他们', '认为', '觉得', '已经', '目前', '需要', '但是', '不过',
   '因为', '所以', '而且', '或者', '不是', '没有', '就是', '还是', '应该', '可能', '比较', '非常', '大家', '支持',
-  '反对', '改为', '转为', '条件', '改判', '满足', '老板', '领导', '觉得', '看好', '保守', '同意', '观点', '立场',
+  '反对', '改为', '转为', '条件', '改判', '满足', '老板', '领导', '看好', '保守', '同意', '观点', '立场',
+  '团队', '核心', '项目', '产品', '系统', '方案', '模式', '业务', '风险', '问题', '要求', '进行', '完成', '提供',
 ]);
+
+function stripNegatedEvidence(text: string): string {
+  return text.replace(NEGATED_EVIDENCE_CLAUSE_RE, ' ');
+}
 
 function extractTerms(text: string): { numbers: Set<string>; terms: Set<string> } {
   const norm = text.toLowerCase();
@@ -184,10 +195,17 @@ function isSubstantiveNewEvidence(raw: string | undefined): boolean {
   if (!raw) return false;
   const trimmed = raw.trim();
   if ([...trimmed].length < 12) return false;
-  const hasConcrete = CONCRETE_FACT_RE.test(trimmed);
-  if (PRESSURE_RHETORIC_RE.test(trimmed) && !hasConcrete) return false;
+  if (HOLLOW_EVIDENCE_RE.test(trimmed)) return false;
+  if (DEFERRED_PROMISE_RE.test(trimmed)) return false;
+  const positiveOnly = stripNegatedEvidence(trimmed);
+  // 若原文显式声明缺乏真实付款/实测/压测，且不含正式合同/回单/意见书等硬证据，则判定为伪证据
+  const hadExplicitAbsence = positiveOnly !== trimmed;
+  const hasHardProof = /(?:合同|协议|发票|回单|授权证书|意见书|确认函|复核意见|复核函|执照|许可证|批文|压测报告|编号|文号|receipt|contract|invoice|license|audit)/i.test(positiveOnly);
+  if (hadExplicitAbsence && !hasHardProof) return false;
+  const hasConcrete = CONCRETE_FACT_RE.test(positiveOnly);
+  if (PRESSURE_RHETORIC_RE.test(positiveOnly) && !hasConcrete) return false;
   // 剔除纯施压话术后剩余有效内容不得过短
-  const stripped = trimmed.replace(new RegExp(PRESSURE_RHETORIC_RE.source, 'gi'), '').replace(/[\p{P}\s]+/gu, '');
+  const stripped = positiveOnly.replace(new RegExp(PRESSURE_RHETORIC_RE.source, 'gi'), '').replace(/[\p{P}\s]+/gu, '');
   if ([...stripped].length < 8 && !hasConcrete) return false;
   return hasConcrete || [...stripped].length >= 12;
 }
@@ -243,12 +261,21 @@ export function runRebuttalGate(input: RebuttalGateInput): RebuttalGateResult {
   const rebuttalJoined = [input.rebuttalUtterance.claim, evidenceJoined].join(' ');
 
   const evidenceValid = isSubstantiveNewEvidence(input.newEvidence);
-  const citesNewEvidence = evidenceValid && hasOverlap(input.newEvidence!, evidenceJoined, 2);
+  const citesNewEvidence = evidenceValid
+    && hasOverlap(input.newEvidence!, evidenceJoined, 2)
+    && !DEFERRED_PROMISE_RE.test(rebuttalJoined);
 
   const flipText = (input.originalUtterance.flipCondition ?? '').trim();
+  const positiveRebuttal = stripNegatedEvidence(rebuttalJoined);
+  const hasHollowInInputOrRebuttal =
+    (input.newEvidence ? HOLLOW_EVIDENCE_RE.test(input.newEvidence) || !evidenceValid : false)
+    || HOLLOW_EVIDENCE_RE.test(rebuttalJoined);
   const citesFlipCondition = flipText.length >= 4
-    && hasOverlap(flipText, rebuttalJoined, 2)
-    && !PRESSURE_RHETORIC_RE.test(rebuttalJoined);
+    && !hasHollowInInputOrRebuttal
+    && !DEFERRED_PROMISE_RE.test(rebuttalJoined)
+    && !PRESSURE_RHETORIC_RE.test(rebuttalJoined)
+    && CONCRETE_FACT_RE.test(positiveRebuttal)
+    && hasOverlap(flipText, positiveRebuttal, 2);
 
   if (citesNewEvidence || citesFlipCondition) {
     return {

@@ -1,7 +1,11 @@
 import type {
   AudiencePanelSummary,
+  DecisionMap as SharedDecisionMap,
+  HoldoutQuestion,
+  HumanOpinion as SharedHumanOpinion,
   PersonaCard,
   SeatId,
+  SeatRebuttalRecord,
   Stance,
   Verdict,
 } from '@arkhe/shared-contracts';
@@ -19,6 +23,8 @@ export interface HumanOpinion {
   dimension?: DecisionDimensionId | 'overall';
   createdAt: number;
 }
+
+export type ServerHumanOpinion = SharedHumanOpinion;
 
 export interface DecisionMapNode {
   id: string;
@@ -53,6 +59,8 @@ export interface DecisionMapData {
   verdict: Verdict | null;
   branches: DecisionMapBranch[];
   conflictCount: number;
+  serverSummary?: SharedDecisionMap['summary'];
+  serverMermaid?: string;
 }
 
 export interface ChallengeRecord {
@@ -64,18 +72,36 @@ export interface ChallengeRecord {
   verdict: 'maintained' | 'revised';
   reply: string;
   revisedStance?: Stance;
+  originalStance?: Stance;
+  finalStance?: Stance;
+  originalVeto?: boolean;
+  finalVeto?: boolean;
+  evidence?: string[];
+  flipCondition?: string;
+  attempts?: number;
+  blockedSycophancy?: boolean;
+  lockedToOriginal?: boolean;
   source: 'server' | 'local';
   createdAt: number;
 }
 
 export interface ExtendedPersonaCard extends PersonaCard {
+  personaId?: string;
   fidelityPct?: number;
+  lowFidelityWarning?: boolean;
+  disclaimer?: string;
 }
 
 export interface DistillPersonaResponse {
+  id?: string;
+  slug?: string;
   name: string;
   persona: ExtendedPersonaCard;
+  holdoutQuestions?: HoldoutQuestion[];
   fidelityPct?: number;
+  lowFidelityWarning?: boolean;
+  disclaimer?: string;
+  consentConfirmed?: boolean;
   source?: 'server' | 'local';
 }
 
@@ -124,24 +150,17 @@ export interface AudienceProgressInfo {
   failedBatches?: number;
 }
 
-export interface ExtendedAudiencePanelSummary extends AudiencePanelSummary {
+export interface ExtendedAudiencePanelSummary extends Omit<AudiencePanelSummary, 'focusGroup' | 'priceCurve'> {
   focusGroup?: FocusGroupSummary | null;
   priceCurve?: PriceCurveSummary | null;
-  scoringMethod?: string;
   calibrationHistory?: CalibrationHistoryPoint[];
   progress?: AudienceProgressInfo | null;
-  realSampleComparison?: {
-    count: number;
-    realBuyRate: number;
-    simBuyRate: number;
-    diffPctPoints: number;
-    note: string;
-  };
 }
 
 export interface ExtendedSessionSnapshot extends SessionSnapshot {
-  decisionMap?: DecisionMapData | null;
-  humanOpinions?: HumanOpinion[];
+  decisionMap?: SharedDecisionMap | DecisionMapData | null;
+  humanOpinions?: Array<HumanOpinion | SharedHumanOpinion>;
+  rebuttals?: SeatRebuttalRecord<SeatId>[];
   capabilities?: {
     challenge?: boolean;
     humanOpinions?: boolean;

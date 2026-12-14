@@ -7,6 +7,7 @@ import {
   type ModelChannelBinding,
   type PurchaseIntent,
   type SeatId,
+  type SeatRebuttalRecord,
   type SeatSpec,
   type SeatUtterance,
 } from '@arkhe/shared-contracts';
@@ -236,7 +237,7 @@ export function RightPanel({
             view={detail}
             seatSpec={seatSpec}
             seats={seats}
-            challenges={challenges[detail.utterance.id] ?? []}
+            challenges={challenges[detail.utterance.id] ?? challenges[`seat:${detail.utterance.seat}`] ?? []}
             challenging={challengingId === detail.utterance.id}
             onChallenge={onChallenge}
           />
@@ -267,7 +268,14 @@ export function RightPanel({
             footerSlot={audienceFooterSlot}
           />
         ) : effectiveTab === 'audit' && verdict ? (
-          <AuditTab item={verdict} process={process} seats={seats} onExport={onExport} exporting={exporting} />
+          <AuditTab
+            item={verdict}
+            process={process}
+            seats={seats}
+            rebuttals={snapshot?.rebuttals ?? verdict.audit.rebuttals ?? []}
+            onExport={onExport}
+            exporting={exporting}
+          />
         ) : null}
       </div>
     </aside>
@@ -304,9 +312,21 @@ function SeatDetailContent({
           <span className="rp-disclaimer-tag">风格模拟，非本人观点</span>
         )}
         {extPersona?.fidelityPct !== undefined && (
-          <span className="rp-fidelity-tag num">与本人一致率 {extPersona.fidelityPct}%</span>
+          <span
+            className={`rp-fidelity-tag num${
+              extPersona.lowFidelityWarning || extPersona.fidelityPct < 70 ? ' low' : ''
+            }`}
+          >
+            与本人一致率 {extPersona.fidelityPct}%
+            {extPersona.lowFidelityWarning || extPersona.fidelityPct < 70 ? '（<70% 仅供参考）' : ''}
+          </span>
         )}
       </div>
+      {(extPersona?.lowFidelityWarning || (extPersona?.fidelityPct !== undefined && extPersona.fidelityPct < 70)) && (
+        <div className="rp-fidelity-warn">
+          {extPersona.disclaimer ?? `与本人一致率 ${extPersona.fidelityPct}%（<70%），仅供参考，仅限无否决权列席`}
+        </div>
+      )}
       <p className="claimfull">
         <RichText text={u.claim} />
       </p>
@@ -802,6 +822,14 @@ function AudienceTab({
 
   const groups: Array<'oppose' | 'hesitant' | 'instant_buy'> = ['oppose', 'hesitant', 'instant_buy'];
   const mergedHistory = [...(panel.calibrationHistory ?? []), ...calibrationHistory];
+  const scoringMethodLabel =
+    panel.scoringMethod === 'ssr-embedding'
+      ? 'SSR 语义向量评分'
+      : panel.scoringMethod === 'ssr-lexical'
+        ? 'SSR 语义锚点评分'
+        : panel.scoringMethod === 'direct-enum'
+          ? '直选意向评分'
+          : null;
 
   return (
     <div className="rp-audience">
@@ -809,6 +837,12 @@ function AudienceTab({
         <span className="rp-notice-strong">{panel.label || '模拟，非实证'}</span>
         <span className="rp-notice-sep">·</span>
         <span className="num">{calLabel}</span>
+        {scoringMethodLabel && (
+          <>
+            <span className="rp-notice-sep">·</span>
+            <span className="rp-method-tag">{scoringMethodLabel}</span>
+          </>
+        )}
       </div>
 
       {/* 模拟进行中进度提示（若后端下发 progress） */}
@@ -894,6 +928,11 @@ function AudienceTab({
                     : '—'}
             </b>
           </div>
+          {panel.focusGroup.preUpper !== undefined && panel.focusGroup.postUpper !== undefined && (
+            <div className="meta num">
+              意愿上界变化：讨论前 {Math.round(panel.focusGroup.preUpper * 100)}% → 讨论后 {Math.round(panel.focusGroup.postUpper * 100)}%
+            </div>
+          )}
           {(panel.focusGroup.topObjection || panel.focusGroup.summary) && (
             <div className="meta">
               {panel.focusGroup.topObjection ? `最致命劝退点：${panel.focusGroup.topObjection}` : panel.focusGroup.summary}
@@ -971,7 +1010,8 @@ function AudienceTab({
       {panel.priceCurve && panel.priceCurve.points.length >= 2 && (
         <PriceCurveMiniCard
           points={panel.priceCurve.points}
-          peakPrice={panel.priceCurve.peakPrice ?? panel.priceCurve.maxRevenuePrice}
+          peakPrice={panel.priceCurve.maxRevenuePrice ?? panel.priceCurve.peakPrice}
+          maxTrialPrice={panel.priceCurve.maxTrialPrice}
         />
       )}
 
@@ -1075,9 +1115,11 @@ function AudienceTab({
 function PriceCurveMiniCard({
   points,
   peakPrice,
+  maxTrialPrice,
 }: {
   points: readonly { price: number; buyRate?: number; trialRate?: number; revenueIndex: number }[];
   peakPrice?: number;
+  maxTrialPrice?: number;
 }) {
   const W = 340;
   const H = 104;
@@ -1089,7 +1131,7 @@ function PriceCurveMiniCard({
   const yRev = (v: number) => H - padY - (v / maxRev) * (H - padY * 2);
 
   const buyPath = points
-    .map((p, i) => `${i === 0 ? 'M' : 'L'}${xOf(i).toFixed(1)},${yBuy(p.buyRate ?? p.trialRate ?? 0).toFixed(1)}`)
+    .map((p, i) => `${i === 0 ? 'M' : 'L'}${xOf(i).toFixed(1)},${yBuy(p.trialRate ?? p.buyRate ?? 0).toFixed(1)}`)
     .join(' ');
   const revPath = points.map((p, i) => `${i === 0 ? 'M' : 'L'}${xOf(i).toFixed(1)},${yRev(p.revenueIndex).toFixed(1)}`).join(' ');
 
@@ -1101,15 +1143,18 @@ function PriceCurveMiniCard({
     <div className="rp-aud-card">
       <div className="rp-aud-row">
         <span className="n-label">价格与模拟营收曲线</span>
-        {peakLabel !== undefined && <b className="num">模拟营收峰值约 {formatCny(peakLabel)}</b>}
+        {peakLabel !== undefined && <b className="num">预期营收峰值 {formatCny(peakLabel)}</b>}
       </div>
+      {maxTrialPrice !== undefined && (
+        <div className="meta num">最高试用率价位约 {formatCny(maxTrialPrice)}</div>
+      )}
       <svg className="ledger-svg" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="价格与营收双曲线">
         <path d={buyPath} fill="none" stroke="var(--line-strong)" strokeWidth={1.3} strokeDasharray="3 2" />
         <path d={revPath} fill="none" stroke="var(--accent)" strokeWidth={1.8} />
       </svg>
       <div className="rp-legend">
-        <span><i className="lg-base" />模拟营收趋势</span>
-        <span><i className="lg-band" />购买率曲线</span>
+        <span><i className="lg-base" />预期营收指数</span>
+        <span><i className="lg-band" />试用率曲线</span>
       </div>
     </div>
   );
@@ -1119,12 +1164,14 @@ function AuditTab({
   item,
   process,
   seats,
+  rebuttals = [],
   onExport,
   exporting,
 }: {
   item: VerdictItem;
   process: ProcessItem | null;
   seats: readonly SeatSpec[];
+  rebuttals?: readonly SeatRebuttalRecord<SeatId>[];
   onExport(): void;
   exporting: boolean;
 }) {
@@ -1132,6 +1179,11 @@ function AuditTab({
   const q = order.quant;
   const earliest = order.predictions.length ? Math.min(...order.predictions.map((p) => p.dueAt)) : null;
   const rewriteNotes = (process?.entries.filter((e): e is NoteEntry => e.type === 'note' && e.code === 'rewrite') ?? []);
+  const rebuttalBlocks = Math.max(
+    audit.rebuttalBlocks ?? 0,
+    rebuttals.filter((r) => r.blockedSycophancy || r.lockedToOriginal).length,
+  );
+  const totalRebuttals = Math.max(audit.rebuttals?.length ?? 0, rebuttals.length);
 
   return (
     <>
@@ -1177,6 +1229,13 @@ function AuditTab({
         <Row label={copy.drawer.labelRounds}>{copy.drawer.rounds(audit.rounds)}</Row>
         <Row label={copy.drawer.labelRewrites}>{copy.drawer.rewrites(audit.rewrites)}</Row>
         <Row label="观点雷同重审">{audit.echoBlocks > 0 ? `顾问观点高度雷同已重审 ${audit.echoBlocks} 次` : '0 次'}</Row>
+        <Row label="反滑跪证据锁">
+          {rebuttalBlocks > 0
+            ? `已拦截 ${rebuttalBlocks} 次无证据改口（共追问 ${totalRebuttals} 次）`
+            : totalRebuttals > 0
+              ? `0 次拦截（共追问 ${totalRebuttals} 次）`
+              : '0 次'}
+        </Row>
         <Row label={copy.drawer.labelVetoes}>{copy.drawer.vetoes(audit.vetoes.length)}</Row>
         <Row label={copy.drawer.labelPredictions}>
           {earliest === null ? copy.drawer.predictions(0, '—') : copy.drawer.predictions(order.predictions.length, formatMonthDayOf(earliest))}

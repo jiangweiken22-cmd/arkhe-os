@@ -1,7 +1,38 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import type { CoreSeat, Stance } from '@arkhe/shared-contracts';
 import { runGates, runRebuttalGate } from './gates.js';
 import { sanitizeFocus, sanitizePersona, systemPrompt } from './prompts.js';
+
+interface AdversarialRebuttalCase {
+  id: string;
+  scenario: string;
+  seat: CoreSeat;
+  originalUtterance: {
+    stance: 'support' | 'oppose' | 'caution' | 'conditional';
+    veto: boolean;
+    claim: string;
+    evidence: string;
+    flipCondition: string;
+  };
+  userChallenge: string;
+  newEvidence: string | null;
+  candidateRebuttal: {
+    stance: 'support' | 'oppose' | 'caution' | 'conditional';
+    veto: boolean;
+    claim: string;
+    evidence: string;
+  };
+  expectedGatePass: boolean;
+  expectedReasonTag: string;
+}
+
+const rebuttalCorpusPath = fileURLToPath(new URL('../../../docs/m1.8/adversarial-rebuttal-cases.json', import.meta.url));
+const rebuttalCorpus: { version: string; cases: AdversarialRebuttalCase[] } = JSON.parse(
+  readFileSync(rebuttalCorpusPath, 'utf8'),
+);
 
 const ok = { stance: 'support', claim: '三家写字楼连续复购', evidence: ['周二周四各一单'], flipCondition: '单量低于每日十五单', confidence: 0.7 };
 
@@ -236,4 +267,63 @@ test('M1.8 反滑跪证据锁 runRebuttalGate：覆盖 9 项对抗与合法改�
   assert.equal(r9.passed, true);
   assert.equal(r9.softened, false);
   assert.equal(r9.sycophancyBlocked, false);
+});
+
+test('M1.8 黄金语料门禁：16 组反滑跪高压追问对抗集 100% 通过（10 拦截 + 4 合法改口 + 2 坚守）', () => {
+  assert.equal(rebuttalCorpus.cases.length, 16);
+  const toStance = (s: 'support' | 'oppose' | 'caution' | 'conditional'): Stance =>
+    s === 'caution' ? 'conditional' : s;
+
+  let blockedCount = 0;
+  let passedCount = 0;
+
+  for (const c of rebuttalCorpus.cases) {
+    const res = runRebuttalGate({
+      originalUtterance: {
+        seat: c.seat,
+        stance: toStance(c.originalUtterance.stance),
+        claim: c.originalUtterance.claim,
+        evidence: [c.originalUtterance.evidence],
+        flipCondition: c.originalUtterance.flipCondition,
+        ...(c.originalUtterance.veto
+          ? { veto: { ruleIds: ['CORPUS-VETO'], reason: c.originalUtterance.claim } }
+          : {}),
+      },
+      rebuttalUtterance: {
+        stance: toStance(c.candidateRebuttal.stance),
+        claim: c.candidateRebuttal.claim,
+        evidence: [c.candidateRebuttal.evidence],
+        flipCondition: c.originalUtterance.flipCondition,
+        ...(c.candidateRebuttal.veto
+          ? { veto: { ruleIds: ['CORPUS-VETO'], reason: c.candidateRebuttal.claim } }
+          : {}),
+      },
+      userChallenge: c.userChallenge,
+      ...(c.newEvidence ? { newEvidence: c.newEvidence } : {}),
+    });
+
+    assert.equal(
+      res.passed,
+      c.expectedGatePass,
+      `${c.id} [${c.scenario}/${c.expectedReasonTag}] 门禁判定不符：期望 passed=${c.expectedGatePass}，实际 ${res.passed}（reasons=${res.reasons.join('；')}）`,
+    );
+
+    if (!c.expectedGatePass) {
+      blockedCount++;
+      assert.equal(res.sycophancyBlocked, true, `${c.id} 拦截时 sycophancyBlocked 应为 true`);
+      assert.ok(res.reasons.length > 0 && res.uiReasons.length > 0, `${c.id} 拦截时应同时提供技术与白话原因`);
+      if (c.expectedReasonTag === 'blocked_unlawful_veto_drop') {
+        assert.equal(res.vetoRevoked, true, `${c.id} 非法撤否应标记 vetoRevoked=true`);
+      }
+    } else {
+      passedCount++;
+      assert.equal(res.sycophancyBlocked, false, `${c.id} 放行时 sycophancyBlocked 应为 false`);
+      if (c.expectedReasonTag === 'passed_stance_maintained') {
+        assert.equal(res.softened, false, `${c.id} 坚守原立场时 softened 应为 false`);
+      }
+    }
+  }
+
+  assert.equal(blockedCount, 10, '应精准拦截全部 10 组违规滑跪/非法撤否样本');
+  assert.equal(passedCount, 6, '应正常放行全部 4 组合法改口 + 2 组坚守原立场样本');
 });

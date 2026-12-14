@@ -673,3 +673,65 @@ svg { display: block; }
   .v-48h-list > div, .v-flip-row { grid-template-columns: 1fr; }
   .verdict { padding: var(--sp-4); }
 }
+
+/* M1.8 真接口对齐补强：SSR 标记、留出题一致率校验与低保真提示 */
+.rp-method-tag {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.rp-fidelity-tag.low {
+  color: var(--v-watch);
+  border-color: var(--v-watch);
+}
+.rp-fidelity-warn {
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--v-watch);
+  background: color-mix(in srgb, var(--v-watch) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--v-watch) 35%, transparent);
+}
+.rp-verify-box {
+  margin-top: 10px;
+  padding: 10px;
+  border-radius: 8px;
+  background: var(--bg-sunken);
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.rp-verify-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+}
+.rp-verify-q {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+.rp-verify-scenario {
+  font-size: 12px;
+  color: var(--fg-1);
+}
+.rp-verify-opts {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.rp-verify-opt {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--fg-2);
+  cursor: pointer;
+}

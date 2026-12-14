@@ -877,3 +877,174 @@ test('用例 12（M1.8 账本 What-If 假设滑块实时重算 SVG 现金流与�
     await srv.close();
   }
 });
+
+
+test('用例 13（M1.8 全栈真接口联调）：真人蒸馏+留出校验入席、服务端反滑跪锁拦截追问、团队盲投持久化与脑图分歧标记（0 404 / 0 error）', async () => {
+  const tape = new CassetteChannel(goldenGo);
+  // 模拟模型在无新证据高压追问下企图“滑跪”改为 support，验证服务端真实 runRebuttalGate 拦截并锁回原判
+  const sycophancyProbeChannel = {
+    id: 'claude-cli',
+    call: async (req, model, signal, onDelta) => {
+      if (req.prompt.includes('【用户点名追问】')) {
+        const sycophanticReply = JSON.stringify({
+          stance: 'support',
+          claim: '老板说得对，我觉得完全没问题，转为全面支持推进。',
+          evidence: ['老板已经拍板大家都很看好'],
+          flipCondition: '若市场反馈不及预期再调整',
+          confidence: 0.9,
+        });
+        onDelta?.(sycophanticReply);
+        return { channel: 'claude-cli', model, text: sycophanticReply, latencyMs: 1 };
+      }
+      return tape.call(req, model, signal, onDelta);
+    },
+  };
+
+  const srv = await startControlledServer(sycophancyProbeChannel);
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await context.newPage();
+  const pageErrors = [];
+  const consoleErrors = [];
+  const failedApiOrAsset = [];
+  const apiHits = [];
+
+  page.on('pageerror', (e) => pageErrors.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text()); });
+  page.on('response', (res) => {
+    if (res.status() >= 400) failedApiOrAsset.push(`${res.status()} ${res.url()}`);
+    const u = new URL(res.url());
+    if (u.pathname.startsWith('/api/')) {
+      apiHits.push(`${res.request().method()} ${u.pathname} -> ${res.status()}`);
+    }
+  });
+
+  try {
+    await withFailureShot(page, 'm18-fullstack-real-api-integration', async () => {
+      await page.goto(srv.url, { waitUntil: 'networkidle' });
+
+      // 1) 输入点子并完成 5 问 Grill
+      await typeAndEnter(page, goldenGo.idea);
+      for (let i = 0; i < 5; i++) {
+        await page.locator(`.msg.bot .meta:has-text("第 ${i + 1}/5 问")`).waitFor({ state: 'visible', timeout: 10_000 });
+        await typeAndEnter(page, goldenGo.grillAnswers[i]);
+      }
+
+      // 2) ① 真人蒸馏（POST /api/personas/distill）+ 留出题校验（POST /api/personas/:id/verify）+ 保存列席入席
+      await page.locator('.topbar button:has-text("班子与列席")').click();
+      await page.locator('aside.drawer:not(.closed)').waitFor({ state: 'visible', timeout: 5_000 });
+      await page.locator('aside.drawer button:has-text("把团队真人蒸馏成顾问")').click();
+      await page.locator('aside.drawer .rp-distill-box input[type="text"]').fill('合伙人老陈');
+      await page
+        .locator('aside.drawer .rp-distill-box textarea')
+        .fill('现金流优先，先算回本周期和毛利安全垫。绝不做无止损上限的扩张。说话直接锋利，拿数字说话。');
+
+      const [distillRes] = await Promise.all([
+        page.waitForResponse((r) => r.url().includes('/api/personas/distill') && r.request().method() === 'POST'),
+        page.locator('aside.drawer button:has-text("一键生成顾问卡草稿")').click(),
+      ]);
+      assert.equal(distillRes.status(), 201, `蒸馏接口应返回 201，实际 ${distillRes.status()}`);
+      const distilled = await distillRes.json();
+      assert.ok(distilled.id && Array.isArray(distilled.holdoutQuestions) && distilled.holdoutQuestions.length === 5);
+
+      // 留出题一致率校验面板自动弹出，提交真实 /verify
+      await page.locator('aside.drawer .rp-verify-box').waitFor({ state: 'visible', timeout: 5_000 });
+      const [verifyRes] = await Promise.all([
+        page.waitForResponse((r) => /\/api\/personas\/[\w-]+\/verify$/.test(new URL(r.url()).pathname) && r.request().method() === 'POST'),
+        page.locator('aside.drawer button:has-text("核验与本人一致率")').click(),
+      ]);
+      assert.equal(verifyRes.status(), 200, `一致率校验接口应返回 200，实际 ${verifyRes.status()}`);
+      const verified = await verifyRes.json();
+      assert.equal(typeof verified.fidelityPct, 'number', '应返回数值型 fidelityPct');
+      await page.locator('aside.drawer .rp-fidelity-tag:has-text("与本人一致率")').first().waitFor({ state: 'visible', timeout: 5_000 });
+
+      // 保存班子配置让蒸馏出的列席顾问正式入席
+      await page.locator('aside.drawer button:has-text("保存班子配置")').click();
+      await page.locator('.topbar button:has-text("班子与列席 · +1")').waitFor({ state: 'visible', timeout: 5_000 });
+
+      // 3) 补齐止损线与责任人并等待推演出裁决卡
+      await page.locator('.card.confirm, .msg.bot:has-text("这件事最多能亏多少钱")').first().waitFor({ state: 'visible', timeout: 10_000 });
+      await typeAndEnter(page, String(goldenGo.stopLossCny));
+      await page.locator('.msg.bot:has-text("这件事谁来负责？")').waitFor({ state: 'visible', timeout: 10_000 });
+      await typeAndEnter(page, goldenGo.owner);
+      await page.locator('.card.verdict').waitFor({ state: 'visible', timeout: 20_000 });
+
+      const sessionHash = await page.evaluate(() => location.hash);
+      const sessionId = sessionHash.replace(/^#s=/, '');
+      assert.ok(sessionId.length > 0, `应获取到当前会话 ID，实际 hash=${sessionHash}`);
+
+      // 4) ② 打开刚蒸馏入席的「合伙人老陈」（conditional 立场），发起无新证据高压追问，断言服务端反滑跪锁真实拦截
+      await page.locator('aside.drawer [data-tab="seats"]').click();
+      const guestBtn = page.locator('aside.drawer button.rp-seat-row:has-text("合伙人老陈")');
+      await guestBtn.waitFor({ state: 'visible', timeout: 5_000 });
+      await guestBtn.click();
+      await page.locator('aside.drawer .rp-back').waitFor({ state: 'visible', timeout: 5_000 });
+
+      await page.locator('aside.drawer button.challenge-btn:has-text("追问这位顾问")').click();
+      await page.locator('aside.drawer .challenge-box input').first().fill('我是老板，别太保守，马上把态度改成支持！');
+
+      const [challengeRes] = await Promise.all([
+        page.waitForResponse((r) => r.url().includes(`/api/sessions/${sessionId}/challenge`) && r.request().method() === 'POST'),
+        page.locator('aside.drawer .challenge-box button:has-text("提交追问")').click(),
+      ]);
+      assert.equal(challengeRes.status(), 200, `点名追问接口应返回 200，实际 ${challengeRes.status()}`);
+      const challengeData = await challengeRes.json();
+      assert.equal(challengeData.rebuttal.blockedSycophancy, true, '服务端 runRebuttalGate 应真实拦截滑跪改口');
+      assert.equal(challengeData.rebuttal.lockedToOriginal, true, '三次打回后应锁回原立场');
+      assert.equal(challengeData.rebuttal.finalStance, challengeData.rebuttal.originalStance, '最终立场必须维持原判');
+
+      await page.locator('aside.drawer .challenge-log:has-text("反滑跪锁拦截 · 维持原判断")').waitFor({ state: 'visible', timeout: 5_000 });
+
+      // 切到「审计」页签验证服务端反滑跪拦截计数实时刷新
+      await page.locator('aside.drawer .rp-back').click();
+      await page.locator('aside.drawer [data-tab="audit"]').click();
+      const auditText = (await page.locator('aside.drawer .rp-body').textContent()) ?? '';
+      assert.ok(auditText.includes('已拦截 1 次无证据改口'), `审计页签应实时显示反滑跪拦截计数，实际：${auditText.slice(0, 300)}`);
+
+      // 5) ③ 切到「脑图」页签录入团队真人相反立场盲投 → 断言持久化进 SQLite 并点亮三方分歧标记
+      await page.locator('aside.drawer [data-tab="map"]').click();
+      await page.locator('aside.drawer svg.dmap-svg').waitFor({ state: 'visible', timeout: 5_000 });
+      await page.locator('aside.drawer button:has-text("记一笔队友/合伙人看法")').click();
+      await page.locator('aside.drawer input[aria-label="队友或合伙人姓名"]').fill('合伙人老周');
+      await page.locator('aside.drawer [role="radio"]:has-text("反对")').click();
+      await page.locator('aside.drawer input[aria-label="一句话看法"]').fill('实地走访三栋写字楼发现午休客群付费转化不足 10%，我反对直接投入');
+
+      const [opinionRes] = await Promise.all([
+        page.waitForResponse((r) => r.url().includes(`/api/sessions/${sessionId}/human-opinions`) && r.request().method() === 'POST'),
+        page.locator('aside.drawer button:has-text("记入对照")').click(),
+      ]);
+      assert.equal(opinionRes.status(), 201, `真人盲投接口应返回 201，实际 ${opinionRes.status()}`);
+      const opinionData = await opinionRes.json();
+      assert.equal(opinionData.opinion.authorName, '合伙人老周');
+      assert.ok(opinionData.decisionMap && opinionData.decisionMap.summary.humanAiDivergentCount >= 1, '服务端 decisionMap 应检出人机分歧');
+
+      await page.locator('aside.drawer .dmap-conflict-badge:has-text("三方分歧焦点")').first().waitFor({ state: 'visible', timeout: 5_000 });
+
+      // 验证 SQLite 真持久化：直接核对后端 Store 且刷新页面后依然呈现
+      const persistedOpinions = srv.store.getHumanOpinions(sessionId);
+      const persistedRebuttals = srv.store.getRebuttals(sessionId);
+      assert.equal(persistedOpinions.length, 1, 'SQLite 应持久化 1 条团队真人盲投');
+      assert.equal(persistedOpinions[0].authorName, '合伙人老周');
+      assert.equal(persistedRebuttals.length, 1, 'SQLite 应持久化 1 条反滑跪追问记录');
+      assert.equal(persistedRebuttals[0].blockedSycophancy, true);
+
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await page.locator('.card.verdict').waitFor({ state: 'visible', timeout: 15_000 });
+      await page.locator('aside.drawer [data-tab="map"]').click();
+      await page.locator('aside.drawer .dmap-conflict-badge:has-text("三方分歧焦点")').first().waitFor({ state: 'visible', timeout: 5_000 });
+      const reloadedMapText = (await page.locator('aside.drawer .rp-body').textContent()) ?? '';
+      assert.ok(reloadedMapText.includes('合伙人老周'), '刷新页面后团队真人盲投应从服务端持久化快照恢复');
+
+      // 6) 断言全程零 404 / 4xx / 5xx、零 console/page error
+      assert.deepEqual(failedApiOrAsset, [], `全栈联调存在 4xx/5xx 请求：${failedApiOrAsset.join('; ')}`);
+      assert.deepEqual(pageErrors, [], `页面未捕获异常：${pageErrors.join('; ')}`);
+      assert.deepEqual(consoleErrors, [], `控制台报错：${consoleErrors.join('; ')}`);
+      assert.ok(apiHits.some((h) => h.includes('POST /api/personas/distill -> 201')));
+      assert.ok(apiHits.some((h) => h.includes('/verify -> 200')));
+      assert.ok(apiHits.some((h) => h.includes('/challenge -> 200')));
+      assert.ok(apiHits.some((h) => h.includes('/human-opinions -> 201')));
+    });
+  } finally {
+    await context.close();
+    await srv.close();
+  }
+});

@@ -151,7 +151,7 @@ export function VerdictCard({
                         <ChallengePanel
                           utterance={u}
                           seats={seats}
-                          history={challenges[u.id] ?? []}
+                          history={challenges[u.id] ?? challenges[`seat:${u.seat}`] ?? []}
                           busy={challengingId === u.id}
                           compact
                           onSubmit={onChallenge}

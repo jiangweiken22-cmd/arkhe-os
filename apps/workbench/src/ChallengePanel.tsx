@@ -126,7 +126,11 @@ export function ChallengePanel({
               </div>
               <div className="challenge-a">
                 <span className={`stance ${item.verdict === 'revised' ? 's-conditional' : 's-oppose'}`}>
-                  {item.verdict === 'revised' ? '有条件调整' : '维持原判断'}
+                  {item.verdict === 'revised'
+                    ? '有条件调整'
+                    : item.blockedSycophancy || item.lockedToOriginal
+                      ? '反滑跪锁拦截 · 维持原判断'
+                      : '维持原判断'}
                 </span>
                 <span>
                   <RichText text={item.reply} />

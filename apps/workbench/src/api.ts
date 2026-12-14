@@ -7,17 +7,21 @@ import type {
   AudienceMode,
   AuditReport,
   CoreSeat,
+  DecisionMap as SharedDecisionMap,
   Edition,
+  HumanOpinion as SharedHumanOpinion,
   Locale,
   PersonaCard,
   PersonaSample,
   SeatId,
+  SeatRebuttalRecord,
   SeatSpec,
   ServerEvent,
   SessionState,
+  StoredPersona,
   Verdict,
 } from '@arkhe/shared-contracts';
-import type { ExtendedSessionSnapshot, HumanOpinion, ChallengeRecord, DistillPersonaResponse, DecisionDimensionId, HumanStance } from './m18Types';
+import type { ExtendedSessionSnapshot, DecisionDimensionId } from './m18Types';
 import type { SeatModelChoice } from './seatModels';
 
 /** index.html 的入口脚本把 #t=<token> 存进这个键。 */
@@ -89,11 +93,21 @@ export function grill(id: string, body: { answer?: string; stopLossCny?: number;
   return request(session(id) + '/grill', body);
 }
 
+export interface AudienceCalibrationEntry {
+  at: number;
+  kBefore: number;
+  kAfter: number;
+  kObs: number;
+  n: number;
+  predictionId?: string;
+}
+
 export interface AudienceCalibration {
   scope: string;
   k: number;
   n: number;
   updatedAt: number;
+  history?: AudienceCalibrationEntry[];
 }
 
 export function saveSessionSeats(
@@ -143,28 +157,46 @@ export function audit(id: string): Promise<AuditReport<SeatId>> {
   return request<AuditReport<SeatId>>(session(id) + '/audit');
 }
 
-/** M1.8 渐进接口：点名追问单席位（反滑跪交锋） */
+/** M1.8 真接口：点名追问单席位（直连服务端反滑跪证据锁 runRebuttalGate） */
 export function challengeSeat(
   id: string,
-  body: { utteranceId: string; seat: SeatId; question: string; newEvidence?: string },
-): Promise<Partial<ChallengeRecord> & { reply: string; verdict?: 'maintained' | 'revised' }> {
+  body: { seatId: SeatId; challenge: string; newEvidence?: string },
+): Promise<{ rebuttal: SeatRebuttalRecord<SeatId>; snapshot: ExtendedSessionSnapshot }> {
   return request(session(id) + '/challenge', body);
 }
 
-/** M1.8 渐进接口：提交团队真人盲投看法对照 */
+/** M1.8 真接口：提交团队真人盲投看法对照并持久化进 SQLite */
 export function submitHumanOpinion(
   id: string,
-  body: { author: string; stance: HumanStance; note: string; dimension?: DecisionDimensionId | 'overall' },
-): Promise<HumanOpinion | { opinion: HumanOpinion }> {
+  body: {
+    authorName: string;
+    roleTitle?: string;
+    stance: SharedHumanOpinion['stance'];
+    claim: string;
+    flipCondition?: string;
+    dimension?: DecisionDimensionId | 'overall';
+  },
+): Promise<{ opinion: SharedHumanOpinion; humanOpinions: SharedHumanOpinion[]; decisionMap?: SharedDecisionMap }> {
   return request(session(id) + '/human-opinions', body);
 }
 
-/** M1.8 渐进接口：将团队真人语录蒸馏为五层顾问人设卡 */
+/** M1.8 真接口：将团队真人材料与语录蒸馏为五层顾问人设卡 + 5 道留出验证题 */
 export function distillPersona(body: {
   name: string;
-  quotes: string;
-}): Promise<DistillPersonaResponse> {
-  return request<DistillPersonaResponse>('/api/personas/distill', body);
+  notes?: string;
+  quotes?: string[];
+  preferences?: string[];
+  consentConfirmed?: boolean;
+}): Promise<StoredPersona> {
+  return request<StoredPersona>('/api/personas/distill', body);
+}
+
+/** M1.8 真接口：提交 5 道留出题答案，计算与本人一致率（fidelityPct）与低保真预警 */
+export function verifyPersona(
+  personaId: string,
+  body: { answers: Array<{ questionId: string; answer: 0 | 1 }> },
+): Promise<StoredPersona> {
+  return request<StoredPersona>(`/api/personas/${encodeURIComponent(personaId)}/verify`, body);
 }
 
 export interface EventStreamOptions {

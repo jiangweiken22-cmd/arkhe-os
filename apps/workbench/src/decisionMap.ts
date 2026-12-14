@@ -1,6 +1,8 @@
 import {
   seatDisplayName,
   type AudiencePanelSummary,
+  type DecisionMap as SharedDecisionMap,
+  type HumanOpinion as SharedHumanOpinion,
   type SeatId,
   type SeatSpec,
   type SeatUtterance,
@@ -17,6 +19,20 @@ import type {
   HumanOpinion,
   HumanStance,
 } from './m18Types.js';
+
+export function normalizeHumanOpinion(raw: HumanOpinion | SharedHumanOpinion): HumanOpinion {
+  if ('author' in raw && 'note' in raw) return raw;
+  const s = raw as SharedHumanOpinion;
+  const stance: HumanStance = s.stance === 'support' ? 'support' : s.stance === 'oppose' ? 'oppose' : 'watch';
+  return {
+    id: s.id,
+    author: s.authorName,
+    stance,
+    note: s.claim,
+    dimension: s.dimension ?? 'overall',
+    createdAt: s.createdAt,
+  };
+}
 
 const DIMENSION_META: readonly { id: DecisionDimensionId; title: string; subtitle: string }[] = [
   { id: 'demand', title: '需求与客户', subtitle: '谁真的会掏钱、为什么换掉现在用的方案' },
@@ -153,17 +169,26 @@ export function buildClientDecisionMap(params: {
 
   const mergedOpinions: HumanOpinion[] = [];
   const seenOpIds = new Set<string>();
-  for (const op of [...(snapshot?.humanOpinions ?? []), ...humanOpinions]) {
+  for (const rawOp of [...(snapshot?.humanOpinions ?? []), ...humanOpinions]) {
+    const op = normalizeHumanOpinion(rawOp);
     if (seenOpIds.has(op.id)) continue;
     seenOpIds.add(op.id);
     mergedOpinions.push(op);
   }
 
-  // 如果服务端已直接下发 decisionMap，在其基础上叠加实时真人盲投分歧标注
-  if (snapshot?.decisionMap && snapshot.decisionMap.branches.length > 0) {
-    const branches = snapshot.decisionMap.branches.map((b) => {
+  const rawMap = snapshot?.decisionMap ?? null;
+  const clientMap =
+    rawMap && 'branches' in rawMap && Array.isArray(rawMap.branches) && rawMap.branches.length > 0
+      ? rawMap
+      : null;
+  const serverMap: SharedDecisionMap | null =
+    rawMap && 'root' in rawMap && rawMap.root ? rawMap : null;
+
+  // 如果已有客户端四维度 decisionMap，在其基础上叠加实时真人盲投分歧标注
+  if (clientMap) {
+    const branches = clientMap.branches.map((b) => {
       const matchedHumans = mergedOpinions.filter(
-        (op) => op.dimension === b.id || (!op.dimension || op.dimension === 'overall') && b.id === 'demand',
+        (op) => op.dimension === b.id || ((!op.dimension || op.dimension === 'overall') && b.id === 'demand'),
       );
       const aiStance = b.aiStance ?? aggregateAiStance(b.nodes);
       const conflictInfo = evaluateBranchConflict(aiStance, b.audienceNote, matchedHumans);
@@ -176,7 +201,7 @@ export function buildClientDecisionMap(params: {
       };
     });
     return {
-      ...snapshot.decisionMap,
+      ...clientMap,
       branches,
       conflictCount: branches.filter((b) => b.conflict).length,
     };
@@ -257,6 +282,7 @@ export function buildClientDecisionMap(params: {
     verdict: verdictItem?.verdict ?? null,
     branches,
     conflictCount: branches.filter((b) => b.conflict).length,
+    ...(serverMap ? { serverSummary: serverMap.summary, serverMermaid: serverMap.mermaid } : {}),
   };
 }
 
