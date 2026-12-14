@@ -1,0 +1,126 @@
+{
+  "version": "1.0.0",
+  "description": "M1.8 SSR 近邻降档保护独立留出测试集（三语共 20 条：zh-CN 15、zh-TW 2、en-US 3）。仅用于离线/模型验收，严禁混入 ssr-calibration-cases.json 标注库。",
+  "cases": [
+    {
+      "id": "ssr-holdout-zh-cn-01",
+      "locale": "zh-CN",
+      "expectedPeakBucket": "unlikely",
+      "freeResponse": "挺有创意的，回头等你们做成熟了我再来看看。"
+    },
+    {
+      "id": "ssr-holdout-zh-cn-02",
+      "locale": "zh-CN",
+      "expectedPeakBucket": "unlikely",
+      "freeResponse": "不错不错，我先加个微信，有需要再找你。"
+    },
+    {
+      "id": "ssr-holdout-zh-cn-03",
+      "locale": "zh-CN",
+      "expectedPeakBucket": "unlikely",
+      "freeResponse": "设计感很好，不过我家附近已经有一家了，暂时用着也习惯。"
+    },
+    {
+      "id": "ssr-holdout-zh-cn-04",
+      "locale": "zh-CN",
+      "expectedPeakBucket": "unlikely",
+      "freeResponse": "想法挺好的，就是我平时也不太用得上，先这样吧。"
+    },
+    {
+      "id": "ssr-holdout-zh-cn-05",
+      "locale": "zh-CN",
+      "expectedPeakBucket": "unlikely",
+      "freeResponse": "价格要是能砍一半我就考虑，现在这个价有点下不去手。"
+    },
+    {
+      "id": "ssr-holdout-zh-cn-06",
+      "locale": "zh-CN",
+      "expectedPeakBucket": "maybe",
+      "freeResponse": "听着还可以，你先发个价目表给我，我对比一下再说。"
+    },
+    {
+      "id": "ssr-holdout-zh-cn-07",
+      "locale": "zh-CN",
+      "expectedPeakBucket": "maybe",
+      "freeResponse": "我得问问我老婆，她同意的话可以试一个月。"
+    },
+    {
+      "id": "ssr-holdout-zh-cn-08",
+      "locale": "zh-CN",
+      "expectedPeakBucket": "maybe",
+      "freeResponse": "如果周末也开门的话，我会认真考虑一下。"
+    },
+    {
+      "id": "ssr-holdout-zh-cn-09",
+      "locale": "zh-CN",
+      "expectedPeakBucket": "maybe",
+      "freeResponse": "看了下还行吧，等我这个项目忙完了可能去体验一次。"
+    },
+    {
+      "id": "ssr-holdout-zh-cn-10",
+      "locale": "zh-CN",
+      "expectedPeakBucket": "probable",
+      "freeResponse": "这个正好能解决我下午没地方开会的问题，价格也合适，应该会办。"
+    },
+    {
+      "id": "ssr-holdout-zh-cn-11",
+      "locale": "zh-CN",
+      "expectedPeakBucket": "probable",
+      "freeResponse": "我同事已经在用了，说挺好，我月底发工资就去办一张。"
+    },
+    {
+      "id": "ssr-holdout-zh-cn-12",
+      "locale": "zh-CN",
+      "expectedPeakBucket": "certain",
+      "freeResponse": "太需要了，你现在就把付款码发我，我先交三个月的。"
+    },
+    {
+      "id": "ssr-holdout-zh-cn-13",
+      "locale": "zh-CN",
+      "expectedPeakBucket": "certain",
+      "freeResponse": "我天天在咖啡馆蹭座位被赶，今天就办，别等了。"
+    },
+    {
+      "id": "ssr-holdout-zh-cn-14",
+      "locale": "zh-CN",
+      "expectedPeakBucket": "never",
+      "freeResponse": "我在家办公挺好的，这种东西我是不会花钱的。"
+    },
+    {
+      "id": "ssr-holdout-zh-cn-15",
+      "locale": "zh-CN",
+      "expectedPeakBucket": "never",
+      "freeResponse": "别推销了，没兴趣。"
+    },
+    {
+      "id": "ssr-holdout-zh-tw-01",
+      "locale": "zh-TW",
+      "expectedPeakBucket": "unlikely",
+      "freeResponse": "很有質感耶，不過我先觀察看看，之後有機會再說。"
+    },
+    {
+      "id": "ssr-holdout-zh-tw-02",
+      "locale": "zh-TW",
+      "expectedPeakBucket": "maybe",
+      "freeResponse": "我要先看看合約內容，沒問題的話也許會試試。"
+    },
+    {
+      "id": "ssr-holdout-en-us-01",
+      "locale": "en-US",
+      "expectedPeakBucket": "unlikely",
+      "freeResponse": "Love the concept! I'll keep an eye on it and maybe check it out when it's more established."
+    },
+    {
+      "id": "ssr-holdout-en-us-02",
+      "locale": "en-US",
+      "expectedPeakBucket": "maybe",
+      "freeResponse": "Could work for me, I'd need to see the space first and check my budget."
+    },
+    {
+      "id": "ssr-holdout-en-us-03",
+      "locale": "en-US",
+      "expectedPeakBucket": "certain",
+      "freeResponse": "This is exactly what I need, where do I pay? I'll take the annual plan."
+    }
+  ]
+}
