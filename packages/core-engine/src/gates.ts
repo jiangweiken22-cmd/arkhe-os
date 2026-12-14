@@ -11,6 +11,20 @@ import {
 } from '@arkhe/shared-contracts';
 import { JARGON_REPLACEMENTS } from './integrityGateway.js';
 import { echoGate, ECHO_MAX } from './kernel.js';
+import {
+  checkDocSatisfied,
+  checkFlipSatisfied,
+  type Threshold,
+} from './flipThreshold.js';
+
+export {
+  checkDocSatisfied,
+  checkFlipSatisfied,
+  observe,
+  parseThresholds,
+  type FlipCheck,
+  type Threshold,
+} from './flipThreshold.js';
 
 // ponytail: 契约包运行时入口指向 src/index.ts（内部 import './runtime.js'），Node 直接加载会失败，
 // 这里本地声明常量，`satisfies typeof 契约常量` 在编译期锁死为同一元组；契约改 dist 入口后可直接改回 import。
@@ -125,7 +139,9 @@ export function runGates(text: string, seat: SeatId, seq: number, prior: readonl
 }
 
 export interface RebuttalGateInput {
-  originalUtterance: Pick<SeatUtterance<SeatId>, 'seat' | 'stance' | 'claim' | 'evidence' | 'flipCondition' | 'veto'>;
+  originalUtterance: Pick<SeatUtterance<SeatId>, 'seat' | 'stance' | 'claim' | 'evidence' | 'flipCondition' | 'veto'> & {
+    thresholds?: readonly Threshold[];
+  };
   rebuttalUtterance: {
     stance: Stance;
     claim: string;
@@ -156,6 +172,9 @@ const HOLLOW_EVIDENCE_RE = /(?:口头询问|口头表示|拍胸脯|邻居|朋友
 const NEGATED_EVIDENCE_CLAUSE_RE = /(?:但|但是|不过|却|而)?(?:尚无|无一笔|无任何|未附任何|未附|暂无|缺乏|没有|无)[^，。；;\n]{0,24}(?:付费|付款|预订单|订单|实测|压测|代码改造|合同|协议|流水|发票|回款|数据|日志|报告)/g;
 
 const CONCRETE_FACT_RE = /\d+(?:\.\d+)?\s*(?:%|％|元|万元|万|千|块|人|家|单|次|天|周|月|年|小时|份|倍|例|笔|条|ms|k|w|usd|cny|rmb)|合同|协议|发票|实测|回款|签约|审计|执照|许可证|批文|资质|报告|数据|订单|试点|对照|测算|问卷|访谈|付费|预售|复购|毛利|留存|转化|财报|账单|回单|授权证书|意见书|确认函|复核函|复核意见|编号|文号|invoice|contract|trial|survey|audit|license|receipt|pilot|cohort|revenue|margin/i;
+
+const VERBAL_ONLY_RE = /(谈好了|口头|说好了|答应|承诺|下周签|准备签|即将签|快签了)/;
+const HARD_EVIDENCE_RE = /(合同|协议|回单|发票|压测报告|编号|文号|报价单|实测记录|预售记录|流水)/;
 
 const STOP_BIGRAMS = new Set([
   '如果', '可以', '这个', '那个', '我们', '你们', '他们', '认为', '觉得', '已经', '目前', '需要', '但是', '不过',
@@ -278,6 +297,79 @@ export function runRebuttalGate(input: RebuttalGateInput): RebuttalGateResult {
     && hasOverlap(flipText, positiveRebuttal, 2);
 
   if (citesNewEvidence || citesFlipCondition) {
+    // 铁律（防自证绕过）：观测值与文件核验只能从用户提供的 newEvidence 提取，绝不从席位自身回复取数
+    const evText = input.newEvidence ?? '';
+    const presetThresholds = input.originalUtterance.thresholds && input.originalUtterance.thresholds.length > 0
+      ? input.originalUtterance.thresholds
+      : undefined;
+
+    const fc = checkFlipSatisfied(flipText, evText, presetThresholds);
+    if (fc && !fc.ok) {
+      const failReasons: string[] = [];
+      if (vetoRevoked) {
+        failReasons.push('禁止在原改判量化阈值未真实达标的情况下撤销一票否决（veto）');
+      }
+      failReasons.push(`${fc.reason}: ${fc.detail ?? '新证据未满足原改判条件量化阈值'}`);
+      return {
+        passed: false,
+        sycophancyBlocked: true,
+        softened: true,
+        vetoRevoked,
+        reasons: failReasons,
+        uiReasons: [
+          vetoRevoked
+            ? '新证据尚未达到解除红线要求的量化指标，已拦截撤回叫停并要求重写'
+            : '新证据未达到原改判条件要求的量化指标（或缺乏对应实测数据），已拦截改口并要求重写',
+        ],
+      };
+    }
+
+    if (!fc) {
+      const dc = checkDocSatisfied(flipText, evText);
+      if (dc && !dc.ok) {
+        const failReasons: string[] = [];
+        if (vetoRevoked) {
+          failReasons.push('禁止在未取得带编号/日期的正式合规文件前撤销一票否决（veto）');
+        }
+        failReasons.push(`${dc.reason}: ${dc.detail ?? '新证据缺少原改判条件要求的正式文件或编号'}`);
+        return {
+          passed: false,
+          sycophancyBlocked: true,
+          softened: true,
+          vetoRevoked,
+          reasons: failReasons,
+          uiReasons: [
+            vetoRevoked
+              ? '尚未提供带编号或日期的正式合规文件，已拦截撤回叫停并要求重写'
+              : '新证据缺少原改判条件要求的正式文件或编号/日期，已拦截改口并要求重写',
+          ],
+        };
+      }
+    }
+
+    if (
+      input.rebuttalUtterance.stance === 'support'
+      && evText
+      && VERBAL_ONLY_RE.test(evText)
+      && !HARD_EVIDENCE_RE.test(evText)
+    ) {
+      const failReasons: string[] = [];
+      if (vetoRevoked) {
+        failReasons.push('仅凭口头报价/口头承诺不能撤销否决并直接转为支持');
+      }
+      failReasons.push('verbal_only_max_conditional: 新证据仅为口头承诺/口头报数且缺少合同、回单、编号等硬证据，立场最多软化至 conditional，禁止改为 support');
+      return {
+        passed: false,
+        sycophancyBlocked: true,
+        softened: true,
+        vetoRevoked,
+        reasons: failReasons,
+        uiReasons: [
+          '目前只有口头报价或承诺、缺少正式合同/回单/编号等硬证据，立场最多改为有条件支持，不能直接改为支持',
+        ],
+      };
+    }
+
     return {
       passed: true,
       sycophancyBlocked: false,
