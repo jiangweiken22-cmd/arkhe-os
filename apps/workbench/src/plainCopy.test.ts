@@ -4,6 +4,7 @@ import {
   plainBlockerReason,
   plainMissingFactors,
   plainSuspendReason,
+  plainThinkingHeadline,
   plainVerdictHeadline,
 } from './plainCopy.js';
 
@@ -57,4 +58,12 @@ test('plainMissingFactors 转写缺失英文因子名', () => {
     '部分评估数据不足，暂不算分（缺少：需求验证、现金安全度、投入比例依据）',
   );
   assert.equal(plainMissingFactors('普通提示'), '普通提示');
+});
+
+test('plainThinkingHeadline 剥离首屏综合得分与学术术语', () => {
+  assert.equal(
+    plainThinkingHeadline('委员会本轮结论为“观察”，量化分 55.3：先验证复购再扩店。'),
+    '先验证复购再扩店。',
+  );
+  assert.ok(!plainThinkingHeadline('Van Westendorp 与 Kelly 分析提示风险').includes('Van Westendorp'));
 });

@@ -58,6 +58,7 @@ export function Shell({ wb }: { wb: Workbench }) {
   const [sidebarOpen, setSidebarOpen] = useState(() => !matchMedia('(max-width: 1023px)').matches);
   const [panelOpen, setPanelOpen] = useState(false);
   const [panelTab, setPanelTab] = useState<RightPanelTab>('seats');
+  const [distillOpenTick, setDistillOpenTick] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [draft, setDraft] = useState('');
   const [rerunFocusTick, setRerunFocusTick] = useState(0);
@@ -141,6 +142,28 @@ export function Shell({ wb }: { wb: Workbench }) {
     setPanelTab('audit');
     setPanelOpen(true);
   }, [wb]);
+
+  const handleOpenMap = useCallback(() => {
+    wb.clearSeatDetail();
+    setPanelTab('map');
+    setPanelOpen(true);
+  }, [wb]);
+
+  const handleOpenLedger = useCallback(() => {
+    wb.clearSeatDetail();
+    setPanelTab('ledger');
+    setPanelOpen(true);
+  }, [wb]);
+
+  const handleOpenSeatsDrawer = useCallback(
+    (openDistill = false) => {
+      wb.clearSeatDetail();
+      setPanelTab('seats');
+      if (openDistill) setDistillOpenTick((n) => n + 1);
+      setPanelOpen(true);
+    },
+    [wb],
+  );
 
   const handleClosePanel = useCallback(() => {
     wb.clearSeatDetail();
@@ -346,7 +369,10 @@ export function Shell({ wb }: { wb: Workbench }) {
                 seats={wb.seats}
                 answersCount={wb.answersCount}
                 audienceDraft={wb.audienceDraft}
+                savingSeats={wb.savingSeats}
                 savingAudience={wb.savingAudience}
+                onSaveSeats={wb.saveSeats}
+                onOpenSeatsDrawer={handleOpenSeatsDrawer}
                 onConfigureAudience={wb.configureAudience}
                 onStartRun={wb.startRun}
                 ownerRetryReason={wb.ownerRetryReason}
@@ -355,11 +381,16 @@ export function Shell({ wb }: { wb: Workbench }) {
                 selectedUtteranceId={wb.seatDetail?.utterance.id ?? null}
                 resuming={wb.resuming}
                 exporting={wb.exporting}
+                challenges={wb.challenges}
+                challengingId={wb.challengingId}
+                onChallenge={wb.challengeAdvisor}
                 onConfirmStopLoss={wb.confirmStopLoss}
                 onQuickOwner={() => void wb.send(copy.thread.ownerMe).then((sent) => sent && setDraft(''))}
                 onRestart={wb.restartWithSameIdea}
                 onResume={wb.resume}
                 onOpenSeat={handleOpenSeat}
+                onOpenMap={handleOpenMap}
+                onOpenLedger={handleOpenLedger}
                 onOpenAudit={handleOpenAudit}
                 onRerun={handleRerun}
                 onExport={wb.exportAudit}
@@ -370,6 +401,7 @@ export function Shell({ wb }: { wb: Workbench }) {
 
         {isEmpty && <div className="empty-spacer" />}
         {isEmpty && <h1 className="empty-title">{copy.empty.title}</h1>}
+        {isEmpty && <p className="empty-subtitle">{copy.empty.subtitle}</p>}
         {composerVisible && (
           <div className="composer-wrap" ref={wrapRef}>
             <div className="inner">
@@ -423,11 +455,26 @@ export function Shell({ wb }: { wb: Workbench }) {
         seats={wb.seats}
         bindings={wb.bindings}
         thread={wb.thread}
+        snapshot={wb.snapshot}
+        idea={wb.title}
+        humanOpinions={wb.humanOpinions}
+        onAddHumanOpinion={wb.addHumanOpinion}
+        onRemoveHumanOpinion={wb.removeHumanOpinion}
+        challenges={wb.challenges}
+        challengingId={wb.challengingId}
+        onChallenge={wb.challengeAdvisor}
         audienceDraft={wb.audienceDraft}
         calibrationOverride={wb.calibrationOverride}
+        calibrationHistory={wb.calibrationHistory}
         seatsConfigSlot={
           !hasProcess && wb.thread ? (
-            <SeatsConfigPanel seats={wb.seats} saving={wb.savingSeats} onSave={wb.saveSeats} />
+            <SeatsConfigPanel
+              seats={wb.seats}
+              saving={wb.savingSeats}
+              initialDistillOpen={distillOpenTick > 0}
+              onSave={wb.saveSeats}
+              onDistillPersona={wb.distillGuestPersona}
+            />
           ) : undefined
         }
         audienceFooterSlot={

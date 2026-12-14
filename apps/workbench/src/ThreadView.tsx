@@ -1,10 +1,21 @@
 import { useState } from 'react';
-import type { AudienceDraft, AudienceMode, PersonaSample, SeatSpec } from '@arkhe/shared-contracts';
-import type { StopLossItem, Thread } from './thread';
+import {
+  isGuestSeat,
+  type AudienceDraft,
+  type AudienceMode,
+  type CoreSeat,
+  type PersonaSample,
+  type SeatId,
+  type SeatSpec,
+  type SeatUtterance,
+} from '@arkhe/shared-contracts';
+import type { ProcessItem, StopLossItem, Thread } from './thread';
+import type { ChallengeRecord } from './m18Types';
 import { copy } from './shellCopy';
 import { formatCny } from './format';
 import { AudienceChip } from './AudienceChip';
 import { ProcessCard } from './ProcessCard';
+import { SEAT_PRESETS, type GuestDraft, type SeatPreset } from './SeatsConfigPanel';
 import { VerdictCard } from './VerdictCard';
 import { RichText } from './RichText';
 import { extractStopLoss } from './stopLoss';
@@ -19,7 +30,10 @@ export interface ThreadViewProps {
   seats?: readonly SeatSpec[];
   answersCount?: number;
   audienceDraft?: AudienceDraft | null;
+  savingSeats?: boolean;
   savingAudience?: boolean;
+  onSaveSeats?(payload: { coreFocus: Partial<Record<CoreSeat, string>>; guests: GuestDraft[] }): Promise<boolean>;
+  onOpenSeatsDrawer?(openDistill?: boolean): void;
   onConfigureAudience?(body: {
     mode: AudienceMode;
     draft?: Partial<AudienceDraft>;
@@ -34,22 +48,42 @@ export interface ThreadViewProps {
   selectedUtteranceId: string | null;
   resuming: boolean;
   exporting: boolean;
+  challenges?: Readonly<Record<string, ChallengeRecord[]>>;
+  challengingId?: string | null;
+  onChallenge?(utterance: SeatUtterance<SeatId>, question: string, newEvidence: string): Promise<ChallengeRecord | null>;
   onConfirmStopLoss(amount: number): void;
   onQuickOwner(): void;
   onRestart(): void;
   onResume(): void;
   onOpenSeat(utteranceId: string): void;
+  onOpenMap?(): void;
+  onOpenLedger?(): void;
   onOpenAudit(): void;
   onRerun(): void;
   onExport(): void;
 }
 
+function activePresetId(seats: readonly SeatSpec[]): string {
+  const guests = seats.filter((s) => isGuestSeat(s.id));
+  const hasFocus = seats.some((s) => !isGuestSeat(s.id) && Boolean(s.focus?.trim()));
+  if (guests.length === 0 && !hasFocus) return 'standard';
+  for (const p of SEAT_PRESETS) {
+    if (guests.length === p.guests.length && guests.every((g, i) => g.name === p.guests[i]?.name)) {
+      return p.id;
+    }
+  }
+  return 'custom';
+}
+
 export function ThreadView({
   thread,
-  seats,
+  seats = [],
   answersCount = 0,
   audienceDraft = null,
+  savingSeats = false,
   savingAudience = false,
+  onSaveSeats,
+  onOpenSeatsDrawer,
   onConfigureAudience,
   onStartRun,
   ownerRetryReason,
@@ -58,22 +92,41 @@ export function ThreadView({
   selectedUtteranceId,
   resuming,
   exporting,
+  challenges,
+  challengingId,
+  onChallenge,
   onConfirmStopLoss,
   onQuickOwner,
   onRestart,
   onResume,
   onOpenSeat,
+  onOpenMap,
+  onOpenLedger,
   onOpenAudit,
   onRerun,
   onExport,
 }: ThreadViewProps) {
   const items = thread.items;
-  // 责任人已经答过之后，“我自己”快捷按钮不再留着（mock.html：回答之后只剩那句追问）
   const ownerAnswered = items.some((it) => it.kind === 'user' && it.role === 'owner');
-  const hasProcess = items.some((it) => it.kind === 'process');
+  const processItem = items.find((it): it is ProcessItem => it.kind === 'process') ?? null;
+  const hasProcess = processItem !== null;
   const isBlocked = items.some((it) => it.kind === 'blocked');
-  const showAudienceChip = answersCount >= 1 && !hasProcess && !isBlocked && Boolean(onConfigureAudience);
+  const showPreRunCapsules = answersCount >= 1 && !hasProcess && !isBlocked;
+  const currentPreset = activePresetId(seats);
   const metaLine = (...parts: Array<string | null>) => parts.filter(Boolean).join(' · ');
+
+  const applyQuickPreset = (preset: SeatPreset | 'standard') => {
+    if (!onSaveSeats || savingSeats) return;
+    if (preset === 'standard') {
+      void onSaveSeats({ coreFocus: {}, guests: [] });
+      return;
+    }
+    void onSaveSeats({
+      coreFocus: { ...preset.coreFocus },
+      guests: preset.guests.map((g) => ({ ...g, persona: { ...g.persona } })),
+    });
+  };
+
   return (
     <>
       {items.map((item, i) => {
@@ -118,7 +171,6 @@ export function ThreadView({
           }
           case 'owner_ask': {
             const prev = items[i - 1];
-            // 第一次追问和确认片在同一条总管消息里（design.md §4.4）
             if (!item.retry && prev?.kind === 'stop_loss') return null;
             const retryReason = item.reason ?? ownerRetryReason;
             return (
@@ -151,7 +203,7 @@ export function ThreadView({
                       开始推演
                     </button>
                     {audienceDraft?.mode === 'draft' && (
-                      <span className="meta">请先确认或关闭下方目标人群模拟草稿</span>
+                      <span className="meta">请先确认或关闭下方目标客户探风草稿</span>
                     )}
                   </div>
                 )}
@@ -209,8 +261,15 @@ export function ThreadView({
               <VerdictCard
                 key={item.id}
                 item={item}
+                process={processItem}
+                audience={thread.audience}
                 seats={seats}
+                challenges={challenges}
+                challengingId={challengingId}
+                onChallenge={onChallenge}
                 onOpenSeat={onOpenSeat}
+                onOpenMap={onOpenMap}
+                onOpenLedger={onOpenLedger}
                 onOpenAudit={onOpenAudit}
                 onRerun={onRerun}
                 onExport={onExport}
@@ -218,13 +277,60 @@ export function ThreadView({
               />
             );
           default:
-            // error 条目由 Shell 抽出去当 toast，不在流里占位
             return null;
         }
       })}
-      {showAudienceChip && onConfigureAudience && (
-        <div className="msg bot" key="audience:chip">
-          <AudienceChip draft={audienceDraft} busy={savingAudience} onUpdate={onConfigureAudience} />
+
+      {/* 开跑前极简口语胶囊栏（班子 + 目标客户探风开关，零复杂表单） */}
+      {showPreRunCapsules && (
+        <div className="msg bot prerun-bar" key="prerun:capsules">
+          {onSaveSeats && (
+            <div className="capsule-row" aria-label="顾问班子快捷切换">
+              <span className="capsule-title">顾问班子</span>
+              <button
+                type="button"
+                className={`capsule-btn${currentPreset === 'standard' ? ' on' : ''}`}
+                disabled={savingSeats}
+                onClick={() => applyQuickPreset('standard')}
+              >
+                标准 9 人顾问团
+              </button>
+              {SEAT_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  className={`capsule-btn${currentPreset === preset.id ? ' on' : ''}`}
+                  disabled={savingSeats}
+                  title={preset.desc}
+                  onClick={() => applyQuickPreset(preset)}
+                >
+                  {preset.shortLabel}
+                </button>
+              ))}
+              {onOpenSeatsDrawer && (
+                <>
+                  <button
+                    type="button"
+                    className="capsule-btn ghost-accent"
+                    onClick={() => onOpenSeatsDrawer(true)}
+                  >
+                    + 把队友经验变成顾问
+                  </button>
+                  <button
+                    type="button"
+                    className="rp-link-btn"
+                    onClick={() => onOpenSeatsDrawer(false)}
+                  >
+                    微调关注点 / 自定义顾问
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+
+          {onConfigureAudience && (
+            <AudienceChip draft={audienceDraft} busy={savingAudience} onUpdate={onConfigureAudience} />
+          )}
         </div>
       )}
     </>

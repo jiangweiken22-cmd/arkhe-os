@@ -10,6 +10,7 @@ import {
   type PersonaCard,
   type SeatSpec,
 } from '@arkhe/shared-contracts';
+import type { DistillPersonaResponse, ExtendedPersonaCard } from './m18Types';
 import { seatName } from './shellCopy';
 import { ChevronRightIcon, PlusIcon } from './icons';
 
@@ -18,12 +19,13 @@ export interface GuestDraft {
   slug?: string;
   name: string;
   focus?: string;
-  persona: PersonaCard;
+  persona: ExtendedPersonaCard;
 }
 
 export interface SeatPreset {
   id: string;
   label: string;
+  shortLabel: string;
   desc: string;
   coreFocus: Partial<Record<CoreSeat, string>>;
   guests: GuestDraft[];
@@ -33,6 +35,7 @@ export const SEAT_PRESETS: readonly SeatPreset[] = [
   {
     id: 'pricing',
     label: '新品定价组',
+    shortLabel: '新品定价班子',
     desc: '聚焦定价锚点、毛利安全垫与复购弹性',
     coreFocus: {
       ceo: '重点检验新品定价锚点、客户支付意愿与首月复购率',
@@ -56,6 +59,7 @@ export const SEAT_PRESETS: readonly SeatPreset[] = [
   {
     id: 'fundraising',
     label: '融资谈判组',
+    shortLabel: '融资谈判班子',
     desc: '聚焦增长里程碑、估值逻辑与条款红线',
     coreFocus: {
       ceo: '重点检验核心增长故事与 12 个月里程碑能否经受机构尽调质询',
@@ -79,6 +83,7 @@ export const SEAT_PRESETS: readonly SeatPreset[] = [
   {
     id: 'stop-loss',
     label: '砍业务止损组',
+    shortLabel: '砍业务止损班子',
     desc: '聚焦止损退出成本、现金出血与组织收口',
     coreFocus: {
       cost_analyst: '重点核算立即关停的遣散违约成本与继续拖延 6 个月的现金出血',
@@ -101,7 +106,7 @@ export const SEAT_PRESETS: readonly SeatPreset[] = [
   },
 ];
 
-function emptyPersona(): PersonaCard {
+function emptyPersona(): ExtendedPersonaCard {
   return {
     mentalModel: '',
     heuristics: '',
@@ -115,15 +120,32 @@ function emptyPersona(): PersonaCard {
 export interface SeatsConfigPanelProps {
   seats: readonly SeatSpec[];
   saving: boolean;
+  initialDistillOpen?: boolean;
   onSave(payload: { coreFocus: Partial<Record<CoreSeat, string>>; guests: GuestDraft[] }): Promise<boolean>;
+  onDistillPersona?(name: string, quotes: string): Promise<DistillPersonaResponse>;
 }
 
-export function SeatsConfigPanel({ seats, saving, onSave }: SeatsConfigPanelProps) {
+export function SeatsConfigPanel({
+  seats,
+  saving,
+  initialDistillOpen = false,
+  onSave,
+  onDistillPersona,
+}: SeatsConfigPanelProps) {
   const [coreFocus, setCoreFocus] = useState<Partial<Record<CoreSeat, string>>>({});
   const [guests, setGuests] = useState<GuestDraft[]>([]);
   const [expandedCore, setExpandedCore] = useState<CoreSeat | null>(null);
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [showDistill, setShowDistill] = useState(initialDistillOpen);
+  const [distillName, setDistillName] = useState('');
+  const [distillQuotes, setDistillQuotes] = useState('');
+  const [distilling, setDistilling] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (initialDistillOpen) setShowDistill(true);
+  }, [initialDistillOpen]);
 
   useEffect(() => {
     const nextFocus: Partial<Record<CoreSeat, string>> = {};
@@ -135,7 +157,7 @@ export function SeatsConfigPanel({ seats, saving, onSave }: SeatsConfigPanelProp
           slug: s.id.slice('guest:'.length),
           name: s.name,
           focus: s.focus,
-          persona: s.persona ? { ...s.persona } : emptyPersona(),
+          persona: s.persona ? { ...(s.persona as ExtendedPersonaCard) } : emptyPersona(),
         });
       } else if (s.focus) {
         nextFocus[s.id] = s.focus;
@@ -147,11 +169,52 @@ export function SeatsConfigPanel({ seats, saving, onSave }: SeatsConfigPanelProp
     setError(null);
   }, [seats]);
 
+  const applyStandard = () => {
+    setCoreFocus({});
+    setGuests([]);
+    setDirty(true);
+    setError(null);
+  };
+
   const applyPreset = (preset: SeatPreset) => {
     setCoreFocus({ ...preset.coreFocus });
     setGuests(preset.guests.map((g) => ({ ...g, persona: { ...g.persona } })));
     setDirty(true);
     setError(null);
+  };
+
+  const handleDistill = async () => {
+    if (!onDistillPersona || !distillQuotes.trim()) {
+      setError('请先粘贴一段他平时的判断语录或做事原则');
+      return;
+    }
+    if (guests.length >= MAX_GUEST_SEATS) {
+      setError(`最多添加 ${MAX_GUEST_SEATS} 位列席顾问，请先移除一位再生成`);
+      return;
+    }
+    setDistilling(true);
+    setError(null);
+    try {
+      const res = await onDistillPersona(distillName.trim() || '团队实战顾问', distillQuotes.trim());
+      const personaWithFidelity: ExtendedPersonaCard = {
+        ...res.persona,
+        ...(res.fidelityPct !== undefined ? { fidelityPct: res.fidelityPct } : {}),
+      };
+      setGuests((prev) => [
+        ...prev,
+        {
+          name: res.name,
+          persona: personaWithFidelity,
+        },
+      ]);
+      setDistillName('');
+      setDistillQuotes('');
+      setShowDistill(false);
+      setShowAdvanced(true);
+      setDirty(true);
+    } finally {
+      setDistilling(false);
+    }
   };
 
   const addGuest = () => {
@@ -163,6 +226,7 @@ export function SeatsConfigPanel({ seats, saving, onSave }: SeatsConfigPanelProp
         persona: emptyPersona(),
       },
     ]);
+    setShowAdvanced(true);
     setDirty(true);
     setError(null);
   };
@@ -209,16 +273,26 @@ export function SeatsConfigPanel({ seats, saving, onSave }: SeatsConfigPanelProp
     if (ok) setDirty(false);
   };
 
+  const configuredFocusCount = Object.values(coreFocus).filter((v) => v && v.trim()).length;
+
   return (
     <div className="rp-config">
       <div className="rp-notice">
-        <span className="rp-notice-strong">开跑前可调班子与列席</span>
+        <span className="rp-notice-strong">选一套顺手的顾问班子</span>
         <span className="rp-notice-sep">·</span>
-        <span>核心 9 席固定，最多加 {MAX_GUEST_SEATS} 位列席</span>
+        <span>核心 9 位固定在场，最多再邀 {MAX_GUEST_SEATS} 位列席</span>
       </div>
 
-      <div className="rp-group-title">一键预设模板</div>
+      <div className="rp-group-title">一键切换班子</div>
       <div className="rp-presets">
+        <button
+          type="button"
+          className={`rp-preset-btn${guests.length === 0 && configuredFocusCount === 0 ? ' active' : ''}`}
+          onClick={applyStandard}
+        >
+          <b>标准 9 人顾问团</b>
+          <span>默认均衡视角：商业、成本、财税、法务、技术与人力全覆盖</span>
+        </button>
         {SEAT_PRESETS.map((preset) => (
           <button
             key={preset.id}
@@ -233,153 +307,248 @@ export function SeatsConfigPanel({ seats, saving, onSave }: SeatsConfigPanelProp
         ))}
       </div>
 
-      <div className="rp-group-title rp-group-guest">核心 9 席（可选本场关注重点）</div>
-      <div className="rp-core-config">
-        {CORE_SEATS.map((id) => {
-          const isOpen = expandedCore === id;
-          const focusVal = coreFocus[id] ?? '';
-          return (
-            <div key={id} className="rp-core-item">
-              <button
-                type="button"
-                className="rp-core-head"
-                aria-expanded={isOpen}
-                onClick={() => setExpandedCore(isOpen ? null : id)}
-              >
-                <span className={`rp-chev${isOpen ? ' open' : ''}`}>
-                  <ChevronRightIcon />
-                </span>
-                <span className="rp-core-name">{seatName(id, seats)}</span>
-                <span className="meta">{focusVal.trim() ? '已设重点' : '默认'}</span>
-              </button>
-              {isOpen && (
-                <div className="rp-core-body">
-                  <textarea
-                    rows={2}
-                    maxLength={MAX_SEAT_FOCUS_LEN}
-                    placeholder="可选：填写本场希望该席位重点核查的问题（≤ 200 字）"
-                    value={focusVal}
-                    onChange={(e) => {
-                      setCoreFocus((prev) => ({ ...prev, [id]: e.target.value }));
-                      setDirty(true);
-                    }}
-                  />
-                  <div className="meta num rp-char-count">
-                    {focusVal.length} / {MAX_SEAT_FOCUS_LEN}
-                  </div>
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
-
-      <div className="rp-guest-head">
-        <span className="rp-group-title">列席顾问（{guests.length}/{MAX_GUEST_SEATS}）</span>
-        <button
-          type="button"
-          className="btn ghost rp-btn-sm"
-          onClick={addGuest}
-          disabled={guests.length >= MAX_GUEST_SEATS}
-        >
-          <PlusIcon width={13} height={13} />
-          加一位列席顾问
-        </button>
-      </div>
-
-      {guests.length === 0 ? (
-        <div className="meta rp-empty-guests">当前无列席顾问（仅核心 9 席参会，列席无一票否决权）。</div>
-      ) : (
-        <div className="rp-guest-cards">
-          {guests.map((g, idx) => {
-            const totalLen = personaTextLength(g.persona);
-            const over = totalLen > MAX_PERSONA_TOTAL_LEN;
-            return (
-              <div key={g.id ?? `new-${idx}`} className="rp-guest-card">
-                <div className="rp-guest-top">
-                  <input
-                    type="text"
-                    className="rp-input"
-                    maxLength={60}
-                    aria-label={`列席顾问 ${idx + 1} 显示名`}
-                    placeholder="列席显示名（如：消费品定价专家）"
-                    value={g.name}
-                    onChange={(e) => updateGuest(idx, { name: e.target.value })}
-                  />
-                  <button type="button" className="rp-link-btn" onClick={() => removeGuest(idx)}>
-                    移除
-                  </button>
-                </div>
-
-                <label className="rp-check-row">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(g.persona.simulatedDisclaimer)}
-                    onChange={(e) => updateGuestPersona(idx, { simulatedDisclaimer: e.target.checked })}
-                  />
-                  <span>外部人物风格模拟</span>
-                  {g.persona.simulatedDisclaimer && <span className="rp-disclaimer-tag">风格模拟，非本人观点</span>}
-                </label>
-
-                <div className="rp-persona-fields">
-                  <label>
-                    <span>心智模型</span>
-                    <input
-                      type="text"
-                      className="rp-input"
-                      placeholder="看问题的底层框架"
-                      value={g.persona.mentalModel}
-                      onChange={(e) => updateGuestPersona(idx, { mentalModel: e.target.value })}
-                    />
-                  </label>
-                  <label>
-                    <span>决策启发式</span>
-                    <input
-                      type="text"
-                      className="rp-input"
-                      placeholder="常用判断与验证手法"
-                      value={g.persona.heuristics}
-                      onChange={(e) => updateGuestPersona(idx, { heuristics: e.target.value })}
-                    />
-                  </label>
-                  <label>
-                    <span>底线</span>
-                    <input
-                      type="text"
-                      className="rp-input"
-                      placeholder="绝不妥协的原则"
-                      value={g.persona.redLines}
-                      onChange={(e) => updateGuestPersona(idx, { redLines: e.target.value })}
-                    />
-                  </label>
-                  <label>
-                    <span>表达方式</span>
-                    <input
-                      type="text"
-                      className="rp-input"
-                      placeholder="沟通口吻与偏好"
-                      value={g.persona.tone}
-                      onChange={(e) => updateGuestPersona(idx, { tone: e.target.value })}
-                    />
-                  </label>
-                  <label>
-                    <span>盲区</span>
-                    <input
-                      type="text"
-                      className="rp-input"
-                      placeholder="容易忽略的视角"
-                      value={g.persona.blindSpots}
-                      onChange={(e) => updateGuestPersona(idx, { blindSpots: e.target.value })}
-                    />
-                  </label>
-                </div>
-                <div className={`meta num rp-char-count${over ? ' neg' : ''}`}>
-                  人设总长 {totalLen} / {MAX_PERSONA_TOTAL_LEN}
-                </div>
+      {/* 三步引导：把团队真人蒸馏成顾问 */}
+      {onDistillPersona && (
+        <div className="rp-distill-section">
+          <button
+            type="button"
+            className="btn ghost rp-distill-toggle"
+            aria-expanded={showDistill}
+            onClick={() => setShowDistill((v) => !v)}
+          >
+            <PlusIcon width={13} height={13} />
+            <span>把团队真人蒸馏成顾问</span>
+          </button>
+          {showDistill && (
+            <div className="rp-distill-box">
+              <div className="meta">贴几句你队友/合伙人平时的口头禅或判断原则，自动提炼成顾问卡：</div>
+              <input
+                type="text"
+                className="rp-input"
+                maxLength={40}
+                placeholder="1. 他是谁？（如：销售总监老王 / 合伙人阿明）"
+                value={distillName}
+                onChange={(e) => setDistillName(e.target.value)}
+              />
+              <textarea
+                className="aud-import-area"
+                rows={3}
+                placeholder="2. 贴几句他平时拍板或泼冷水的原话、做事底线…"
+                value={distillQuotes}
+                onChange={(e) => setDistillQuotes(e.target.value)}
+              />
+              <div className="row">
+                <button
+                  type="button"
+                  className="btn primary rp-btn-sm"
+                  disabled={distilling || !distillQuotes.trim()}
+                  onClick={() => void handleDistill()}
+                >
+                  {distilling ? '提炼中…' : '3. 一键生成顾问卡草稿'}
+                </button>
+                <button type="button" className="btn ghost rp-btn-sm" onClick={() => setShowDistill(false)}>
+                  收起
+                </button>
               </div>
-            );
-          })}
+            </div>
+          )}
         </div>
+      )}
+
+      {/* 当前已选列席摘要 */}
+      {guests.length > 0 && !showAdvanced && (
+        <div className="rp-guest-summary">
+          <div className="rp-group-title">已邀列席（{guests.length}/{MAX_GUEST_SEATS}）</div>
+          {guests.map((g, idx) => (
+            <div key={g.id ?? `sum-${idx}`} className="rp-guest-pill-row">
+              <span>
+                <b>{g.name}</b>
+                {g.persona.fidelityPct !== undefined && (
+                  <span className="rp-fidelity-tag num">与本人一致率 {g.persona.fidelityPct}%</span>
+                )}
+              </span>
+              <button type="button" className="rp-link-btn" onClick={() => removeGuest(idx)}>
+                移除
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* 渐进披露：默认折叠复杂的 9 席关注点与自定义表单 */}
+      <button
+        type="button"
+        className="flip-toggle rp-adv-toggle"
+        aria-expanded={showAdvanced}
+        onClick={() => setShowAdvanced((v) => !v)}
+      >
+        <span>
+          微调关注点 / 自定义顾问
+          {configuredFocusCount > 0 || guests.length > 0
+            ? `（已设 ${configuredFocusCount} 项重点 · ${guests.length} 位列席）`
+            : '（可选）'}
+        </span>
+        <span className="chev">
+          <ChevronRightIcon />
+        </span>
+      </button>
+
+      {showAdvanced && (
+        <>
+          <div className="rp-group-title rp-group-guest">核心 9 位（可选本场重点关注）</div>
+          <div className="rp-core-config">
+            {CORE_SEATS.map((id) => {
+              const isOpen = expandedCore === id;
+              const focusVal = coreFocus[id] ?? '';
+              return (
+                <div key={id} className="rp-core-item">
+                  <button
+                    type="button"
+                    className="rp-core-head"
+                    aria-expanded={isOpen}
+                    onClick={() => setExpandedCore(isOpen ? null : id)}
+                  >
+                    <span className={`rp-chev${isOpen ? ' open' : ''}`}>
+                      <ChevronRightIcon />
+                    </span>
+                    <span className="rp-core-name">{seatName(id, seats)}</span>
+                    <span className="meta">{focusVal.trim() ? '已设重点' : '默认'}</span>
+                  </button>
+                  {isOpen && (
+                    <div className="rp-core-body">
+                      <textarea
+                        rows={2}
+                        maxLength={MAX_SEAT_FOCUS_LEN}
+                        placeholder="可选：写一句本场最希望这位顾问帮你盯住的问题（≤ 200 字）"
+                        value={focusVal}
+                        onChange={(e) => {
+                          setCoreFocus((prev) => ({ ...prev, [id]: e.target.value }));
+                          setDirty(true);
+                        }}
+                      />
+                      <div className="meta num rp-char-count">
+                        {focusVal.length} / {MAX_SEAT_FOCUS_LEN}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="rp-guest-head">
+            <span className="rp-group-title">列席顾问（{guests.length}/{MAX_GUEST_SEATS}）</span>
+            <button
+              type="button"
+              className="btn ghost rp-btn-sm"
+              onClick={addGuest}
+              disabled={guests.length >= MAX_GUEST_SEATS}
+            >
+              <PlusIcon width={13} height={13} />
+              手动加一位
+            </button>
+          </div>
+
+          {guests.length === 0 ? (
+            <div className="meta rp-empty-guests">当前无列席顾问（仅核心 9 位参会，列席不设一票叫停权）。</div>
+          ) : (
+            <div className="rp-guest-cards">
+              {guests.map((g, idx) => {
+                const totalLen = personaTextLength(g.persona);
+                const over = totalLen > MAX_PERSONA_TOTAL_LEN;
+                return (
+                  <div key={g.id ?? `new-${idx}`} className="rp-guest-card">
+                    <div className="rp-guest-top">
+                      <input
+                        type="text"
+                        className="rp-input"
+                        maxLength={60}
+                        aria-label={`列席顾问 ${idx + 1} 显示名`}
+                        placeholder="列席显示名（如：消费品定价专家）"
+                        value={g.name}
+                        onChange={(e) => updateGuest(idx, { name: e.target.value })}
+                      />
+                      <button type="button" className="rp-link-btn" onClick={() => removeGuest(idx)}>
+                        移除
+                      </button>
+                    </div>
+
+                    <div className="row">
+                      <label className="rp-check-row">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(g.persona.simulatedDisclaimer)}
+                          onChange={(e) => updateGuestPersona(idx, { simulatedDisclaimer: e.target.checked })}
+                        />
+                        <span>外部人物风格模拟</span>
+                        {g.persona.simulatedDisclaimer && <span className="rp-disclaimer-tag">风格模拟，非本人观点</span>}
+                      </label>
+                      {g.persona.fidelityPct !== undefined && (
+                        <span className="rp-fidelity-tag num">与本人一致率 {g.persona.fidelityPct}%</span>
+                      )}
+                    </div>
+
+                    <div className="rp-persona-fields">
+                      <label>
+                        <span>看问题角度</span>
+                        <input
+                          type="text"
+                          className="rp-input"
+                          placeholder="平时怎么看一个生意或决定"
+                          value={g.persona.mentalModel}
+                          onChange={(e) => updateGuestPersona(idx, { mentalModel: e.target.value })}
+                        />
+                      </label>
+                      <label>
+                        <span>常用经验</span>
+                        <input
+                          type="text"
+                          className="rp-input"
+                          placeholder="平时常用的判断和试水手法"
+                          value={g.persona.heuristics}
+                          onChange={(e) => updateGuestPersona(idx, { heuristics: e.target.value })}
+                        />
+                      </label>
+                      <label>
+                        <span>绝不妥协</span>
+                        <input
+                          type="text"
+                          className="rp-input"
+                          placeholder="碰了就反对的底线"
+                          value={g.persona.redLines}
+                          onChange={(e) => updateGuestPersona(idx, { redLines: e.target.value })}
+                        />
+                      </label>
+                      <label>
+                        <span>说话风格</span>
+                        <input
+                          type="text"
+                          className="rp-input"
+                          placeholder="沟通口吻与偏好"
+                          value={g.persona.tone}
+                          onChange={(e) => updateGuestPersona(idx, { tone: e.target.value })}
+                        />
+                      </label>
+                      <label>
+                        <span>容易忽略</span>
+                        <input
+                          type="text"
+                          className="rp-input"
+                          placeholder="可能带有的盲区视角"
+                          value={g.persona.blindSpots}
+                          onChange={(e) => updateGuestPersona(idx, { blindSpots: e.target.value })}
+                        />
+                      </label>
+                    </div>
+                    <div className={`meta num rp-char-count${over ? ' neg' : ''}`}>
+                      人设总长 {totalLen} / {MAX_PERSONA_TOTAL_LEN}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </>
       )}
 
       {error && <div className="rp-error">{error}</div>}

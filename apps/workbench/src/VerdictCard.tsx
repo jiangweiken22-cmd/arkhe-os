@@ -1,16 +1,26 @@
 import { useState } from 'react';
-import type { SeatId, SeatSpec } from '@arkhe/shared-contracts';
-import type { VerdictItem } from './thread';
+import type { AudiencePanelSummary, SeatId, SeatSpec, SeatUtterance } from '@arkhe/shared-contracts';
+import type { ProcessItem, VerdictItem } from './thread';
+import type { ChallengeRecord } from './m18Types';
+import { derive48hAction } from './decisionMap';
 import { copy, seatName } from './shellCopy';
 import { formatCny, formatMonthDay } from './format';
 import { ChevronRightIcon } from './icons';
 import { RichText } from './RichText';
-import { plainVerdictHeadline } from './plainCopy';
+import { plainThinkingHeadline } from './plainCopy';
+import { ChallengePanel } from './ChallengePanel';
 
 export interface VerdictCardProps {
   item: VerdictItem;
+  process?: ProcessItem | null;
+  audience?: AudiencePanelSummary | null;
   seats?: readonly SeatSpec[];
+  challenges?: Readonly<Record<string, ChallengeRecord[]>>;
+  challengingId?: string | null;
+  onChallenge?(utterance: SeatUtterance<SeatId>, question: string, newEvidence: string): Promise<ChallengeRecord | null>;
   onOpenSeat(utteranceId: string): void;
+  onOpenMap?(): void;
+  onOpenLedger?(): void;
   onOpenAudit(): void;
   /** 页脚“换个前提再推一次”：预填输入框，光标放末尾（design.md §4.6） */
   onRerun(): void;
@@ -30,117 +40,224 @@ function Ref({ ids, n, seats, onOpenSeat }: { ids: string[]; n: number; seats?: 
   );
 }
 
-function Numbers({ item }: { item: VerdictItem }) {
-  if (item.verdict === 'blocked') return <div className="nums-none">{copy.verdict.noScoreBlocked}</div>;
-  if (item.score === null || item.investPct === null || item.investCny === null) {
-    return <div className="nums-none">{copy.verdict.noScore}</div>;
-  }
-  return (
-    <div className="nums">
-      <div>
-        <div className="n-label">{copy.verdict.score}</div>
-        <div className="n-val num">
-          {item.score}
-          <small>/ 100</small>
-        </div>
-      </div>
-      <div>
-        <div className="n-label">{copy.verdict.stopLoss}</div>
-        <div className="n-val num">{formatCny(item.stopLossCny)}</div>
-      </div>
-      <div className="kelly">
-        <div className="n-label">{copy.verdict.allocation}</div>
-        <div className="n-val num">{item.investPct}%</div>
-        <div className="n-sub num">{copy.verdict.allocationAmount(formatCny(item.investCny))}</div>
-      </div>
-    </div>
-  );
-}
-
-export function VerdictCard({ item, seats, onOpenSeat, onOpenAudit, onRerun, onExport, exporting }: VerdictCardProps) {
+/**
+ * M1.8 去分心化裁决卡（重点不在评分，而在打开思考空间）：
+ * 1. 首屏置顶三大思考模块：核心交锋与最大分歧 / 48小时最小验证行动卡 / 什么情况下结论会反转；
+ * 2. 原综合得分、建议投入比例、三态现金数字全部下沉至右侧栏「账本」与「审计」；
+ * 3. 不同意见席位旁内嵌「追问这位顾问」反滑跪交锋入口。
+ */
+export function VerdictCard({
+  item,
+  process,
+  audience,
+  seats,
+  challenges = {},
+  challengingId = null,
+  onChallenge,
+  onOpenSeat,
+  onOpenMap,
+  onOpenLedger,
+  onOpenAudit,
+  onRerun,
+  onExport,
+  exporting,
+}: VerdictCardProps) {
   const [expanded, setExpanded] = useState(false);
-  const [flipsOpen, setFlipsOpen] = useState(false);
+  const [allFlipsOpen, setAllFlipsOpen] = useState(false);
+
   const blocked = item.verdict === 'blocked';
   const veto = item.veto;
   const rest = item.audit.conclusion.slice(4);
   const shown = expanded ? [...item.reasons, ...rest] : item.reasons;
   const headline =
-    blocked && veto ? copy.verdict.blockedWhy(seatName(veto.seat, seats), veto.reason) : plainVerdictHeadline(item.headline);
-  const flipSeats = new Set(item.flips.map((f) => f.seat)).size;
+    blocked && veto
+      ? copy.verdict.blockedWhy(seatName(veto.seat, seats), veto.reason)
+      : plainThinkingHeadline(item.headline);
+
+  const utterancesById = new Map<string, SeatUtterance<SeatId>>();
+  if (process) {
+    for (const entry of process.entries) {
+      if (entry.type === 'seat' && entry.utterance) {
+        utterancesById.set(entry.utterance.id, entry.utterance);
+      }
+    }
+  }
+
+  const action48h = derive48hAction(item, audience, seats);
+  const topFlips = item.flips.slice(0, 4);
+  const extraFlips = item.flips.slice(4);
+  const hasCashflow = item.order.cashflow != null;
 
   return (
     <article className={`card verdict${blocked ? ' blocked' : ''}`}>
+      {/* 顶行：清晰的大白话方向建议（不放分心大号分数） */}
       <div className="v-line">
         <span className={`v-word v-${item.verdict}`}>{copy.verdict.names[item.verdict]}</span>
-        <span className="v-why">
-          <RichText text={headline} />
-        </span>
+        {headline && (
+          <span className="v-why">
+            <RichText text={headline} />
+          </span>
+        )}
       </div>
+
       {blocked && veto && (
         <div className="veto-box">
-          <b>{seatName(veto.seat, seats)}</b>：<RichText text={veto.reason} />
+          <b>{seatName(veto.seat, seats)} 一票叫停</b>：<RichText text={veto.reason} />
         </div>
       )}
 
-      {(shown.length > 0 || rest.length > 0) && (
-        <div className="reason">
-          {shown.map((sentence, i) => (
-            <p key={i}>
-              <RichText text={sentence.sentence} />
-              <Ref ids={sentence.utteranceIds} n={i + 1} seats={seats} onOpenSeat={onOpenSeat} />
-            </p>
-          ))}
-          {rest.length > 0 && (
-            <button className="more" onClick={() => setExpanded((e) => !e)}>
-              {expanded ? copy.verdict.less : copy.verdict.more(rest.length)}
+      {/* 模块 1 · 核心交锋与最大分歧 */}
+      <section className="v-section" aria-label="核心交锋与最大分歧">
+        <div className="v-section-head">
+          <h3 className="h">核心交锋与最大分歧</h3>
+          <span className="meta">点击角标或观点直达顾问原话</span>
+        </div>
+        <div className="v-clash-grid">
+          <div className="v-clash-col pro">
+            <div className="v-col-label pro">主张推进的理由</div>
+            {shown.length > 0 ? (
+              <div className="reason">
+                {shown.map((sentence, i) => (
+                  <p key={i}>
+                    <RichText text={sentence.sentence} />
+                    <Ref ids={sentence.utteranceIds} n={i + 1} seats={seats} onOpenSeat={onOpenSeat} />
+                  </p>
+                ))}
+                {rest.length > 0 && (
+                  <button type="button" className="more" onClick={() => setExpanded((e) => !e)}>
+                    {expanded ? copy.verdict.less : copy.verdict.more(rest.length)}
+                  </button>
+                )}
+              </div>
+            ) : (
+              <p className="meta">顾问团未给出明确推进理由，建议先解决右侧顾虑。</p>
+            )}
+          </div>
+
+          <div className="v-clash-col con">
+            <div className="v-col-label con">泼冷水与不同意见</div>
+            <div className="dissent v-dissent-box">
+              {item.dissents.length === 0 ? (
+                <p>{copy.verdict.noDissents}</p>
+              ) : (
+                item.dissents.slice(0, 3).map((d) => {
+                  const u = utterancesById.get(d.utteranceId);
+                  return (
+                    <div className="v-dissent-item" key={d.utteranceId}>
+                      <button type="button" className="dissent-btn" onClick={() => onOpenSeat(d.utteranceId)}>
+                        <b>{seatName(d.seat, seats)}</b>：<RichText text={d.claim} />
+                      </button>
+                      {u && onChallenge && (
+                        <ChallengePanel
+                          utterance={u}
+                          seats={seats}
+                          history={challenges[u.id] ?? []}
+                          busy={challengingId === u.id}
+                          compact
+                          onSubmit={onChallenge}
+                        />
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* 模块 2 · 接下来 48 小时最该先验证的一件事 */}
+      <section className="v-section v-action-48h" aria-label="接下来 48 小时最该先验证的一件事">
+        <div className="v-section-head">
+          <h3 className="h">接下来 48 小时最该先验证的一件事</h3>
+          {action48h.sourceUtteranceId && (
+            <button
+              type="button"
+              className="rp-link-btn"
+              onClick={() => onOpenSeat(action48h.sourceUtteranceId!)}
+            >
+              查看依据原话
             </button>
           )}
         </div>
-      )}
+        <dl className="v-48h-list">
+          <div>
+            <dt>要验证的核心假设</dt>
+            <dd><RichText text={action48h.hypothesis} /></dd>
+          </div>
+          <div>
+            <dt>最低成本怎么测</dt>
+            <dd><RichText text={action48h.minimalTest} /></dd>
+          </div>
+          <div>
+            <dt>看到什么结果才算过关</dt>
+            <dd><RichText text={action48h.passSignal} /></dd>
+          </div>
+        </dl>
+      </section>
 
-      <Numbers item={item} />
-
-      <h3 className="h">{copy.verdict.dissents}</h3>
-      <div className="dissent">
-        {item.dissents.length === 0
-          ? copy.verdict.noDissents
-          : item.dissents.slice(0, 2).map((d) => (
-              <p key={d.utteranceId}>
-                <button type="button" className="dissent-btn" onClick={() => onOpenSeat(d.utteranceId)}>
-                  <b>{seatName(d.seat, seats)}</b>：<RichText text={d.claim} />
-                </button>
-              </p>
-            ))}
-      </div>
-
-      <button className="flip-toggle" aria-expanded={flipsOpen} onClick={() => setFlipsOpen((o) => !o)}>
-        <span>{copy.verdict.flips(flipSeats)}</span>
-        <span className="chev">
-          <ChevronRightIcon />
-        </span>
-      </button>
-      {flipsOpen && (
-        <div className="flips">
-          {item.flips.map((f, i) => (
-            <div className="dissent" key={`${f.utteranceId}:${i}`}>
-              <b>{seatName(f.seat, seats)}</b>：<RichText text={f.condition} />
-            </div>
-          ))}
+      {/* 模块 3 · 什么情况下结论会反转（首屏直显 2–4 条关键翻转条件） */}
+      <section className="v-section" aria-label="什么情况下结论会反转">
+        <div className="v-section-head">
+          <h3 className="h">什么情况下结论会反转</h3>
+          <span className="meta num">{item.flips.length} 条关键条件</span>
         </div>
-      )}
+        {topFlips.length === 0 ? (
+          <div className="meta">顾问暂未列出具体反转条件。</div>
+        ) : (
+          <div className="v-flips-list">
+            {(allFlipsOpen ? item.flips : topFlips).map((f, i) => (
+              <button
+                type="button"
+                className="v-flip-row"
+                key={`${f.utteranceId}:${i}`}
+                onClick={() => onOpenSeat(f.utteranceId)}
+              >
+                <b>{seatName(f.seat, seats)}</b>
+                <span><RichText text={f.condition} /></span>
+              </button>
+            ))}
+          </div>
+        )}
+        {extraFlips.length > 0 && (
+          <button
+            type="button"
+            className="flip-toggle"
+            aria-expanded={allFlipsOpen}
+            onClick={() => setAllFlipsOpen((o) => !o)}
+          >
+            <span>{allFlipsOpen ? '收起其余条件' : `展开其余 ${extraFlips.length} 条反转条件`}</span>
+            <span className="chev">
+              <ChevronRightIcon />
+            </span>
+          </button>
+        )}
+      </section>
 
+      {/* 页脚：负责人、止损上限与快捷动作按钮 */}
       <div className="v-foot">
-        <span className="who">
-          {copy.verdict.owner(item.owner)} · {copy.verdict.review(formatMonthDay(item.reviewDates.t30), formatMonthDay(item.reviewDates.t90))}
+        <span className="who num">
+          {copy.verdict.owner(item.owner)} · 止损上限 {formatCny(item.stopLossCny)} ·{' '}
+          {copy.verdict.review(formatMonthDay(item.reviewDates.t30), formatMonthDay(item.reviewDates.t90))}
         </span>
         <div className="row">
-          <button className="btn ghost" onClick={onOpenAudit}>
+          {onOpenMap && (
+            <button type="button" className="btn ghost" onClick={onOpenMap}>
+              查看决策脑图
+            </button>
+          )}
+          {hasCashflow && onOpenLedger && (
+            <button type="button" className="btn ghost" onClick={onOpenLedger}>
+              拨动财务沙盘
+            </button>
+          )}
+          <button type="button" className="btn ghost" onClick={onOpenAudit}>
             {copy.verdict.fullAudit}
           </button>
-          <button className="btn ghost" onClick={onRerun}>
+          <button type="button" className="btn ghost" onClick={onRerun}>
             {copy.verdict.rerun}
           </button>
-          <button className="btn ghost" onClick={onExport} disabled={exporting}>
+          <button type="button" className="btn ghost" onClick={onExport} disabled={exporting}>
             {exporting ? copy.verdict.exporting : copy.verdict.export}
           </button>
         </div>

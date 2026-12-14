@@ -27,6 +27,38 @@ export function cumulative12(monthly: readonly number[]): number[] {
   return out;
 }
 
+function scaleMonthlyNet(value: number, revenueDeltaPct: number, costDeltaPct: number): number {
+  if (!Number.isFinite(value) || value === 0) return 0;
+  if (revenueDeltaPct === 0 && costDeltaPct === 0) return value;
+  const rev = revenueDeltaPct / 100;
+  const cost = costDeltaPct / 100;
+  if (value > 0) {
+    // 正向净现金月份：收入变化直接缩放净流入，成本超出按 0.5 弹性压缩净流入（斜率严格 > 0，保证三态曲线绝不交叉）
+    return Math.round(value * (1 + rev - 0.5 * cost));
+  }
+  // 负向净现金（投入/烧钱）月份：成本超出放大亏损，收入波动按 0.35 弹性缓解/加剧净流出
+  return Math.round(value * (1 + cost - 0.35 * rev));
+}
+
+/**
+ * 财务账本「What-If 假设滑块沙盘」纯函数重算：
+ * revenueDeltaPct ∈ [-40, +40]，costDeltaPct ∈ [-30, +30]。
+ * 当两个滑块均为 0 时原样返回基准数据，确保 100% 兼容原始账本断言。
+ */
+export function applyWhatIfCashflow(
+  cf: CashflowProjection,
+  revenueDeltaPct: number,
+  costDeltaPct: number,
+): CashflowProjection {
+  if (revenueDeltaPct === 0 && costDeltaPct === 0) return cf;
+  return {
+    ...cf,
+    optimistic: cf.optimistic.map((v) => scaleMonthlyNet(v, revenueDeltaPct, costDeltaPct)),
+    base: cf.base.map((v) => scaleMonthlyNet(v, revenueDeltaPct, costDeltaPct)),
+    pessimistic: cf.pessimistic.map((v) => scaleMonthlyNet(v, revenueDeltaPct, costDeltaPct)),
+  };
+}
+
 export function computeCashflowSummary(cf: CashflowProjection): CashflowSummary {
   const cumOptimistic = cumulative12(cf.optimistic);
   const cumBase = cumulative12(cf.base);

@@ -20,8 +20,21 @@ const FACTOR_LABELS: Record<string, string> = {
 export function plainVerdictHeadline(text: string): string {
   return text
     .replace(/委员会本轮结论[是为]/g, '本轮评估建议')
+    .replace(/量化裁决/g, '综合评估')
+    .replace(/四字段契约/g, '完整依据')
+    .replace(/回音室门禁/g, '观点雷同重审')
+    .replace(/Van Westendorp/gi, '划算价格带')
+    .replace(/\b(?:Brier|Jaccard|Kelly|SSR)\b/gi, '参考指标')
     .replace(/[，,]?\s*[（(]\s*量化分\s*(\d+(?:\.\d+)?)\s*分?\s*[）)]/g, '（综合得分 $1）')
     .replace(/[，,]?\s*量化分\s*(\d+(?:\.\d+)?)\s*分?/g, '（综合得分 $1）');
+}
+
+/** 裁决卡首屏去分数化摘要：把首屏分心的括号得分片段剥离，让用户先看思考逻辑与分歧。 */
+export function plainThinkingHeadline(text: string): string {
+  return plainVerdictHeadline(text)
+    .replace(/[（(]\s*综合得分\s*\d+(?:\.\d+)?\s*分?\s*[）)]/g, '')
+    .replace(/本轮评估建议[“「"]?(?:可以做|先小规模试|先观望|观察|放行|小步试点|不建议做|归档)[”」"]?[：:，,]?\s*/g, '')
+    .trim();
 }
 
 /** Grill 阻断原因 / 责任人重问提示：将服务端硬门禁术语转成白话。 */

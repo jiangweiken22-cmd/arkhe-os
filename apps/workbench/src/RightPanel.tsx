@@ -1,9 +1,8 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import {
   CORE_SEATS,
   isGuestSeat,
   type AudienceDraft,
-  type AudiencePanelSummary,
   type CashflowProjection,
   type ModelChannelBinding,
   type PurchaseIntent,
@@ -12,14 +11,27 @@ import {
   type SeatUtterance,
 } from '@arkhe/shared-contracts';
 import type { NoteEntry, ProcessItem, SeatEntry, Thread, VerdictItem } from './thread';
-import { computeCashflowSummary, formatAxisCny } from './cashflow';
+import type {
+  CalibrationHistoryPoint,
+  ChallengeRecord,
+  DecisionDimensionId,
+  ExtendedAudiencePanelSummary,
+  ExtendedPersonaCard,
+  ExtendedSessionSnapshot,
+  HumanOpinion,
+  HumanStance,
+} from './m18Types';
+import { applyWhatIfCashflow, computeCashflowSummary, formatAxisCny } from './cashflow';
+import { buildClientDecisionMap } from './decisionMap';
 import { copy, regimeName, seatName } from './shellCopy';
 import { formatCny, formatMonthDay, formatMonthDayOf, formatSeconds } from './format';
 import { toServerSeatModels } from './seatModels';
 import { ChevronLeftIcon, CloseIcon } from './icons';
 import { RichText } from './RichText';
+import { ChallengePanel } from './ChallengePanel';
+import { DecisionMapTab } from './DecisionMapTab';
 
-export type RightPanelTab = 'seats' | 'ledger' | 'audience' | 'audit';
+export type RightPanelTab = 'seats' | 'map' | 'ledger' | 'audience' | 'audit';
 
 export interface SeatDetailView {
   kind: 'seat';
@@ -45,15 +57,30 @@ export interface RightPanelProps {
   seats: readonly SeatSpec[];
   bindings: readonly ModelChannelBinding[];
   thread: Thread | null;
+  snapshot?: ExtendedSessionSnapshot | null;
+  idea?: string;
+  humanOpinions?: readonly HumanOpinion[];
+  onAddHumanOpinion?(payload: {
+    author: string;
+    stance: HumanStance;
+    note: string;
+    dimension?: DecisionDimensionId | 'overall';
+  }): Promise<boolean>;
+  onRemoveHumanOpinion?(id: string): void;
+  challenges?: Readonly<Record<string, ChallengeRecord[]>>;
+  challengingId?: string | null;
+  onChallenge?(utterance: SeatUtterance<SeatId>, question: string, newEvidence: string): Promise<ChallengeRecord | null>;
   audienceDraft?: AudienceDraft | null;
   calibrationOverride?: { k: number; n: number } | null;
-  /** Commit 3 可选扩展：未开跑班子配置或校准入口 */
+  calibrationHistory?: readonly CalibrationHistoryPoint[];
+  /** 开跑前班子配置或校准入口 */
   seatsConfigSlot?: ReactNode;
   audienceFooterSlot?: ReactNode;
 }
 
 const TAB_LABELS: Record<RightPanelTab, string> = {
   seats: '席位',
+  map: '脑图',
   ledger: '账本',
   audience: '人群',
   audit: '审计',
@@ -82,8 +109,11 @@ const CREDIBILITY_LABELS = {
 export function getAvailableTabs(thread: Thread | null): RightPanelTab[] {
   if (!thread) return [];
   const verdict = thread.items.find((i): i is VerdictItem => i.kind === 'verdict');
+  const process = thread.items.find((i): i is ProcessItem => i.kind === 'process');
+  const hasUtterance = Boolean(process?.entries.some((e) => e.type === 'seat' && e.utterance !== null));
   const audience = thread.audience ?? verdict?.order.audience ?? null;
   const tabs: RightPanelTab[] = ['seats'];
+  if (hasUtterance || verdict != null) tabs.push('map');
   if (verdict?.order.cashflow != null) tabs.push('ledger');
   if (audience != null) tabs.push('audience');
   if (verdict != null) tabs.push('audit');
@@ -104,15 +134,24 @@ export function RightPanel({
   seats,
   bindings,
   thread,
+  snapshot = null,
+  idea = '',
+  humanOpinions = [],
+  onAddHumanOpinion,
+  onRemoveHumanOpinion,
+  challenges = {},
+  challengingId = null,
+  onChallenge,
   audienceDraft,
   calibrationOverride,
+  calibrationHistory = [],
   seatsConfigSlot,
   audienceFooterSlot,
 }: RightPanelProps) {
   const verdict = thread?.items.find((i): i is VerdictItem => i.kind === 'verdict') ?? null;
   const process = thread?.items.find((i): i is ProcessItem => i.kind === 'process') ?? null;
-  const rawAudience = thread?.audience ?? verdict?.order.audience ?? null;
-  const audience =
+  const rawAudience = (thread?.audience ?? verdict?.order.audience ?? null) as ExtendedAudiencePanelSummary | null;
+  const audience: ExtendedAudiencePanelSummary | null =
     rawAudience && calibrationOverride
       ? {
           ...rawAudience,
@@ -130,6 +169,17 @@ export function RightPanel({
 
   const seatSpec = detail ? seats.find((s) => s.id === detail.utterance.seat) : undefined;
   const detailTitle = detail ? seatName(detail.utterance.seat, seats) : '';
+
+  const mapData =
+    effectiveTab === 'map'
+      ? buildClientDecisionMap({
+          idea: idea || snapshot?.idea || '',
+          thread,
+          snapshot,
+          seats,
+          humanOpinions,
+        })
+      : null;
 
   return (
     <aside
@@ -182,7 +232,14 @@ export function RightPanel({
 
       <div className="d-body rp-body">
         {detail ? (
-          <SeatDetailContent view={detail} seatSpec={seatSpec} />
+          <SeatDetailContent
+            view={detail}
+            seatSpec={seatSpec}
+            seats={seats}
+            challenges={challenges[detail.utterance.id] ?? []}
+            challenging={challengingId === detail.utterance.id}
+            onChallenge={onChallenge}
+          />
         ) : effectiveTab === 'seats' ? (
           <SeatsTab
             process={process}
@@ -192,10 +249,23 @@ export function RightPanel({
             onOpenSeat={onOpenSeat}
             configSlot={seatsConfigSlot}
           />
+        ) : effectiveTab === 'map' && mapData ? (
+          <DecisionMapTab
+            mapData={mapData}
+            humanOpinions={humanOpinions}
+            onOpenSeat={onOpenSeat}
+            onAddHumanOpinion={onAddHumanOpinion ?? (async () => false)}
+            onRemoveHumanOpinion={onRemoveHumanOpinion ?? (() => {})}
+          />
         ) : effectiveTab === 'ledger' && cashflow ? (
-          <LedgerTab cashflow={cashflow} />
+          <LedgerTab cashflow={cashflow} verdict={verdict} />
         ) : effectiveTab === 'audience' && audience ? (
-          <AudienceTab panel={audience} draft={audienceDraft ?? null} footerSlot={audienceFooterSlot} />
+          <AudienceTab
+            panel={audience}
+            draft={audienceDraft ?? null}
+            calibrationHistory={calibrationHistory}
+            footerSlot={audienceFooterSlot}
+          />
         ) : effectiveTab === 'audit' && verdict ? (
           <AuditTab item={verdict} process={process} seats={seats} onExport={onExport} exporting={exporting} />
         ) : null}
@@ -204,8 +274,23 @@ export function RightPanel({
   );
 }
 
-function SeatDetailContent({ view, seatSpec }: { view: SeatDetailView; seatSpec?: SeatSpec }) {
+function SeatDetailContent({
+  view,
+  seatSpec,
+  seats,
+  challenges,
+  challenging,
+  onChallenge,
+}: {
+  view: SeatDetailView;
+  seatSpec?: SeatSpec;
+  seats: readonly SeatSpec[];
+  challenges: readonly ChallengeRecord[];
+  challenging: boolean;
+  onChallenge?(utterance: SeatUtterance<SeatId>, question: string, newEvidence: string): Promise<ChallengeRecord | null>;
+}) {
   const u = view.utterance;
+  const extPersona = seatSpec?.persona as ExtendedPersonaCard | undefined;
   return (
     <>
       <div className="row">
@@ -215,8 +300,11 @@ function SeatDetailContent({ view, seatSpec }: { view: SeatDetailView; seatSpec?
           <span className={`stance s-${u.stance}`}>{copy.process.stance[u.stance]}</span>
         )}
         <span className="meta">{copy.drawer.round(u.round, u.attempt + 1)}</span>
-        {seatSpec?.persona?.simulatedDisclaimer && (
+        {extPersona?.simulatedDisclaimer && (
           <span className="rp-disclaimer-tag">风格模拟，非本人观点</span>
+        )}
+        {extPersona?.fidelityPct !== undefined && (
+          <span className="rp-fidelity-tag num">与本人一致率 {extPersona.fidelityPct}%</span>
         )}
       </div>
       <p className="claimfull">
@@ -250,6 +338,19 @@ function SeatDetailContent({ view, seatSpec }: { view: SeatDetailView; seatSpec?
           </div>
         </>
       )}
+
+      {onChallenge && (
+        <div className="rp-detail-challenge">
+          <ChallengePanel
+            utterance={u}
+            seats={seats}
+            history={challenges}
+            busy={challenging}
+            onSubmit={onChallenge}
+          />
+        </div>
+      )}
+
       <dl className="kv">
         <dt>{copy.drawer.confidence}</dt>
         <dd className="num">{Math.round(u.confidence * 100)}%</dd>
@@ -354,6 +455,7 @@ function SeatsTab({
     const u = row?.utterance ?? null;
     const rewrites = rewriteCounts.get(id) ?? 0;
     const spec = specById.get(id);
+    const extPersona = spec?.persona as ExtendedPersonaCard | undefined;
     const model = resolveModel(id);
     const speaking = row?.status === 'running' || row?.status === 'rewriting';
 
@@ -382,7 +484,7 @@ function SeatsTab({
         <span className="rp-seat-name">
           <span className="rp-seat-title">{seatName(id, seats)}</span>
           {rewrites > 0 && (
-            <span className="rp-rewrite-tag" title={`曾被打回重写 ${rewrites} 次`}>
+            <span className="rp-rewrite-tag" title={`曾被要求重写 ${rewrites} 次`}>
               重写×{rewrites}
             </span>
           )}
@@ -403,8 +505,13 @@ function SeatsTab({
         ) : (
           <div className="rp-seat-row">{content}</div>
         )}
-        {spec?.persona?.simulatedDisclaimer && (
-          <div className="rp-seat-sub">风格模拟，非本人观点</div>
+        {(extPersona?.simulatedDisclaimer || extPersona?.fidelityPct !== undefined) && (
+          <div className="rp-seat-sub">
+            {extPersona?.simulatedDisclaimer && <span>风格模拟，非本人观点</span>}
+            {extPersona?.fidelityPct !== undefined && (
+              <span className="rp-fidelity-tag num">与本人一致率 {extPersona.fidelityPct}%</span>
+            )}
+          </div>
         )}
         {spec?.focus && <div className="rp-seat-sub">本场关注：{spec.focus}</div>}
       </div>
@@ -428,8 +535,18 @@ function SeatsTab({
   );
 }
 
-function LedgerTab({ cashflow }: { cashflow: CashflowProjection }) {
-  const s = computeCashflowSummary(cashflow);
+function fmtSignedPct(val: number): string {
+  if (val > 0) return `+${val}%`;
+  return `${val}%`;
+}
+
+function LedgerTab({ cashflow, verdict }: { cashflow: CashflowProjection; verdict: VerdictItem | null }) {
+  const [revDelta, setRevDelta] = useState(0);
+  const [costDelta, setCostDelta] = useState(0);
+  const isModified = revDelta !== 0 || costDelta !== 0;
+  const adjustedCashflow = applyWhatIfCashflow(cashflow, revDelta, costDelta);
+  const s = computeCashflowSummary(adjustedCashflow);
+
   const W = 372;
   const H = 196;
   const padL = 46;
@@ -470,6 +587,68 @@ function LedgerTab({ cashflow }: { cashflow: CashflowProjection }) {
 
   return (
     <div className="rp-ledger">
+      {/* M1.8 What-If 财务假设滑块沙盘 */}
+      <div className="rp-sandbox">
+        <div className="rp-sandbox-head">
+          <span className="h">假设沙盘 · 拨一拨看账本抗压度</span>
+          <button
+            type="button"
+            className="rp-link-btn"
+            disabled={!isModified}
+            onClick={() => {
+              setRevDelta(0);
+              setCostDelta(0);
+            }}
+          >
+            恢复默认
+          </button>
+        </div>
+
+        <label className="rp-slider-row">
+          <div className="rp-slider-top">
+            <span>如果实际收入变化</span>
+            <span className={`num rp-slider-val${revDelta < 0 ? ' neg' : revDelta > 0 ? ' pos' : ''}`}>
+              {fmtSignedPct(revDelta)}
+            </span>
+          </div>
+          <input
+            type="range"
+            className="rp-range"
+            aria-label="如果实际收入变化"
+            min={-40}
+            max={40}
+            step={5}
+            value={revDelta}
+            onChange={(e) => setRevDelta(Number(e.target.value))}
+          />
+        </label>
+
+        <label className="rp-slider-row">
+          <div className="rp-slider-top">
+            <span>如果成本超出/节约</span>
+            <span className={`num rp-slider-val${costDelta > 0 ? ' neg' : costDelta < 0 ? ' pos' : ''}`}>
+              {fmtSignedPct(costDelta)}
+            </span>
+          </div>
+          <input
+            type="range"
+            className="rp-range"
+            aria-label="如果成本超出/节约"
+            min={-30}
+            max={30}
+            step={5}
+            value={costDelta}
+            onChange={(e) => setCostDelta(Number(e.target.value))}
+          />
+        </label>
+
+        <div className={`rp-sandbox-status num${s.pessimisticBreachMonth !== null ? ' breached' : ' safe'}`}>
+          {s.pessimisticBreachMonth !== null
+            ? `按此假设，悲观情况将在第 ${s.pessimisticBreachMonth} 个月触及止损线`
+            : '按此假设，悲观情况全程未触及止损线'}
+        </div>
+      </div>
+
       <div className="rp-kpis">
         <div className="rp-kpi">
           <div className="n-label">12 月累计（基准）</div>
@@ -480,7 +659,7 @@ function LedgerTab({ cashflow }: { cashflow: CashflowProjection }) {
           <div className={`rp-kpi-val num${s.worstDrawdown < 0 ? ' neg' : ''}`}>{formatCny(s.worstDrawdown)}</div>
         </div>
         <div className="rp-kpi">
-          <div className="n-label">止损线</div>
+          <div className="n-label">止损上限</div>
           <div className="rp-kpi-val num">{formatCny(s.stopLossCny)}</div>
         </div>
       </div>
@@ -493,7 +672,6 @@ function LedgerTab({ cashflow }: { cashflow: CashflowProjection }) {
           )}
         </div>
         <svg className="ledger-svg" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="12 个月累计税后净现金曲线图">
-          {/* Y 轴参考刻度 */}
           {yTicks.map((val, idx) => (
             <text
               key={idx}
@@ -506,13 +684,9 @@ function LedgerTab({ cashflow }: { cashflow: CashflowProjection }) {
             </text>
           ))}
 
-          {/* 乐观—悲观区间色带 */}
           <path d={bandPath} className="ledger-band" />
-
-          {/* y = 0 基线 */}
           <line x1={padL} x2={W - padR} y1={zeroY} y2={zeroY} stroke="var(--line)" strokeWidth={1} />
 
-          {/* 止损虚线 */}
           {stopY !== null && (
             <line
               x1={padL}
@@ -525,14 +699,10 @@ function LedgerTab({ cashflow }: { cashflow: CashflowProjection }) {
             />
           )}
 
-          {/* 乐观 / 悲观细边界线 */}
           <path d={linePath(s.cumOptimistic)} fill="none" stroke="var(--line-strong)" strokeWidth={1} />
           <path d={linePath(s.cumPessimistic)} fill="none" stroke="var(--line-strong)" strokeWidth={1} />
-
-          {/* 基准累计实线 */}
           <path d={linePath(s.cumBase)} fill="none" stroke="var(--fg-1)" strokeWidth={1.5} />
 
-          {/* 首次触及止损标记点 */}
           {primaryBreachMonth !== null && breachVal !== null && (
             <circle
               cx={xOf(primaryBreachMonth - 1)}
@@ -542,7 +712,6 @@ function LedgerTab({ cashflow }: { cashflow: CashflowProjection }) {
             />
           )}
 
-          {/* 横轴月份刻度 */}
           {xTicks.map((idx) => (
             <text
               key={idx}
@@ -574,6 +743,22 @@ function LedgerTab({ cashflow }: { cashflow: CashflowProjection }) {
         </div>
       </div>
 
+      {/* 从裁决卡首屏下沉的参考分与建议投入上限 */}
+      {verdict && verdict.verdict !== 'blocked' && verdict.score !== null && verdict.investPct !== null && verdict.investCny !== null && (
+        <div className="rp-aud-card rp-score-sink">
+          <div className="rp-aud-row">
+            <span className="n-label">{copy.verdict.score}（仅供参考，不替代思考）</span>
+            <b className="num">{verdict.score} / 100</b>
+          </div>
+          <div className="rp-aud-row">
+            <span className="n-label">{copy.verdict.allocation}</span>
+            <b className="num">
+              止损线的 {verdict.investPct}%（{copy.verdict.allocationAmount(formatCny(verdict.investCny))}）
+            </b>
+          </div>
+        </div>
+      )}
+
       <h3 className="h">季度累计节点（基准 / 悲观）</h3>
       <table className="audit-table">
         <thead>
@@ -600,10 +785,12 @@ function LedgerTab({ cashflow }: { cashflow: CashflowProjection }) {
 function AudienceTab({
   panel,
   draft,
+  calibrationHistory,
   footerSlot,
 }: {
-  panel: AudiencePanelSummary;
+  panel: ExtendedAudiencePanelSummary;
   draft: AudienceDraft | null;
+  calibrationHistory: readonly CalibrationHistoryPoint[];
   footerSlot?: ReactNode;
 }) {
   const lowPct = Math.round(panel.willingness.lower * 100);
@@ -614,6 +801,7 @@ function AudienceTab({
       : panel.willingness.calibratedLabel || '经验初值（未校准）';
 
   const groups: Array<'oppose' | 'hesitant' | 'instant_buy'> = ['oppose', 'hesitant', 'instant_buy'];
+  const mergedHistory = [...(panel.calibrationHistory ?? []), ...calibrationHistory];
 
   return (
     <div className="rp-audience">
@@ -622,6 +810,27 @@ function AudienceTab({
         <span className="rp-notice-sep">·</span>
         <span className="num">{calLabel}</span>
       </div>
+
+      {/* 模拟进行中进度提示（若后端下发 progress） */}
+      {panel.progress && panel.progress.total > 0 && (panel.progress.done ?? panel.progress.completed ?? 0) < panel.progress.total && (
+        <div className="rp-aud-card">
+          <div className="rp-aud-row">
+            <span>{panel.progress.stage || '正在访谈模拟客户…'}</span>
+            <span className="num meta">
+              {panel.progress.done ?? panel.progress.completed ?? 0} / {panel.progress.total}
+            </span>
+          </div>
+          <div className="rp-bar-track sm">
+            <div
+              className="rp-bar-fill solid"
+              style={{
+                left: 0,
+                width: `${Math.min(100, Math.round(((panel.progress.done ?? panel.progress.completed ?? 0) / panel.progress.total) * 100))}%`,
+              }}
+            />
+          </div>
+        </div>
+      )}
 
       <div className="rp-aud-card">
         <div className="rp-aud-row">
@@ -640,9 +849,78 @@ function AudienceTab({
           />
         </div>
         <div className="meta num">
-          样本 {panel.sampleSize} 人 · 目标人群 {panel.inMarketCount} 人 · 折算系数 k={panel.willingness.k.toFixed(2)}
+          模拟样本 {panel.sampleSize} 位 · 匹配目标客户 {panel.inMarketCount} 位 · 已按真实转化折算
         </div>
       </div>
+
+      {/* 双模型购买率分歧对照条 */}
+      {panel.channelComparison && (
+        <div className="rp-aud-card">
+          <div className="rp-aud-row">
+            <span className="n-label">双模型购买意愿对照</span>
+            <span className="meta num">相差 {panel.channelComparison.diffPctPoints.toFixed(1)} 个百分点</span>
+          </div>
+          <div className="rp-dual-bars">
+            <div className="rp-dual-row">
+              <span className="meta">模型通道 A</span>
+              <div className="rp-bar-track sm">
+                <div className="rp-bar-fill solid" style={{ left: 0, width: `${Math.min(100, Math.round(panel.channelComparison.dshRate * 100))}%` }} />
+              </div>
+              <span className="num meta">{Math.round(panel.channelComparison.dshRate * 100)}%</span>
+            </div>
+            <div className="rp-dual-row">
+              <span className="meta">模型通道 B</span>
+              <div className="rp-bar-track sm">
+                <div className="rp-bar-fill" style={{ left: 0, width: `${Math.min(100, Math.round(panel.channelComparison.claudeRate * 100))}%` }} />
+              </div>
+              <span className="num meta">{Math.round(panel.channelComparison.claudeRate * 100)}%</span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 焦点小组二轮泼冷水劝退率卡片 */}
+      {panel.focusGroup && (
+        <div className="rp-aud-card">
+          <div className="rp-aud-row">
+            <span className="n-label">焦点小组二轮泼冷水劝退率</span>
+            <b className="num">
+              {panel.focusGroup.persuasionDropPct !== undefined
+                ? `${Math.round(panel.focusGroup.persuasionDropPct)}%`
+                : panel.focusGroup.deterrentRate !== undefined
+                  ? `${Math.round(panel.focusGroup.deterrentRate * 100)}%`
+                  : panel.focusGroup.deterredCount !== undefined && panel.focusGroup.totalCount
+                    ? `${Math.round((panel.focusGroup.deterredCount / panel.focusGroup.totalCount) * 100)}%`
+                    : '—'}
+            </b>
+          </div>
+          {(panel.focusGroup.topObjection || panel.focusGroup.summary) && (
+            <div className="meta">
+              {panel.focusGroup.topObjection ? `最致命劝退点：${panel.focusGroup.topObjection}` : panel.focusGroup.summary}
+            </div>
+          )}
+          {(() => {
+            const items =
+              panel.focusGroup.quotes ??
+              panel.focusGroup.transcript?.map((t) => ({
+                speaker: t.role === 'skeptic' ? '泼冷水代表' : t.role === 'buyer' ? '原本想买' : '犹豫代表',
+                quote: t.quote,
+              })) ??
+              [];
+            if (!items.length) return null;
+            return (
+              <div className="rp-fg-quotes">
+                {items.slice(0, 3).map((q, i) => (
+                  <div className="flipbox rp-quote" key={i}>
+                    <div className="meta">{q.speaker}</div>
+                    <div>“{q.quote}”</div>
+                  </div>
+                ))}
+              </div>
+            );
+          })()}
+        </div>
+      )}
 
       {draft && draft.segments.length > 0 && (
         <>
@@ -671,7 +949,7 @@ function AudienceTab({
 
       {panel.priceRange && (
         <div className="rp-aud-card">
-          <div className="n-label">可接受价格区间（Van Westendorp）</div>
+          <div className="n-label">客户觉得划算的价格带</div>
           <div className="rp-price-grid num">
             <div>
               <span className="meta">偏便宜下限</span>
@@ -689,9 +967,17 @@ function AudienceTab({
         </div>
       )}
 
+      {/* 价格—营收双曲线峰值提示 */}
+      {panel.priceCurve && panel.priceCurve.points.length >= 2 && (
+        <PriceCurveMiniCard
+          points={panel.priceCurve.points}
+          peakPrice={panel.priceCurve.peakPrice ?? panel.priceCurve.maxRevenuePrice}
+        />
+      )}
+
       {panel.warnings.length > 0 && (
         <div className="rp-warnings">
-          <div className="h">一致性黄牌提示</div>
+          <div className="h">样本一致性提醒</div>
           {panel.warnings.map((w, i) => (
             <div className="rp-warning-item" key={`${w.code}:${i}`}>
               {w.message}
@@ -766,7 +1052,65 @@ function AudienceTab({
         </div>
       )}
 
+      {/* 校准轨迹 */}
+      {mergedHistory.length > 0 && (
+        <div className="rp-aud-card">
+          <div className="n-label">真实数据校准变化轨迹</div>
+          <div className="rp-cal-history num">
+            {mergedHistory.slice(-5).map((pt, idx) => (
+              <div className="rp-aud-row" key={`${pt.at}:${idx}`}>
+                <span className="meta">第 {pt.n} 次实测</span>
+                <span>折算系数 {pt.k.toFixed(2)}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {footerSlot}
+    </div>
+  );
+}
+
+function PriceCurveMiniCard({
+  points,
+  peakPrice,
+}: {
+  points: readonly { price: number; buyRate?: number; trialRate?: number; revenueIndex: number }[];
+  peakPrice?: number;
+}) {
+  const W = 340;
+  const H = 104;
+  const padX = 20;
+  const padY = 14;
+  const maxRev = Math.max(1, ...points.map((p) => p.revenueIndex));
+  const xOf = (i: number) => padX + (i / Math.max(1, points.length - 1)) * (W - padX * 2);
+  const yBuy = (r: number) => H - padY - Math.max(0, Math.min(1, r)) * (H - padY * 2);
+  const yRev = (v: number) => H - padY - (v / maxRev) * (H - padY * 2);
+
+  const buyPath = points
+    .map((p, i) => `${i === 0 ? 'M' : 'L'}${xOf(i).toFixed(1)},${yBuy(p.buyRate ?? p.trialRate ?? 0).toFixed(1)}`)
+    .join(' ');
+  const revPath = points.map((p, i) => `${i === 0 ? 'M' : 'L'}${xOf(i).toFixed(1)},${yRev(p.revenueIndex).toFixed(1)}`).join(' ');
+
+  const peakPoint =
+    points.reduce((best, cur) => (cur.revenueIndex > best.revenueIndex ? cur : best), points[0]);
+  const peakLabel = peakPrice ?? peakPoint?.price;
+
+  return (
+    <div className="rp-aud-card">
+      <div className="rp-aud-row">
+        <span className="n-label">价格与模拟营收曲线</span>
+        {peakLabel !== undefined && <b className="num">模拟营收峰值约 {formatCny(peakLabel)}</b>}
+      </div>
+      <svg className="ledger-svg" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="价格与营收双曲线">
+        <path d={buyPath} fill="none" stroke="var(--line-strong)" strokeWidth={1.3} strokeDasharray="3 2" />
+        <path d={revPath} fill="none" stroke="var(--accent)" strokeWidth={1.8} />
+      </svg>
+      <div className="rp-legend">
+        <span><i className="lg-base" />模拟营收趋势</span>
+        <span><i className="lg-band" />购买率曲线</span>
+      </div>
     </div>
   );
 }
@@ -800,6 +1144,26 @@ function AuditTab({
         </button>
       </div>
 
+      {/* 从裁决卡首屏下沉的参考分与投入上限 */}
+      <div className="rp-kpis">
+        <div className="rp-kpi">
+          <div className="n-label">{copy.verdict.score}</div>
+          <div className="rp-kpi-val num">
+            {item.verdict === 'blocked' ? '—' : item.score !== null ? `${item.score} / 100` : '—'}
+          </div>
+        </div>
+        <div className="rp-kpi">
+          <div className="n-label">{copy.verdict.stopLoss}</div>
+          <div className="rp-kpi-val num">{formatCny(item.stopLossCny)}</div>
+        </div>
+        <div className="rp-kpi">
+          <div className="n-label">{copy.verdict.allocation}</div>
+          <div className="rp-kpi-val num">
+            {item.verdict === 'blocked' || item.investPct === null ? '—' : `${item.investPct}%`}
+          </div>
+        </div>
+      </div>
+
       <h3 className="h">什么情况下结论会变（{audit.flipThresholds.length} 条）</h3>
       {audit.flipThresholds.map((f, i) => (
         <div className="flipbox" key={`${f.utteranceId}:${i}`}>
@@ -807,39 +1171,17 @@ function AuditTab({
         </div>
       ))}
 
-      <h3 className="h">门禁拦截与重写统计</h3>
+      <h3 className="h">讨论质量把关记录</h3>
       <p className="audit-path">{audit.path.map((s) => copy.process.phases[s]).join(' → ')}</p>
       <dl className="kv audit-kv">
         <Row label={copy.drawer.labelRounds}>{copy.drawer.rounds(audit.rounds)}</Row>
         <Row label={copy.drawer.labelRewrites}>{copy.drawer.rewrites(audit.rewrites)}</Row>
-        <Row label="回音室拦截">{audit.echoBlocks} 次</Row>
+        <Row label="观点雷同重审">{audit.echoBlocks > 0 ? `顾问观点高度雷同已重审 ${audit.echoBlocks} 次` : '0 次'}</Row>
         <Row label={copy.drawer.labelVetoes}>{copy.drawer.vetoes(audit.vetoes.length)}</Row>
-        {q && (
-          <>
-            <Row label={copy.drawer.regime}>{regimeName(q.regime)}</Row>
-            <Row label={`${copy.drawer.sharpe}（${copy.drawer.sharpePlain}）`}>
-              {q.strategicSharpe === null ? '—' : q.strategicSharpe.toFixed(2)}
-            </Row>
-            <Row label={`${copy.drawer.kelly}（${copy.drawer.kellyPlain}）`}>
-              {`${Math.round(q.kelly.fraction * 100)}% · ${copy.drawer.kellyDetail(q.kelly.pLow, q.kelly.pHigh, q.kelly.b)}`}
-            </Row>
-          </>
-        )}
         <Row label={copy.drawer.labelPredictions}>
           {earliest === null ? copy.drawer.predictions(0, '—') : copy.drawer.predictions(order.predictions.length, formatMonthDayOf(earliest))}
         </Row>
       </dl>
-
-      {rewriteNotes.length > 0 && (
-        <>
-          <h3 className="h">门禁打回原始原因</h3>
-          {rewriteNotes.map((n) => (
-            <div className="flipbox" key={n.id}>
-              <b>{n.seat ? seatName(n.seat, seats) : '席位'}</b>：{(n.reasons ?? []).join('；')}
-            </div>
-          ))}
-        </>
-      )}
 
       <h3 className="h">{copy.drawer.seatTable}</h3>
       <table className="audit-table">
@@ -884,7 +1226,35 @@ function AuditTab({
         </div>
       ))}
 
-      <p className="snap">{copy.drawer.snapshot(order.snapshotHash.slice(0, 12))}</p>
+      {/* 专业/学术术语与原始底层明细：严格收在审计页签最底部的折叠区 */}
+      <details className="rp-tech-details">
+        <summary>底层技术明细与专业参数（默认折叠）</summary>
+        <dl className="kv audit-kv">
+          <Row label="回音室拦截">{audit.echoBlocks} 次</Row>
+          {q && (
+            <>
+              <Row label={copy.drawer.regime}>{regimeName(q.regime)}</Row>
+              <Row label={`${copy.drawer.sharpe}（${copy.drawer.sharpePlain}）`}>
+                {q.strategicSharpe === null ? '—' : q.strategicSharpe.toFixed(2)}
+              </Row>
+              <Row label={`${copy.drawer.kelly}（${copy.drawer.kellyPlain}）`}>
+                {`${Math.round(q.kelly.fraction * 100)}% · ${copy.drawer.kellyDetail(q.kelly.pLow, q.kelly.pHigh, q.kelly.b)}`}
+              </Row>
+            </>
+          )}
+        </dl>
+        {rewriteNotes.length > 0 && (
+          <>
+            <h3 className="h">门禁打回原始原因</h3>
+            {rewriteNotes.map((n) => (
+              <div className="flipbox" key={n.id}>
+                <b>{n.seat ? seatName(n.seat, seats) : '席位'}</b>：{(n.reasons ?? []).join('；')}
+              </div>
+            ))}
+          </>
+        )}
+        <p className="snap">{copy.drawer.snapshot(order.snapshotHash.slice(0, 12))}</p>
+      </details>
     </>
   );
 }
