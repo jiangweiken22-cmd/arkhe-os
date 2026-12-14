@@ -66,6 +66,7 @@ export interface SeatSpec {
   focus?: string;
   persona?: PersonaCard;
   model?: SeatSpecModelChoice;
+  personaId?: string;
 }
 
 export const CHAIN_ORDER = ['ceo', 'hrd', 'cost_analyst', 'cpa'] as const satisfies readonly SeatRole[];
@@ -332,7 +333,10 @@ export interface HoldoutQuestion {
   options: [string, string];
   predicted: 0 | 1;
   humanAnswer?: 0 | 1;
+  biasCategory?: 'standard' | 'anti_caution';
 }
+
+export type PersonaSeatTier = 'guest' | 'core_eligible';
 
 export interface StoredPersona {
   id: string;
@@ -343,6 +347,15 @@ export interface StoredPersona {
   fidelityPct?: number;
   lowFidelityWarning?: boolean;
   disclaimer?: string;
+  baselineMatches?: number;
+  baselinePct?: number;
+  matchCount?: number;
+  totalQuestions?: number;
+  aboveBaselineCount?: number;
+  verified?: boolean;
+  seatTier?: PersonaSeatTier;
+  coreSeatEligible?: boolean;
+  verificationSummary?: string;
   consentConfirmed: boolean;
   createdAt: number;
   updatedAt: number;

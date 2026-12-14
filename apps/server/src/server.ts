@@ -15,7 +15,6 @@ import {
   redact,
   restore,
   runRebuttalGate,
-  sanitizePersona,
   simulateAudience,
   systemPrompt,
   validateSeatModelBinding,
@@ -43,7 +42,6 @@ import {
   type EvidenceRef,
   type FermiStep,
   type GuestId,
-  type HoldoutQuestion,
   type HumanOpinion,
   type Locale,
   type PersonaCard,
@@ -59,10 +57,28 @@ import {
   type ServerEvent,
   type SessionSource,
   type Stance,
-  type StoredPersona,
 } from '@arkhe/shared-contracts';
 import { AllChannelsDownError, CassetteChannel, ClaudeCliChannel, DshChannel, MODEL_CHANNEL, Router, type CaseFixture, type SeatModelChoice } from '@arkhe/seat-runtime';
+import {
+  createDefaultHoldoutPredictor,
+  distillPersonaFromMaterials,
+  evaluateHoldoutVerification,
+  sanitizePersonaForHttp,
+  type HoldoutBlindQuestion,
+  type HoldoutPredictionItem,
+  type HoldoutPredictor,
+  type ServerHoldoutQuestion,
+  type ServerStoredPersona,
+} from './personaHoldout.js';
 import { Store, type SessionRow } from './store.js';
+
+export type {
+  HoldoutBlindQuestion,
+  HoldoutPredictionItem,
+  HoldoutPredictor,
+  ServerHoldoutQuestion,
+  ServerStoredPersona,
+};
 
 const EDITIONS: readonly Edition[] = ['executive', 'spark'];
 const LOCALES: readonly Locale[] = ['zh-CN', 'zh-TW', 'en-US'];
@@ -103,6 +119,8 @@ export interface AppOptions {
   audienceTimeoutMs?: number;
   /** 测试可注入自定义模拟实现 */
   audienceSimulator?: typeof simulateAudience;
+  /** 测试可注入自定义分身盲测作答通道（绝不接收本人答案） */
+  predictHoldoutAnswers?: HoldoutPredictor;
 }
 
 const MIME: Record<string, string> = {
@@ -134,6 +152,7 @@ export function createApp(o: AppOptions): Server {
   const runAudienceSim = o.audienceSimulator ?? simulateAudience;
   const subs = new Map<string, Set<(id: number | null, ev: ServerEvent<SeatId>) => void>>();
   const abort = new AbortController();
+  const predictHoldout = o.predictHoldoutAnswers ?? createDefaultHoldoutPredictor(router, abort.signal);
 
   const publish = (sid: string, id: number | null, ev: ServerEvent<SeatId>) => { for (const f of subs.get(sid) ?? []) f(id, ev); };
   const record = (sid: string, ev: ServerEvent<SeatId>) => publish(sid, store.append(sid, ev), ev);
@@ -346,7 +365,7 @@ export function createApp(o: AppOptions): Server {
       const source: SessionSource = b.source === undefined ? 'web' : b.source;
       if (!SOURCES.includes(source)) throw new HttpError(400, 'source invalid');
       const idea = text(b.idea, 'idea');
-      const { seats, guestModels } = parseSessionSeats(b, b.locale, b.edition);
+      const { seats, guestModels } = parseSessionSeats(b, b.locale, b.edition, store);
       const seatModels = { ...parseSeatModels(b.seatModels, seats), ...guestModels };
       const id = randomUUID();
       store.create({ id, edition: b.edition, locale: b.locale, idea, stopLossCny: 0, owner: '', seatModels, source, seats }, now());
@@ -369,7 +388,7 @@ export function createApp(o: AppOptions): Server {
       const b = await body(req);
       const r = session(g[1]);
       if (r.orch) throw new HttpError(409, 'seats locked: session already running');
-      const { seats, guestModels } = parseSessionSeats(b, r.locale, r.edition);
+      const { seats, guestModels } = parseSessionSeats(b, r.locale, r.edition, store);
       const nextSeatModels = { ...r.seatModels, ...parseSeatModels(b.seatModels, seats), ...guestModels };
       store.saveSeats(r.id, seats, nextSeatModels, now());
       return json(200, { seats });
@@ -663,7 +682,12 @@ export function createApp(o: AppOptions): Server {
       return json(201, { opinion, humanOpinions, ...(decisionMap ? { decisionMap } : {}) });
     }
     if (req.method === 'GET' && url.pathname === '/api/personas') {
-      return json(200, store.listPersonas());
+      return json(200, store.listPersonas().map(sanitizePersonaForHttp));
+    }
+    if (req.method === 'GET' && (g = m(/^\/api\/personas\/([\w-]+)$/))) {
+      const existing = store.getPersona(g[1]);
+      if (!existing) throw new HttpError(404, 'persona not found');
+      return json(200, sanitizePersonaForHttp(existing));
     }
     if (req.method === 'POST' && url.pathname === '/api/personas/distill') {
       const b = await body(req);
@@ -673,9 +697,9 @@ export function createApp(o: AppOptions): Server {
       const preferences = Array.isArray(b.preferences) ? b.preferences.filter((x: unknown): x is string => typeof x === 'string' && x.trim().length > 0).map((x: string) => x.trim().slice(0, 200)).slice(0, 10) : [];
       const consentConfirmed = Boolean(b.consentConfirmed);
       const t = now();
-      const persona = distillPersonaFromMaterials({ id: randomUUID(), name, notes, quotes, preferences, consentConfirmed, now: t });
-      store.savePersona(persona);
-      return json(201, persona);
+      const { persona, optionSwapMap } = distillPersonaFromMaterials({ id: randomUUID(), name, notes, quotes, preferences, consentConfirmed, now: t });
+      store.savePersona(persona, optionSwapMap);
+      return json(201, sanitizePersonaForHttp(persona));
     }
     if (req.method === 'POST' && (g = m(/^\/api\/personas\/([\w-]+)\/verify$/))) {
       const b = await body(req);
@@ -692,21 +716,49 @@ export function createApp(o: AppOptions): Server {
         if (!qid || (ans !== 0 && ans !== 1)) throw new HttpError(400, 'each answer needs questionId and answer (0 | 1)');
         answerMap.set(qid, ans);
       }
-      const updatedQuestions: HoldoutQuestion[] = existing.holdoutQuestions.map((q) => {
+      const humanAnswers: (0 | 1)[] = [];
+      const updatedQuestions: ServerHoldoutQuestion[] = existing.holdoutQuestions.map((q) => {
         const humanAnswer = answerMap.get(q.id);
         if (humanAnswer === undefined) {
           throw new HttpError(400, `missing answer for holdout question ${q.id}`);
         }
-        return { ...q, humanAnswer };
+        humanAnswers.push(humanAnswer);
+        return {
+          id: q.id,
+          scenario: q.scenario,
+          options: [q.options[0], q.options[1]],
+          ...(q.biasCategory !== undefined ? { biasCategory: q.biasCategory } : {}),
+          humanAnswer,
+        };
       });
-      const matches = updatedQuestions.filter((q) => q.humanAnswer === q.predicted).length;
-      const fidelityPct = Math.round((matches / updatedQuestions.length) * 100);
-      const lowFidelityWarning = fidelityPct < 70;
-      const disclaimer = lowFidelityWarning
-        ? `与本人一致率 ${fidelityPct}%（<70%），仅供参考，仅限无否决权列席`
-        : undefined;
-      const updated = store.updatePersonaVerification(existing.id, updatedQuestions, fidelityPct, lowFidelityWarning, disclaimer, now())!;
-      return json(200, updated);
+      // 服务端后置盲测：仅在本人提交答案后运行分身预测，且绝不向预测通道传入本人答案。
+      const blindQuestions: HoldoutBlindQuestion[] = existing.holdoutQuestions.map((q) => ({
+        id: q.id,
+        scenario: q.scenario,
+        options: [q.options[0], q.options[1]] as const,
+      }));
+      const predictionItems = await predictHoldout({
+        personaId: existing.id,
+        name: existing.name,
+        card: existing.card,
+        questions: blindQuestions,
+      });
+      const predMap = new Map<string, 0 | 1>();
+      for (const item of predictionItems) {
+        if (item && typeof item.questionId === 'string' && (item.choice === 0 || item.choice === 1)) {
+          predMap.set(item.questionId, item.choice);
+        }
+      }
+      const predictedAnswers: (0 | 1)[] = existing.holdoutQuestions.map((q) => {
+        const pred = predMap.get(q.id);
+        if (pred === undefined) {
+          throw new HttpError(502, `holdout predictor missing valid choice for question ${q.id}`);
+        }
+        return pred;
+      });
+      const verification = evaluateHoldoutVerification(humanAnswers, predictedAnswers);
+      const updated = store.updatePersonaVerification(existing.id, updatedQuestions, verification, now())!;
+      return json(200, sanitizePersonaForHttp(updated));
     }
     if (req.method === 'GET' && url.pathname === '/api/channels/health') return json(200, router.health());
     if (req.method === 'PUT' && url.pathname === '/api/bindings') throw new HttpError(501, 'bindings are fixed at startup in M1');
@@ -793,105 +845,6 @@ function seedFromString(s: string): number {
     h = Math.imul(h, 16777619);
   }
   return h >>> 0;
-}
-
-/**
- * 真人专家 3 分钟蒸馏（本机 redact 保护后提炼五层 PersonaCard，总长 ≤ 800 字，并产出 5 道留出验证判断题）。
- */
-function distillPersonaFromMaterials(input: {
-  id: string;
-  name: string;
-  notes: string;
-  quotes: string[];
-  preferences: string[];
-  consentConfirmed: boolean;
-  now: number;
-}): StoredPersona {
-  const safeNotes = redact(input.notes).text;
-  const safeQuotes = input.quotes.map((q) => redact(q).text);
-  const safePrefs = input.preferences.map((p) => redact(p).text);
-  const combined = [safeNotes, ...safeQuotes, ...safePrefs].join(' ');
-
-  const slugBase = input.name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-|-$/g, '')
-    .slice(0, 24) || `expert-${seedFromString(input.name + input.id).toString(36).slice(0, 6)}`;
-
-  const cashFocused = /现金|回款|毛利|止损|盈亏|成本|保守|稳健|安全垫/.test(combined);
-  const growthFocused = /增长|增速|规模|市场|抢占|爆发|闪电|扩张/.test(combined);
-  const productFocused = /用户|复购|留存|体验|交付|品质|口碑|场景/.test(combined);
-  const complianceFocused = /合规|法务|红线|风险|契约|审计|底线/.test(combined);
-  const directTone = /直接|锋利|犀利|不客气|直白|开门见山/.test(combined);
-
-  const rawCard: PersonaCard = {
-    mentalModel: safeNotes
-      ? `基于核心背景与判断习惯：${safeNotes.slice(0, 150)}`
-      : cashFocused
-        ? '现金流优先，先算回本周期与最坏回撤，再评估长期空间'
-        : productFocused
-          ? '以真实用户复购与替代品切换成本为第一性原理拆解项目'
-          : '先界定核心假设与验证闭环，再按阶段资源投入推进',
-    heuristics: safePrefs.length
-      ? safePrefs.slice(0, 3).join('；').slice(0, 160)
-      : (cashFocused ? '优先小步试点验证回款；' : '优先验证高频刚需场景；') + '用可核验数据而非口头承诺做决定',
-    redLines: complianceFocused || cashFocused
-      ? '不接受无止损上限的投入、无合规保障的业务或缺乏真实回款验证的扩量'
-      : '拒绝缺乏真实用户付费证据就重资产扩张，坚决回避不可控单点风险',
-    tone: safeQuotes.length
-      ? `常以实证口吻发问（示例：${safeQuotes[0].slice(0, 60)}）`
-      : directTone ? '直接锋利、先讲结论与关键风险数字' : '务实克制、重事实与反问',
-    blindSpots: growthFocused
-      ? '可能低估前期合规与现金流磨合期阻力'
-      : '可能对早期尚未形成财务证据的非线性机会偏保守',
-    simulatedDisclaimer: true,
-  };
-  const card = sanitizePersona(rawCard)!;
-
-  const holdoutQuestions: HoldoutQuestion[] = [
-    {
-      id: 'hq-1',
-      scenario: '新项目尚未拿到前 10 位真实付费客户，但团队认为市场窗口紧迫，是否先投入主力预算全面推广？',
-      options: ['先做 2 周最小付费试点，拿到真实转化数据再放量', '趁窗口期直接重仓铺开抢占先发份额'],
-      predicted: growthFocused && !cashFocused ? 1 : 0,
-    },
-    {
-      id: 'hq-2',
-      scenario: '某合作方案账面毛利高但回款账期长达 120 天且占满现金安全垫，你会如何拍板？',
-      options: ['要求缩短账期或预付款，否则暂缓合作', '先接单做大规模，后续再想办法解决账期'],
-      predicted: cashFocused || !growthFocused ? 0 : 1,
-    },
-    {
-      id: 'hq-3',
-      scenario: '用户口头评价“产品不错”，但复购率连续两周低于 20%，下一步优先动作是什么？',
-      options: ['暂停拉新，深度访谈流失用户定位产品/替代品差距', '加大投放折扣拉升短期单量再观察'],
-      predicted: productFocused || cashFocused ? 0 : 1,
-    },
-    {
-      id: 'hq-4',
-      scenario: '业务上线前发现一项边缘资质/合规条款存在灰色地带，同行普遍先上车后补票，你的态度是？',
-      options: ['先明确合规边界与整改时间表，触碰红线则叫停', '先灰度上线跑通收入，有监管问询再整改'],
-      predicted: complianceFocused || cashFocused ? 0 : 1,
-    },
-    {
-      id: 'hq-5',
-      scenario: '核心骨干对提案有明显异议但多数人赞成，你在复盘会上更倾向于？',
-      options: ['要求把异议写成可验证的改判指标，达标前不扩大投入', '少数服从多数，直接按原计划推进执行'],
-      predicted: 0,
-    },
-  ];
-
-  return {
-    id: input.id,
-    name: input.name,
-    slug: slugBase,
-    card,
-    holdoutQuestions,
-    lowFidelityWarning: false,
-    consentConfirmed: input.consentConfirmed,
-    createdAt: input.now,
-    updatedAt: input.now,
-  };
 }
 
 function mergeAudienceDraft(
@@ -1053,17 +1006,36 @@ function parseOptionalModel(v: unknown, label: string): SeatModelChoice | undefi
   return choice;
 }
 
-/** 构造会话席位表：9 核心席位强制锁定（仅允许可选 focus / model，禁止删减或换人设），列席顾问 0..3 位。 */
+/** 构造会话席位表：9 核心席位强制锁定（仅允许可选 focus / model / 已通过盲测的 personaId，禁止删减或换人设），列席顾问 0..3 位。 */
 function parseSessionSeats(
   b: Record<string, any>,
   locale: Locale,
   edition: Edition,
+  store: Store,
 ): { seats: SeatSpec[]; guestModels: Partial<Record<SeatId, SeatModelChoice>> } {
   const coreById = new Map<CoreSeat, SeatSpec>(
     defaultCoreSeats(locale, edition).map((s) => [s.id as CoreSeat, s]),
   );
   const guestModels: Partial<Record<SeatId, SeatModelChoice>> = {};
   const rawGuests: any[] = [];
+
+  const assertCorePersonaEligible = (personaIdRaw: unknown, label: string): string => {
+    if (typeof personaIdRaw !== 'string' || !personaIdRaw.trim()) {
+      throw new HttpError(400, `${label}: personaId must be a non-empty string`);
+    }
+    const personaId = personaIdRaw.trim();
+    const persona = store.getPersona(personaId);
+    if (!persona) {
+      throw new HttpError(404, `${label}: persona ${personaId} not found`);
+    }
+    if (!persona.verified || !persona.coreSeatEligible || persona.seatTier !== 'core_eligible') {
+      throw new HttpError(
+        400,
+        `${label}: 蒸馏分身「${persona.name}」未通过基线扣减盲测校验（还不能证明像本人），仅限列席（guest），禁止选为或晋升为核心席位`,
+      );
+    }
+    return personaId;
+  };
 
   if (b.coreFocus !== undefined) {
     if (!b.coreFocus || typeof b.coreFocus !== 'object' || Array.isArray(b.coreFocus)) {
@@ -1078,6 +1050,16 @@ function parseSessionSeats(
     }
   }
 
+  if (b.corePersonas !== undefined) {
+    if (!b.corePersonas || typeof b.corePersonas !== 'object' || Array.isArray(b.corePersonas)) {
+      throw new HttpError(400, 'corePersonas must be an object');
+    }
+    for (const [k, v] of Object.entries(b.corePersonas as Record<string, unknown>)) {
+      if (!isCoreSeat(k)) throw new HttpError(400, `corePersonas: unknown core seat ${k}`);
+      coreById.get(k)!.personaId = assertCorePersonaEligible(v, `corePersonas.${k}`);
+    }
+  }
+
   if (b.seats !== undefined) {
     if (!Array.isArray(b.seats)) throw new HttpError(400, 'seats must be an array');
     const seenCore = new Set<CoreSeat>();
@@ -1085,8 +1067,15 @@ function parseSessionSeats(
       if (!item || typeof item !== 'object' || Array.isArray(item)) throw new HttpError(400, 'each seat must be an object');
       const id = item.id;
       if (typeof id === 'string' && isCoreSeat(id)) {
-        if (item.persona !== undefined) throw new HttpError(400, `core seat ${id} cannot override persona`);
+        if (item.persona !== undefined) {
+          const embeddedId = typeof item.persona?.personaId === 'string' ? item.persona.personaId.trim() : '';
+          if (embeddedId) assertCorePersonaEligible(embeddedId, `seats.${id}`);
+          throw new HttpError(400, `core seat ${id} cannot override persona`);
+        }
         if (item.veto !== undefined) throw new HttpError(400, `core seat ${id} cannot override veto duty`);
+        if (item.personaId !== undefined) {
+          coreById.get(id)!.personaId = assertCorePersonaEligible(item.personaId, `seats.${id}`);
+        }
         seenCore.add(id);
         if (item.focus !== undefined) {
           if (typeof item.focus !== 'string') throw new HttpError(400, `seats.${id}.focus must be a string`);
@@ -1120,6 +1109,18 @@ function parseSessionSeats(
   const usedIds = new Set<string>(CORE_SEATS);
   const guests: SeatSpec[] = rawGuests.map((g, idx) => {
     if (!g || typeof g !== 'object' || Array.isArray(g)) throw new HttpError(400, `guests[${idx}] must be an object`);
+    const wantsCore = g.role === 'core' || g.seatTier === 'core' || g.promoteToCore === true || g.asCore === true;
+    if (wantsCore) {
+      const refId = typeof g.personaId === 'string'
+        ? g.personaId
+        : typeof g.persona?.personaId === 'string'
+          ? g.persona.personaId
+          : undefined;
+      if (refId !== undefined) {
+        assertCorePersonaEligible(refId, `guests[${idx}]`);
+      }
+      throw new HttpError(400, `guests[${idx}]: 列席条目不能直接晋升为核心席位，请通过核心席位配置指定已达标分身`);
+    }
     if (g.id !== undefined && typeof g.id === 'string' && isCoreSeat(g.id)) {
       throw new HttpError(400, `core seat ${g.id} cannot be passed as guest`);
     }
@@ -1134,6 +1135,11 @@ function parseSessionSeats(
       if (trimmed) focus = trimmed;
     }
     const persona = g.persona !== undefined ? parsePersonaCard(g.persona, `guests[${idx}]`) : undefined;
+    const personaId = typeof g.personaId === 'string' && g.personaId.trim()
+      ? g.personaId.trim()
+      : typeof g.persona?.personaId === 'string' && g.persona.personaId.trim()
+        ? g.persona.personaId.trim()
+        : undefined;
     const model = parseOptionalModel(g.model, `guests[${idx}]`);
     if (model) guestModels[id] = model;
     return {
@@ -1141,6 +1147,7 @@ function parseSessionSeats(
       name,
       ...(focus ? { focus } : {}),
       ...(persona ? { persona } : {}),
+      ...(personaId ? { personaId } : {}),
       ...(model ? { model } : {}),
     };
   });

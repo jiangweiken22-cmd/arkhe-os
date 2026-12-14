@@ -4,11 +4,16 @@ import { calibrateK, DEFAULT_CALIBRATION_K } from '@arkhe/core-engine';
 import type { Orchestration } from '@arkhe/core-engine/orchestrator';
 import {
   defaultCoreSeats,
-  type AudienceDraft, type Edition, type HoldoutQuestion, type HumanOpinion, type Locale, type PersonaCard,
-  type Prediction, type SeatId, type SeatRebuttalRecord, type SeatSpec, type ServerEvent,
-  type SessionSource, type SessionState, type StoredPersona, type Verdict,
+  type AudienceDraft, type Edition, type HumanOpinion, type Locale, type PersonaCard,
+  type PersonaSeatTier, type Prediction, type SeatId, type SeatRebuttalRecord, type SeatSpec,
+  type ServerEvent, type SessionSource, type SessionState, type Verdict,
 } from '@arkhe/shared-contracts';
 import type { SeatModelChoice } from '@arkhe/seat-runtime';
+import type {
+  HoldoutVerificationResult,
+  ServerHoldoutQuestion,
+  ServerStoredPersona,
+} from './personaHoldout.js';
 
 export interface SessionRow {
   id: string; edition: Edition; locale: Locale; idea: string;
@@ -76,6 +81,8 @@ INSERT OR IGNORE INTO audience_calibration(scope, k, n, updated_at, history) VAL
 CREATE TABLE IF NOT EXISTS personas(
   id TEXT PRIMARY KEY, name TEXT NOT NULL, slug TEXT NOT NULL,
   card_json TEXT NOT NULL, holdout_json TEXT NOT NULL,
+  option_swap_json TEXT NOT NULL DEFAULT '{}',
+  verification_meta_json TEXT,
   fidelity_pct REAL, low_fidelity_warning INTEGER NOT NULL DEFAULT 0,
   disclaimer TEXT, consent_confirmed INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
@@ -96,6 +103,8 @@ export class Store {
     try { this.db.exec('ALTER TABLE sessions ADD COLUMN audience TEXT'); } catch {}
     try { this.db.exec("ALTER TABLE sessions ADD COLUMN human_opinions_json TEXT NOT NULL DEFAULT '[]'"); } catch {}
     try { this.db.exec("ALTER TABLE audience_calibration ADD COLUMN history TEXT NOT NULL DEFAULT '[]'"); } catch {}
+    try { this.db.exec("ALTER TABLE personas ADD COLUMN option_swap_json TEXT NOT NULL DEFAULT '{}'"); } catch {}
+    try { this.db.exec('ALTER TABLE personas ADD COLUMN verification_meta_json TEXT'); } catch {}
   }
 
   tx<T>(fn: () => T): T {
@@ -182,53 +191,134 @@ export class Store {
     return rows.map((r) => JSON.parse(r.data) as SeatRebuttalRecord<SeatId>);
   }
 
-  private mapPersonaRow(row: Record<string, any>): StoredPersona {
+  private mapPersonaRow(row: Record<string, any>): ServerStoredPersona {
+    const rawQuestions = JSON.parse(row.holdout_json) as Array<Record<string, any>>;
+    const holdoutQuestions: ServerHoldoutQuestion[] = rawQuestions.map((q) => ({
+      id: String(q.id),
+      scenario: String(q.scenario),
+      options: [String(q.options?.[0] ?? ''), String(q.options?.[1] ?? '')],
+      ...(q.humanAnswer === 0 || q.humanAnswer === 1 ? { humanAnswer: q.humanAnswer } : {}),
+      ...(q.biasCategory === 'standard' || q.biasCategory === 'anti_caution' ? { biasCategory: q.biasCategory } : {}),
+    }));
+    let meta: Partial<HoldoutVerificationResult> = {};
+    if (row.verification_meta_json) {
+      try {
+        const parsed = JSON.parse(row.verification_meta_json);
+        if (parsed && typeof parsed === 'object') meta = parsed as Partial<HoldoutVerificationResult>;
+      } catch {}
+    }
+    const verified = Boolean(meta.verified);
+    const seatTier: PersonaSeatTier = meta.seatTier === 'core_eligible' && verified ? 'core_eligible' : 'guest';
+    const coreSeatEligible = Boolean(meta.coreSeatEligible && verified);
     return {
       id: row.id,
       name: row.name,
       slug: row.slug,
       card: JSON.parse(row.card_json) as PersonaCard,
-      holdoutQuestions: JSON.parse(row.holdout_json) as HoldoutQuestion[],
+      holdoutQuestions,
       ...(row.fidelity_pct !== null && row.fidelity_pct !== undefined ? { fidelityPct: Number(row.fidelity_pct) } : {}),
-      ...(row.low_fidelity_warning ? { lowFidelityWarning: true } : { lowFidelityWarning: false }),
+      lowFidelityWarning: Boolean(row.low_fidelity_warning),
       ...(row.disclaimer ? { disclaimer: String(row.disclaimer) } : {}),
+      ...(typeof meta.baselineMatches === 'number' ? { baselineMatches: meta.baselineMatches } : {}),
+      ...(typeof meta.baselinePct === 'number' ? { baselinePct: meta.baselinePct } : {}),
+      ...(typeof meta.matchCount === 'number' ? { matchCount: meta.matchCount } : {}),
+      ...(typeof meta.totalQuestions === 'number' ? { totalQuestions: meta.totalQuestions } : {}),
+      ...(typeof meta.aboveBaselineCount === 'number' ? { aboveBaselineCount: meta.aboveBaselineCount } : {}),
+      verified,
+      seatTier,
+      coreSeatEligible,
+      ...(typeof meta.verificationSummary === 'string' ? { verificationSummary: meta.verificationSummary } : {}),
       consentConfirmed: Boolean(row.consent_confirmed),
       createdAt: Number(row.created_at),
       updatedAt: Number(row.updated_at),
     };
   }
 
-  savePersona(p: StoredPersona): void {
+  savePersona(p: ServerStoredPersona, optionSwapMap: Record<string, boolean> = {}): void {
+    const cleanQuestions: ServerHoldoutQuestion[] = p.holdoutQuestions.map((q) => ({
+      id: q.id,
+      scenario: q.scenario,
+      options: [q.options[0], q.options[1]],
+      ...(q.humanAnswer !== undefined ? { humanAnswer: q.humanAnswer } : {}),
+      ...(q.biasCategory !== undefined ? { biasCategory: q.biasCategory } : {}),
+    }));
+    const meta = {
+      verified: Boolean(p.verified),
+      seatTier: p.seatTier ?? 'guest',
+      coreSeatEligible: Boolean(p.coreSeatEligible),
+      ...(p.baselineMatches !== undefined ? { baselineMatches: p.baselineMatches } : {}),
+      ...(p.baselinePct !== undefined ? { baselinePct: p.baselinePct } : {}),
+      ...(p.matchCount !== undefined ? { matchCount: p.matchCount } : {}),
+      ...(p.totalQuestions !== undefined ? { totalQuestions: p.totalQuestions } : {}),
+      ...(p.aboveBaselineCount !== undefined ? { aboveBaselineCount: p.aboveBaselineCount } : {}),
+      ...(p.verificationSummary !== undefined ? { verificationSummary: p.verificationSummary } : {}),
+    };
     this.db.prepare(
-      'INSERT INTO personas(id, name, slug, card_json, holdout_json, fidelity_pct, low_fidelity_warning, disclaimer, consent_confirmed, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO personas(id, name, slug, card_json, holdout_json, option_swap_json, verification_meta_json, fidelity_pct, low_fidelity_warning, disclaimer, consent_confirmed, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
     ).run(
-      p.id, p.name, p.slug, JSON.stringify(p.card), JSON.stringify(p.holdoutQuestions),
+      p.id, p.name, p.slug, JSON.stringify(p.card), JSON.stringify(cleanQuestions),
+      JSON.stringify(optionSwapMap), JSON.stringify(meta),
       p.fidelityPct ?? null, p.lowFidelityWarning ? 1 : 0, p.disclaimer ?? null,
       p.consentConfirmed ? 1 : 0, p.createdAt, p.updatedAt,
     );
   }
 
-  listPersonas(): StoredPersona[] {
+  listPersonas(): ServerStoredPersona[] {
     const rows = this.db.prepare('SELECT * FROM personas ORDER BY updated_at DESC, rowid DESC').all() as Record<string, any>[];
     return rows.map((r) => this.mapPersonaRow(r));
   }
 
-  getPersona(id: string): StoredPersona | undefined {
+  getPersona(id: string): ServerStoredPersona | undefined {
     const row = this.db.prepare('SELECT * FROM personas WHERE id = ?').get(id) as Record<string, any> | undefined;
     return row ? this.mapPersonaRow(row) : undefined;
   }
 
+  getPersonaOptionSwapMap(id: string): Record<string, boolean> | undefined {
+    const row = this.db.prepare('SELECT option_swap_json FROM personas WHERE id = ?').get(id) as { option_swap_json?: string } | undefined;
+    if (!row) return undefined;
+    try {
+      const parsed = JSON.parse(row.option_swap_json ?? '{}');
+      return parsed && typeof parsed === 'object' ? (parsed as Record<string, boolean>) : {};
+    } catch {
+      return {};
+    }
+  }
+
   updatePersonaVerification(
     id: string,
-    holdoutQuestions: HoldoutQuestion[],
-    fidelityPct: number,
-    lowFidelityWarning: boolean,
-    disclaimer: string | undefined,
+    holdoutQuestions: ServerHoldoutQuestion[],
+    verification: HoldoutVerificationResult,
     updatedAt: number,
-  ): StoredPersona | undefined {
+  ): ServerStoredPersona | undefined {
+    const cleanQuestions: ServerHoldoutQuestion[] = holdoutQuestions.map((q) => ({
+      id: q.id,
+      scenario: q.scenario,
+      options: [q.options[0], q.options[1]],
+      ...(q.humanAnswer !== undefined ? { humanAnswer: q.humanAnswer } : {}),
+      ...(q.biasCategory !== undefined ? { biasCategory: q.biasCategory } : {}),
+    }));
+    const meta = {
+      matchCount: verification.matchCount,
+      totalQuestions: verification.totalQuestions,
+      baselineMatches: verification.baselineMatches,
+      baselinePct: verification.baselinePct,
+      aboveBaselineCount: verification.aboveBaselineCount,
+      verified: verification.verified,
+      seatTier: verification.seatTier,
+      coreSeatEligible: verification.coreSeatEligible,
+      verificationSummary: verification.verificationSummary,
+    };
     const r = this.db.prepare(
-      'UPDATE personas SET holdout_json = ?, fidelity_pct = ?, low_fidelity_warning = ?, disclaimer = ?, updated_at = ? WHERE id = ?',
-    ).run(JSON.stringify(holdoutQuestions), fidelityPct, lowFidelityWarning ? 1 : 0, disclaimer ?? null, updatedAt, id);
+      'UPDATE personas SET holdout_json = ?, verification_meta_json = ?, fidelity_pct = ?, low_fidelity_warning = ?, disclaimer = ?, updated_at = ? WHERE id = ?',
+    ).run(
+      JSON.stringify(cleanQuestions),
+      JSON.stringify(meta),
+      verification.fidelityPct,
+      verification.lowFidelityWarning ? 1 : 0,
+      verification.disclaimer ?? null,
+      updatedAt,
+      id,
+    );
     if (r.changes === 0) return undefined;
     return this.getPersona(id);
   }
