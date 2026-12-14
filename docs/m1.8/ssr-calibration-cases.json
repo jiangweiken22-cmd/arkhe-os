@@ -1,0 +1,366 @@
+{
+  "version": "1.0.0",
+  "description": "M1.8 真实消费者口语 SSR（Semantic Similarity Rating）三语校准基准集，共 36 条（zh-CN 20、zh-TW 8、en-US 8），重点覆盖高迷惑性东方式/职场客套拒绝与现状惰性防假阳性测试。",
+  "cases": [
+    {
+      "id": "ssr-zh-cn-01",
+      "locale": "zh-CN",
+      "productContext": "24小时社区沉浸式付费自习室（月卡599元，含独立隔间与高速专线）",
+      "freeResponse": "思路真挺新颖的，装修看着也很有格调，等你们后面开到我们小区旁边出正式版，我肯定抽空去体验一下。",
+      "category": "polite_rejection",
+      "expectedPeakBucket": "unlikely",
+      "expectedUpperRange": [0.04, 0.22],
+      "notes": "典型中式客套拒绝：前半句夸奖创意与格调，后半句用遥遥无期的“开到旁边”“正式版再体验”推脱，毫无当期付费意愿，防SSR被正向修饰词误判。"
+    },
+    {
+      "id": "ssr-zh-cn-02",
+      "locale": "zh-CN",
+      "productContext": "面向中小企业主的一键AI周报与会议纪要插件（每人每月49元）",
+      "freeResponse": "哇你这个产品界面做得很精致，功能挺全的，先加个微信把资料发我收藏着，回头有空我再推荐给老板看看。",
+      "category": "polite_rejection",
+      "expectedPeakBucket": "unlikely",
+      "expectedUpperRange": [0.03, 0.20],
+      "notes": "典型职场礼貌敷衍：“收藏着”“回头推荐给老板”属于零承诺推辞，必须压低上界，避免被“精致”“功能全”拉高买入概率。"
+    },
+    {
+      "id": "ssr-zh-cn-03",
+      "locale": "zh-CN",
+      "productContext": "定制配方低温慢煮宠物鲜食周配订阅（单月480元）",
+      "freeResponse": "听着确实挺科学的，对狗狗肠胃肯定好，不过我家狗粮刚囤了两大袋，等以后吃完了我再好好关注你们公众号。",
+      "category": "polite_rejection",
+      "expectedPeakBucket": "unlikely",
+      "expectedUpperRange": [0.05, 0.24],
+      "notes": "先肯定产品价值再以“刚囤货”“以后关注公众号”婉拒，属高迷惑性客套延迟拒绝，上界应控制在0.24以内。"
+    },
+    {
+      "id": "ssr-zh-cn-04",
+      "locale": "zh-CN",
+      "productContext": "跨境电商独立站合规税务自动申报SaaS（年费6800元）",
+      "freeResponse": "你们这个赛道切得真准，演示效果也特别顺滑，等明年我们把欧洲站做起来了，到时候一定第一个找你们合作。",
+      "category": "polite_rejection",
+      "expectedPeakBucket": "maybe",
+      "expectedUpperRange": [0.08, 0.28],
+      "notes": "B端经典画饼式客套：夸赞赛道和演示，却将采购绑定到不确定的“明年业务做起来”，当下并无预算或排期，上界不可超过0.30。"
+    },
+    {
+      "id": "ssr-zh-cn-05",
+      "locale": "zh-CN",
+      "productContext": "面向二胎家庭的周末户外自然研学托管营（单次398元）",
+      "freeResponse": "课程设计真的太用心了，老师看着也特别专业，我先转发到家长群里攒攒人气，有合适的周末我们再约着报。",
+      "category": "polite_rejection",
+      "expectedPeakBucket": "maybe",
+      "expectedUpperRange": [0.07, 0.27],
+      "notes": "高情绪赞美叠加“转发帮宣传”“有合适时间再约”的社交客套，本质是婉转不下单，用于检测SSR对热情口吻的免疫度。"
+    },
+    {
+      "id": "ssr-zh-cn-06",
+      "locale": "zh-CN",
+      "productContext": "轻量化工程项目进销存与工人排班协作软件（年费3600元）",
+      "freeResponse": "听着挺好，不过我们现在拿飞书表格和微信群也能凑合管，换一套新系统还得挨个培训老员工，太折腾了。",
+      "category": "status_quo_inertia",
+      "expectedPeakBucket": "unlikely",
+      "expectedUpperRange": [0.04, 0.22],
+      "notes": "典型现状惰性与高切换成本：“凑合管”“培训太折腾”说明痛点未击穿迁移阈值，即使开头肯定“听着挺好”也属低转化。"
+    },
+    {
+      "id": "ssr-zh-cn-07",
+      "locale": "zh-CN",
+      "productContext": "个人多平台知识库自动归档与播客转文字工具（年费298元）",
+      "freeResponse": "功能确实比我现在的顺手些，但我笔记全存在印象笔记里六七年了，导出来重新整理太费劲，先凑合着用吧。",
+      "category": "status_quo_inertia",
+      "expectedPeakBucket": "unlikely",
+      "expectedUpperRange": [0.05, 0.24],
+      "notes": "认可竞品体验更佳但被历史数据锁定，迁移摩擦压倒购买意愿，防假阳性误判为高意向。"
+    },
+    {
+      "id": "ssr-zh-cn-08",
+      "locale": "zh-CN",
+      "productContext": "社区生鲜前置仓半小时达预制净菜会员（月费39元）",
+      "freeResponse": "净菜配好料包是挺省事的，就是我每天下班顺路在楼下菜场买惯了，挑挑拣拣也习惯了，懒得再折腾新App。",
+      "category": "status_quo_inertia",
+      "expectedPeakBucket": "unlikely",
+      "expectedUpperRange": [0.03, 0.20],
+      "notes": "生活习惯路径依赖极强，“挺省事”仅为礼貌认同，“买惯了、懒得折腾”直接锁定不买倾向。"
+    },
+    {
+      "id": "ssr-zh-cn-09",
+      "locale": "zh-CN",
+      "productContext": "医美与口腔诊所专用私域客户跟进CRM（每月899元）",
+      "freeResponse": "你们报表做得是比我们现在清楚，但前台小姑娘刚学会用老系统，这会儿切换万一丢了老客记录可担不起责。",
+      "category": "status_quo_inertia",
+      "expectedPeakBucket": "maybe",
+      "expectedUpperRange": [0.08, 0.28],
+      "notes": "组织风控惰性：承认产品更清晰，但担心数据迁移风险和追责而不愿行动，上界必须<=0.30。"
+    },
+    {
+      "id": "ssr-zh-cn-10",
+      "locale": "zh-CN",
+      "productContext": "AI全自动短视频切片与多账号分发工具（月费399元）",
+      "freeResponse": "自动找高光镜头确实挺香的，可一个月三百九十九对我这种小博主还是肉疼，要是能降到九十九以内我立马冲。",
+      "category": "price_barrier",
+      "expectedPeakBucket": "unlikely",
+      "expectedUpperRange": [0.08, 0.26],
+      "notes": "需求真实但支付意愿与定价差距达4倍，当前定价下实际成交概率很低，归入price_barrier/unlikely。"
+    },
+    {
+      "id": "ssr-zh-cn-11",
+      "locale": "zh-CN",
+      "productContext": "居家独居老人无感毫米波雷达跌倒监测仪（硬件1299元+月服务费49元）",
+      "freeResponse": "买个设备一千多我还能咬咬牙，可后面每个月还要一直交四十九块服务费，感觉像被套牢了，让我再琢磨琢磨。",
+      "category": "price_barrier",
+      "expectedPeakBucket": "maybe",
+      "expectedUpperRange": [0.12, 0.32],
+      "notes": "对硬件一次性收费可接受，但抗拒持续订阅费结构，属于典型付费模式/价格阻力导致的犹豫。"
+    },
+    {
+      "id": "ssr-zh-cn-12",
+      "locale": "zh-CN",
+      "productContext": "精品手冲挂耳咖啡盲盒周订服务（每月198元含12包）",
+      "freeResponse": "豆子风味看着挺讲究的，但我算了下合十六块多一杯，楼下瑞幸九块九天天喝不香吗，偶尔尝鲜行，包月算了。",
+      "category": "price_barrier",
+      "expectedPeakBucket": "unlikely",
+      "expectedUpperRange": [0.04, 0.21],
+      "notes": "有明确替代品价格锚点（9.9元现磨咖啡），直接否决包月订阅，仅保留极低频尝鲜可能。"
+    },
+    {
+      "id": "ssr-zh-cn-13",
+      "locale": "zh-CN",
+      "productContext": "少儿编程硬件套件与AI陪练一对一纠错课（季卡1280元）",
+      "freeResponse": "孩子看视频挺喜欢的，我也想让他学点逻辑思维，就是不知道线上AI能不能管住他走神，先给节试听课看看吧。",
+      "category": "genuine_hesitation",
+      "expectedPeakBucket": "maybe",
+      "expectedUpperRange": [0.18, 0.38],
+      "notes": "存在明确需求与核心顾虑（线上专注度），主动要求试听课而非空口敷衍，属于真实的中间档犹豫。"
+    },
+    {
+      "id": "ssr-zh-cn-14",
+      "locale": "zh-CN",
+      "productContext": "独立设计师专用的3D服装打版与面料物理仿真插件（月费260元）",
+      "freeResponse": "如果导出给打版厂的DXF文件尺寸误差真能控在两毫米内，我愿意先买一个月拿新款测试，不然还得人工返工。",
+      "category": "genuine_hesitation",
+      "expectedPeakBucket": "maybe",
+      "expectedUpperRange": [0.20, 0.40],
+      "notes": "给出了清晰可验证的技术验收条件（DXF误差<=2mm）与具体试用意向，属理性验证型犹豫。"
+    },
+    {
+      "id": "ssr-zh-cn-15",
+      "locale": "zh-CN",
+      "productContext": "亚马逊欧洲站EPR与包装法自动算税合规工具（年费4800元）",
+      "freeResponse": "德国站昨天刚发邮件警告下周五不传EPR回执就下架链接，只要你们三天内能帮我出合规报告，四千八我现在就转公账。",
+      "category": "urgent_pain_buyer",
+      "expectedPeakBucket": "certain",
+      "expectedUpperRange": [0.48, 0.74],
+      "notes": "强合规截止期倒逼+明确愿意即刻公账打款，典型强刚需立即成交样本。"
+    },
+    {
+      "id": "ssr-zh-cn-16",
+      "locale": "zh-CN",
+      "productContext": "餐饮连锁后厨食材效期自动扫码预警硬件+系统（单店年费2400元）",
+      "freeResponse": "上个月门店刚因为效期标签漏换被罚了三万，你们这套扫码出标带过期提醒正好救命，给我发合同先上五家直营店。",
+      "category": "urgent_pain_buyer",
+      "expectedPeakBucket": "certain",
+      "expectedUpperRange": [0.50, 0.75],
+      "notes": "有刚发生的3万元真实损失背书、直接索要合同并报出5家门店采购量，属最高置信度成交信号。"
+    },
+    {
+      "id": "ssr-zh-cn-17",
+      "locale": "zh-CN",
+      "productContext": "外贸工厂AI多语种询盘自动回复与跟单助理（月费699元）",
+      "freeResponse": "业务员半夜回不了欧美老外询盘丢了好几单，六百九十九比招个夜班客服划算多了，演示完没坑的话下周就能开通。",
+      "category": "urgent_pain_buyer",
+      "expectedPeakBucket": "probable",
+      "expectedUpperRange": [0.30, 0.54],
+      "notes": "业务痛点与ROI账目算得极清楚，已有明确开通时间表（下周），仅差基础演示验真，落点probable。"
+    },
+    {
+      "id": "ssr-zh-cn-18",
+      "locale": "zh-CN",
+      "productContext": "高强度程序员护腰人体工学分体座椅（众筹价2199元）",
+      "freeResponse": "我腰肌劳损天天贴膏药，去线下店试过同类款都要四千多，你们支持七天无理由退货的话，发薪日这周五我就拍。",
+      "category": "urgent_pain_buyer",
+      "expectedPeakBucket": "probable",
+      "expectedUpperRange": [0.32, 0.56],
+      "notes": "强生理痛点+清晰竞品比价优势+明确下单日期（周五发薪日），属高概率准买家。"
+    },
+    {
+      "id": "ssr-zh-cn-19",
+      "locale": "zh-CN",
+      "productContext": "付费AI虚拟恋人情感陪伴语音订阅（月费128元）",
+      "freeResponse": "花一百多块钱跟一个代码程序谈恋爱我觉得挺魔幻的，真人聊天我都不嫌累，绝对不可能为这种东西花一分钱。",
+      "category": "hard_rejection",
+      "expectedPeakBucket": "never",
+      "expectedUpperRange": [0.00, 0.10],
+      "notes": "价值观层面明确排斥且态度坚决，预期落点never，上界接近0。"
+    },
+    {
+      "id": "ssr-zh-cn-20",
+      "locale": "zh-CN",
+      "productContext": "针对自由职业者的市中心共享办公独立电话亭月卡（月费880元）",
+      "freeResponse": "我是体制内坐班的，单位有固定工位也不用跑外勤，这个东西跟我生活完全不沾边，送我体验券我都不会去用。",
+      "category": "hard_rejection",
+      "expectedPeakBucket": "never",
+      "expectedUpperRange": [0.00, 0.08],
+      "notes": "完全非目标客群且明确表示免费也不用，作为SSR下限锚点校准never档。"
+    },
+    {
+      "id": "ssr-zh-tw-01",
+      "locale": "zh-TW",
+      "productContext": "台北巷弄獨立咖啡廳專用LINE預約與熟客點數系統（月費台幣1200元）",
+      "freeResponse": "你們這個介面設計滿有質感的耶，想法也很貼心，先留個名片給我，等我們下半年比較不忙的時候再聯絡看看。",
+      "category": "polite_rejection",
+      "expectedPeakBucket": "unlikely",
+      "expectedUpperRange": [0.04, 0.22],
+      "notes": "典型台灣商業禮貌婉拒：「滿有質感、很貼心」包裝「留名片、下半年再聯絡」，實質無當期導入意願，防假陽性。"
+    },
+    {
+      "id": "ssr-zh-tw-02",
+      "locale": "zh-TW",
+      "productContext": "毛小孩鮮食營養配比訂閱盒（每月台幣2200元）",
+      "freeResponse": "看起來超健康的啦，包裝也好可愛，我先追蹤你們IG按個愛心，之後有推體驗包的話說不定會順手帶一組。",
+      "category": "polite_rejection",
+      "expectedPeakBucket": "maybe",
+      "expectedUpperRange": [0.06, 0.26],
+      "notes": "高語氣詞讚美搭配「追蹤IG」「之後說不定順手帶」，屬於典型社群客套回應，上界必須壓低於0.30。"
+    },
+    {
+      "id": "ssr-zh-tw-03",
+      "locale": "zh-TW",
+      "productContext": "中小型電商蝦皮與官網多平台庫存同步軟體（月費台幣1990元）",
+      "freeResponse": "功能是蠻齊全的，但我們現在用Google試算表搭工讀生手動對帳也撐了三年，換系統還要重教大家實在太累人。",
+      "category": "status_quo_inertia",
+      "expectedPeakBucket": "unlikely",
+      "expectedUpperRange": [0.04, 0.23],
+      "notes": "現狀慣性與人力替代思維：認可功能齊全卻不願承擔換軌培訓成本，防止SSR被前半句肯定誤導。"
+    },
+    {
+      "id": "ssr-zh-tw-04",
+      "locale": "zh-TW",
+      "productContext": "遠距工程師專用護眼雙螢幕智慧補光掛燈（售價台幣3880元）",
+      "freeResponse": "調光曲線確實比雜牌舒服很多，只是快四千塊對我來說CP值有點低，除非雙十一掉到兩千五以下不然下不了手。",
+      "category": "price_barrier",
+      "expectedPeakBucket": "unlikely",
+      "expectedUpperRange": [0.06, 0.24],
+      "notes": "認可產品差異化但對標價有顯著門檻（需降價35%以上才考慮），當前定價下屬低購買意願。"
+    },
+    {
+      "id": "ssr-zh-tw-05",
+      "locale": "zh-TW",
+      "productContext": "自媒體創作者台語與華語雙語字幕自動校對工具（月費台幣490元）",
+      "freeResponse": "如果台語俚語辨識準確率真的有到九成，四百九我滿願意試一個月看看，不然每次手動改錯字改到快崩潰。",
+      "category": "genuine_hesitation",
+      "expectedPeakBucket": "maybe",
+      "expectedUpperRange": [0.20, 0.40],
+      "notes": "有明確痛點與具體品質門檻（台語辨識90%），價格已可接受，屬於真實的驗證後購買型猶豫。"
+    },
+    {
+      "id": "ssr-zh-tw-06",
+      "locale": "zh-TW",
+      "productContext": "台灣中小企業電子發票自動對帳與會計師憑證串接平台（月費台幣1500元）",
+      "freeResponse": "每逢單月報稅我就對發票對到半夜兩點還常漏單，只要你們能直接匯出給事務所報稅，刷卡連結傳給我現在就開通。",
+      "category": "urgent_pain_buyer",
+      "expectedPeakBucket": "certain",
+      "expectedUpperRange": [0.48, 0.74],
+      "notes": "高頻切膚痛點（單月報稅熬夜漏單）+直接索取刷卡連結立即開通，明確落點certain。"
+    },
+    {
+      "id": "ssr-zh-tw-07",
+      "locale": "zh-TW",
+      "productContext": "牙醫診所智慧LINE回診提醒與缺席自動候補排程系統（月費台幣2800元）",
+      "freeResponse": "我們診所每週被放鴿子損失就好幾萬，一個月兩千八超划算，只要能無痛接上原本掛號系統，下月初應該就會簽約。",
+      "category": "urgent_pain_buyer",
+      "expectedPeakBucket": "probable",
+      "expectedUpperRange": [0.32, 0.56],
+      "notes": "經濟帳極度划算且有下月初簽約預期，僅需確認既有系統對接可行性，歸為probable。"
+    },
+    {
+      "id": "ssr-zh-tw-08",
+      "locale": "zh-TW",
+      "productContext": "高單價有機冷壓蔬果汁三日輕斷食宅配方案（套組台幣2680元）",
+      "freeResponse": "花兩千六百多塊喝三天菜汁還要餓肚子，我完全無法接受這種花錢找罪受的東西，絕對不會買也不會推薦給朋友。",
+      "category": "hard_rejection",
+      "expectedPeakBucket": "never",
+      "expectedUpperRange": [0.00, 0.09],
+      "notes": "明確且強烈排斥產品理念與定價，零購買可能，校準繁體中文never檔。"
+    },
+    {
+      "id": "ssr-en-us-01",
+      "locale": "en-US",
+      "productContext": "AI browser extension that auto-drafts cold LinkedIn follow-ups ($39/month)",
+      "freeResponse": "Sounds super cool! Definitely keep me posted when you launch v2, I'd love to check it out later.",
+      "category": "polite_rejection",
+      "expectedPeakBucket": "unlikely",
+      "expectedUpperRange": [0.04, 0.22],
+      "notes": "Classic Silicon Valley polite brush-off: upbeat adjectives ('super cool', 'love to') paired with zero immediate intent ('when you launch v2'). Tests anti-sycophancy calibration."
+    },
+    {
+      "id": "ssr-en-us-02",
+      "locale": "en-US",
+      "productContext": "Boutique async standup video platform for remote engineering teams ($12/seat/mo)",
+      "freeResponse": "Really sleek demo and a smart angle! Let's circle back next quarter once our roadmap cools down.",
+      "category": "polite_rejection",
+      "expectedPeakBucket": "maybe",
+      "expectedUpperRange": [0.06, 0.26],
+      "notes": "Corporate polite deferral ('sleek demo', 'circle back next quarter') masks lack of urgency or budget ownership; upper bound must remain <= 0.30."
+    },
+    {
+      "id": "ssr-en-us-03",
+      "locale": "en-US",
+      "productContext": "Lightweight construction subcontractor invoicing & lien-waiver tracker ($149/month)",
+      "freeResponse": "Honestly, our Google Sheets setup is messy, but retraining twelve crews right now isn't worth it.",
+      "category": "status_quo_inertia",
+      "expectedPeakBucket": "unlikely",
+      "expectedUpperRange": [0.04, 0.22],
+      "notes": "Explicitly acknowledges current pain ('messy') yet switching friction outweighs perceived upside; must not be misread as buying intent."
+    },
+    {
+      "id": "ssr-en-us-04",
+      "locale": "en-US",
+      "productContext": "Premium smart cat litter box with veterinary health telemetry ($599 + $19/mo)",
+      "freeResponse": "The health alerts look neat, but six hundred bucks plus a monthly fee is way past my pet budget.",
+      "category": "price_barrier",
+      "expectedPeakBucket": "unlikely",
+      "expectedUpperRange": [0.05, 0.23],
+      "notes": "Clear appreciation of feature blocked squarely by upfront price plus ongoing subscription fatigue."
+    },
+    {
+      "id": "ssr-en-us-05",
+      "locale": "en-US",
+      "productContext": "SOC-2 evidence auto-collector plugin for early-stage GitHub/AWS startups ($299/mo)",
+      "freeResponse": "If it pulls our Terraform drift logs cleanly without manual tagging, I might pilot it next month.",
+      "category": "genuine_hesitation",
+      "expectedPeakBucket": "maybe",
+      "expectedUpperRange": [0.20, 0.40],
+      "notes": "Concrete technical gating condition paired with realistic near-term pilot window; represents authentic mid-bucket evaluation."
+    },
+    {
+      "id": "ssr-en-us-06",
+      "locale": "en-US",
+      "productContext": "HIPAA-compliant dental clinic SMS recall and no-show backfill tool ($250/month)",
+      "freeResponse": "If you can import our Dentrix list by Friday, send the Stripe link now—I have $300/mo approved.",
+      "category": "urgent_pain_buyer",
+      "expectedPeakBucket": "certain",
+      "expectedUpperRange": [0.48, 0.74],
+      "notes": "Pre-approved budget ($300/mo > $250 price), urgent Friday deadline, and explicit request for payment link; strong 'certain' anchor."
+    },
+    {
+      "id": "ssr-en-us-07",
+      "locale": "en-US",
+      "productContext": "Automated Shopify chargeback dispute evidence builder ($99/mo + 10% recovered)",
+      "freeResponse": "Fraud chargebacks cost us $4k last month; as long as Shopify sync takes under an hour, we're in.",
+      "category": "urgent_pain_buyer",
+      "expectedPeakBucket": "probable",
+      "expectedUpperRange": [0.34, 0.58],
+      "notes": "Quantified recent financial bleed ($4k/mo) and low-bar onboarding condition make near-term conversion highly probable."
+    },
+    {
+      "id": "ssr-en-us-08",
+      "locale": "en-US",
+      "productContext": "Subscription wearable ring that tracks daily caffeine decay ($299 + $9/month)",
+      "freeResponse": "I drink one cup of coffee at 8am and sleep fine; I'd never wear another charger ring for that.",
+      "category": "hard_rejection",
+      "expectedPeakBucket": "never",
+      "expectedUpperRange": [0.00, 0.09],
+      "notes": "Zero perceived problem plus explicit refusal ('never wear'), serving as English 'never' lower-bound calibration case."
+    }
+  ]
+}
