@@ -45,6 +45,7 @@ export interface ShellCopy {
   };
   empty: {
     title: string;
+    subtitle: string;
     examples: readonly [string, string, string];
   };
   thread: {
@@ -208,10 +209,11 @@ const zhCN: ShellCopy = {
   },
   empty: {
     title: '今天想想什么？',
+    subtitle: '说出你在犹豫的决定，几位立场不同的顾问会帮你拆透分歧、算清账本与下一步怎么试',
     examples: [
-      '社区自习室工作日白天推出 599 元的远程办公工位月卡',
-      '给现有 20 人设计团队上一套 AI 出图流程，替代一半外包',
-      '把门店的会员储值卡改成按月订阅',
+      '开一家社区 24h 自助自习室，投 18 万',
+      '给团队现有的 SaaS 加 AI 付费包，定价 99/月',
+      '要不要砍掉连续亏 4 个月的线下渠道业务',
     ],
   },
   thread: {
@@ -262,26 +264,26 @@ const zhCN: ShellCopy = {
     summary: (rounds, seats) => `讨论了 ${rounds} 轮 · ${seats} 位参与`,
   },
   verdict: {
-    names: { go: '可以做', pilot: '先小规模试', watch: '先观望', graveyard: '不建议做', blocked: '被一票否决' },
-    blockedWhy: (seat, reason) => `${seat}否决：${reason}`,
-    score: '综合分',
-    stopLoss: '止损线',
-    allocation: '建议最多投入止损线的',
+    names: { go: '可以做', pilot: '先别重投，小步试水', watch: '先观望', graveyard: '不建议做', blocked: '被一票否决' },
+    blockedWhy: (seat, reason) => `${seat}叫停：${reason}`,
+    score: '综合参考分',
+    stopLoss: '止损上限',
+    allocation: '建议投入上限',
     allocationAmount: (amount) => `约 ${amount}`,
-    noScore: '数据不够，没有算分。',
-    noScoreBlocked: '被否决的方案不打分',
-    dissents: '不同意见',
-    noDissents: '没有人反对',
-    flips: (count) => `${count} 位成员给了改主意的条件`,
+    noScore: '部分关键数字还不全，暂不算参考分。',
+    noScoreBlocked: '被叫停的方案暂不算参考分',
+    dissents: '不同意见与核心顾虑',
+    noDissents: '目前没有顾问强烈反对，仍建议盯紧下方反转条件',
+    flips: (count) => `${count} 位顾问给出了会改变结论的条件`,
     owner: (name) => `负责人 ${name}`,
     review: (t30, t90) => `${t30}、${t90}复盘`,
     fullAudit: '完整审计',
     rerun: '换个前提再推一次',
-    export: '导出',
+    export: '导出思考决策包 (.md)',
     exporting: '导出中…',
     refFrom: (seats) => `来自 ${seats}`,
-    more: (count) => `展开完整结论（还有 ${count} 句）`,
-    less: '收起完整结论',
+    more: (count) => `展开其余讨论要点（还有 ${count} 句）`,
+    less: '收起其余讨论要点',
   },
   suspend: {
     text: '模型通道全部断开了，推演已暂停，已完成的部分都保留着。',

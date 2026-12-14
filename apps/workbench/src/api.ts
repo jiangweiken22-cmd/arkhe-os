@@ -17,7 +17,7 @@ import type {
   SessionState,
   Verdict,
 } from '@arkhe/shared-contracts';
-import type { SessionSnapshot } from './thread';
+import type { ExtendedSessionSnapshot, HumanOpinion, ChallengeRecord, DistillPersonaResponse, DecisionDimensionId, HumanStance } from './m18Types';
 import type { SeatModelChoice } from './seatModels';
 
 /** index.html 的入口脚本把 #t=<token> 存进这个键。 */
@@ -70,9 +70,9 @@ export function listSessions(): Promise<SessionSummary[]> {
   return request<SessionSummary[]>('/api/sessions');
 }
 
-/** 会话快照（thread-spec.md §1）。服务端还没上线这个接口时返回 404。 */
-export function getSession(id: string): Promise<SessionSnapshot> {
-  return request<SessionSnapshot>(session(id));
+/** 会话快照（thread-spec.md §1，M1.8 渐进兼容可选 decisionMap / humanOpinions）。 */
+export function getSession(id: string): Promise<ExtendedSessionSnapshot> {
+  return request<ExtendedSessionSnapshot>(session(id));
 }
 
 export function createSession(body: {
@@ -141,6 +141,30 @@ export function resume(id: string): Promise<unknown> {
 
 export function audit(id: string): Promise<AuditReport<SeatId>> {
   return request<AuditReport<SeatId>>(session(id) + '/audit');
+}
+
+/** M1.8 渐进接口：点名追问单席位（反滑跪交锋） */
+export function challengeSeat(
+  id: string,
+  body: { utteranceId: string; seat: SeatId; question: string; newEvidence?: string },
+): Promise<Partial<ChallengeRecord> & { reply: string; verdict?: 'maintained' | 'revised' }> {
+  return request(session(id) + '/challenge', body);
+}
+
+/** M1.8 渐进接口：提交团队真人盲投看法对照 */
+export function submitHumanOpinion(
+  id: string,
+  body: { author: string; stance: HumanStance; note: string; dimension?: DecisionDimensionId | 'overall' },
+): Promise<HumanOpinion | { opinion: HumanOpinion }> {
+  return request(session(id) + '/human-opinions', body);
+}
+
+/** M1.8 渐进接口：将团队真人语录蒸馏为五层顾问人设卡 */
+export function distillPersona(body: {
+  name: string;
+  quotes: string;
+}): Promise<DistillPersonaResponse> {
+  return request<DistillPersonaResponse>('/api/personas/distill', body);
 }
 
 export interface EventStreamOptions {

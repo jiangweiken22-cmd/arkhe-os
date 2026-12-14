@@ -26,7 +26,7 @@ export function AudienceCalibrationForm({ panel, onCalibrate }: AudienceCalibrat
         n: Math.round(n),
       });
       if (res) {
-        setDoneMsg(`已更新校准系数 k=${res.k.toFixed(2)}（累计校准 ${res.n} 次）`);
+        setDoneMsg(`已按真实小测试结果校准（累计实测 ${res.n} 次）`);
         setOpen(false);
       }
     } finally {
@@ -37,14 +37,14 @@ export function AudienceCalibrationForm({ panel, onCalibrate }: AudienceCalibrat
   return (
     <div className="rp-cal-box">
       <button type="button" className="rp-link-btn" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-        {open ? '收起真实数据校准' : '填入真实小测试转化数据校准系数'}
+        {open ? '收起真实数据校准' : '用真实小测试结果校准预测'}
       </button>
       {doneMsg && <div className="meta num">{doneMsg}</div>}
       {open && (
         <div className="rp-cal-form">
           <div className="rp-cal-grid">
             <label>
-              <span>实测转化率（%）</span>
+              <span>实测付费/意向率（%）</span>
               <input
                 type="number"
                 className="rp-input num"
@@ -56,7 +56,7 @@ export function AudienceCalibrationForm({ panel, onCalibrate }: AudienceCalibrat
               />
             </label>
             <label>
-              <span>实测样本数 n</span>
+              <span>实测接触人数</span>
               <input
                 type="number"
                 className="rp-input num"
@@ -68,7 +68,7 @@ export function AudienceCalibrationForm({ panel, onCalibrate }: AudienceCalibrat
             </label>
           </div>
           <button type="button" className="btn primary rp-btn-sm" disabled={busy} onClick={() => void submit()}>
-            {busy ? '更新中…' : '更新贝叶斯系数'}
+            {busy ? '更新中…' : '更新校准参考'}
           </button>
         </div>
       )}

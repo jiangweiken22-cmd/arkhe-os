@@ -10,5 +10,18 @@
     "outDir": "build",
     "rootDir": "src"
   },
-  "include": ["src/stopLoss.ts", "src/stopLoss.test.ts", "src/thread.ts", "src/thread.test.ts", "src/plainCopy.ts", "src/plainCopy.test.ts", "src/cashflow.ts", "src/cashflow.test.ts"]
+  "include": [
+    "src/stopLoss.ts",
+    "src/stopLoss.test.ts",
+    "src/thread.ts",
+    "src/thread.test.ts",
+    "src/plainCopy.ts",
+    "src/plainCopy.test.ts",
+    "src/cashflow.ts",
+    "src/cashflow.test.ts",
+    "src/m18Types.ts",
+    "src/decisionMap.ts",
+    "src/decisionMap.test.ts",
+    "src/challenge.ts"
+  ]
 }

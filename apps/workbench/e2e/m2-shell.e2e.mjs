@@ -226,14 +226,23 @@ test('路径 (a) & (d)：只输入不点按钮一路到裁决卡；再验证裁�
         await verdictCard.waitFor({ state: 'visible', timeout: 15_000 });
         const verdictText = await verdictCard.textContent();
         assert.ok(verdictText?.includes('可以做'), `裁决应为“可以做”，实际：${verdictText?.slice(0, 120)}`);
+        assert.ok(verdictText?.includes('核心交锋与最大分歧'), 'M1.8 裁决卡首屏应置顶核心交锋与最大分歧');
+        assert.ok(verdictText?.includes('接下来 48 小时最该先验证的一件事'), 'M1.8 裁决卡首屏应置顶 48 小时验证行动卡');
+        assert.ok(verdictText?.includes('什么情况下结论会反转'), 'M1.8 裁决卡首屏应直显翻转条件');
         assert.ok(verdictText?.includes('不同意见'), '不同意见区块必须可见');
-        assert.ok(verdictText?.includes('¥200,000') || verdictText?.includes('¥'), '裁决卡应显示止损线金额');
+        assert.ok(verdictText?.includes('¥200,000') || verdictText?.includes('¥'), '裁决卡应显示止损上限金额');
+        assert.equal(await verdictCard.locator('.nums').count(), 0, 'M1.8 裁决卡首屏不应再放分心大号评分数字行');
+
+        // 确认原参考分已下沉至右侧栏「审计」页签
+        await page.locator('aside.drawer [data-tab="audit"]').click();
+        const auditText = (await page.locator('aside.drawer .rp-body').textContent()) ?? '';
+        assert.ok(auditText.includes('综合参考分'), '参考分应已下沉至右侧栏审计页签');
 
         // ProcessCard 出结论后应自动收起
         const processOpen = await page.locator('.card.process').evaluate((el) => el.classList.contains('open'));
         assert.equal(processOpen, false, '出裁决后 ProcessCard 应自动收起');
 
-        // 裁决卡“导出”应前端直接下载 Markdown（含裁决卡与完整审计）
+        // 裁决卡“导出”应前端直接下载 Markdown（含思考决策包、Mermaid 脑图与完整审计）
         const [download] = await Promise.all([
           page.waitForEvent('download'),
           page.locator('.card.verdict button:has-text("导出")').click(),
@@ -244,6 +253,7 @@ test('路径 (a) & (d)：只输入不点按钮一路到裁决卡；再验证裁�
         const mdContent = readFileSync(mdPath, 'utf8');
         assert.ok(mdContent.includes('# 源策推演报告'), '导出 Markdown 应包含标题');
         assert.ok(mdContent.includes('## 裁决结论'), '导出 Markdown 应包含裁决结论');
+        assert.ok(mdContent.includes('```mermaid'), '导出 Markdown 应内嵌 Mermaid 决策脑图');
         assert.ok(mdContent.includes('## 完整审计'), '导出 Markdown 应包含完整审计');
         assert.ok(mdContent.includes('快照哈希'), '导出 Markdown 应包含原始快照哈希');
 
@@ -582,8 +592,9 @@ test('用例 9（M1.5+ 常驻右侧栏与账本 SVG 专项）：1440 常驻、�
       const seatsTabSelected = await page.locator('aside.drawer [data-tab="seats"]').getAttribute('aria-selected');
       assert.equal(seatsTabSelected, 'true', '出裁决后默认应激活「席位」页签');
 
-      // 3) mode='off' 时显示「席位 / 账本 / 审计」三页签，「人群」页签绝不出现
+      // 3) mode='off' 时显示「席位 / 脑图 / 账本 / 审计」四页签，「人群」页签绝不出现
       assert.equal(await page.locator('aside.drawer [data-tab="seats"]').count(), 1);
+      assert.equal(await page.locator('aside.drawer [data-tab="map"]').count(), 1);
       assert.equal(await page.locator('aside.drawer [data-tab="ledger"]').count(), 1);
       assert.equal(await page.locator('aside.drawer [data-tab="audit"]').count(), 1);
       assert.equal(await page.locator('aside.drawer [data-tab="audience"]').count(), 0, '未开人群模拟时不应渲染「人群」页签');
@@ -672,8 +683,8 @@ test('用例 10（M1.7 列席顾问模板 + 目标人群模拟全链路）：预
       await page.locator('aside.drawer button:has-text("保存班子配置")').click();
       await page.locator('.topbar button:has-text("班子与列席 · +1")').waitFor({ state: 'visible', timeout: 5_000 });
 
-      // 3) 零表单目标人群模拟确认片：生成画像草稿 → 确认开启 simulate
-      const audOpenBtn = page.locator('.aud-chip button:has-text("生成人群画像并开启模拟")');
+      // 3) 零表单目标人群模拟确认片：点击口语胶囊开启草稿 → 确认开启 simulate
+      const audOpenBtn = page.locator('.aud-chip button:has-text("开启客户探风")');
       await audOpenBtn.waitFor({ state: 'visible', timeout: 10_000 });
       await audOpenBtn.click();
       await page.locator('.aud-chip .rp-est-tag:has-text("估算")').first().waitFor({ state: 'visible', timeout: 10_000 });
@@ -690,7 +701,7 @@ test('用例 10（M1.7 列席顾问模板 + 目标人群模拟全链路）：预
       await startBtn.waitFor({ state: 'visible', timeout: 10_000 });
       await startBtn.click();
 
-      // 5) 等裁决完结，验证右侧栏「人群」页签动态点亮并展示模拟免责、意愿区间与价格敏感度区间
+      // 5) 等裁决完结，验证右侧栏「人群」页签动态点亮并展示模拟免责、意愿区间与白话划算价格带
       await page.locator('.card.verdict').waitFor({ state: 'visible', timeout: 20_000 });
       const audTab = page.locator('aside.drawer [data-tab="audience"]');
       await audTab.waitFor({ state: 'visible', timeout: 10_000 });
@@ -698,11 +709,12 @@ test('用例 10（M1.7 列席顾问模板 + 目标人群模拟全链路）：预
       const audBodyText = (await page.locator('aside.drawer .rp-body').textContent()) ?? '';
       assert.ok(audBodyText.includes('模拟，非实证'), `人群页签应包含「模拟，非实证」提示，实际：${audBodyText.slice(0, 120)}`);
       assert.ok(audBodyText.includes('折算购买意愿区间') && audBodyText.includes('%'), '人群页签应展示购买意愿区间');
-      assert.ok(audBodyText.includes('Van Westendorp') && audBodyText.includes('最优价格点'), '人群页签应展示 Van Westendorp 价格区间');
+      assert.ok(audBodyText.includes('客户觉得划算的价格带') && audBodyText.includes('最优价格点'), '人群页签应以白话展示客户觉得划算的价格带');
+      assert.ok(!audBodyText.includes('Van Westendorp'), '默认人群页签不应露出 Van Westendorp 学术术语');
 
       // 6) 测试校准小入口：提交真实小测试数据，刷新校准提示
-      await page.locator('aside.drawer button:has-text("填入真实小测试转化数据校准系数")').click();
-      await page.locator('aside.drawer button:has-text("更新贝叶斯系数")').click();
+      await page.locator('aside.drawer button:has-text("用真实小测试结果校准预测")').click();
+      await page.locator('aside.drawer button:has-text("更新校准参考")').click();
       await page.locator('aside.drawer .rp-notice:has-text("已用真实数据校准")').waitFor({ state: 'visible', timeout: 5_000 });
 
       // 7) 切到「席位」页签：验证「列席」分组、列席名与「风格模拟，非本人观点」标记
@@ -716,6 +728,145 @@ test('用例 10（M1.7 列席顾问模板 + 目标人群模拟全链路）：预
       await page.locator('aside.drawer button.rp-seat-row:has-text("消费品定价专家")').click();
       const detailText = (await page.locator('aside.drawer .rp-body').textContent()) ?? '';
       assert.ok(detailText.includes('风格模拟，非本人观点'), '列席详情页应展示风格模拟标记');
+
+      assert.deepEqual(failedApiOrAsset, [], `存在 4xx/5xx 请求：${failedApiOrAsset.join('; ')}`);
+      assert.deepEqual(pageErrors, [], `页面未捕获异常：${pageErrors.join('; ')}`);
+      assert.deepEqual(consoleErrors, [], `控制台报错：${consoleErrors.join('; ')}`);
+    });
+  } finally {
+    await context.close();
+    await srv.close();
+  }
+});
+
+test('用例 11（M1.8 零学习成本首屏胶囊 + 决策脑图回溯原话 + 团队盲投分歧标记 + 反滑跪追问 + Mermaid 报告导出）', async () => {
+  const srv = await startRealServer('fixtures/golden/golden-01-go.json');
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await context.newPage();
+  const pageErrors = [];
+  const consoleErrors = [];
+  const failedApiOrAsset = [];
+  page.on('pageerror', (e) => pageErrors.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text()); });
+  page.on('response', (res) => { if (res.status() >= 400) failedApiOrAsset.push(`${res.status()} ${res.url()}`); });
+
+  try {
+    await withFailureShot(page, 'm18-decision-map-and-challenge', async () => {
+      await page.goto(srv.url, { waitUntil: 'networkidle' });
+
+      // 1) 首屏 3 个一键示例胶囊可见，点击直接填入输入框
+      const exampleBtns = page.locator('.examples .ex');
+      assert.equal(await exampleBtns.count(), 3, '空状态应展示 3 个一键示例胶囊');
+      await exampleBtns.first().click();
+      const prefilled = await page.locator('.composer textarea').inputValue();
+      assert.ok(prefilled.includes('自习室'), `点击首屏示例胶囊应直接填入输入框，实际：${prefilled}`);
+
+      // 2) 使用标准夹具走完 Grill 到裁决卡
+      await driveGrillKeyboardOnly(page, goldenGo);
+      await page.locator('.card.verdict').waitFor({ state: 'visible', timeout: 15_000 });
+
+      // 3) 点裁决卡「查看决策脑图」打开脑图页签，验证手写 SVG 与四维度分支
+      await page.locator('.card.verdict button:has-text("查看决策脑图")').click();
+      await page.locator('aside.drawer svg.dmap-svg').waitFor({ state: 'visible', timeout: 5_000 });
+      assert.equal(await page.locator('aside.drawer .dmap-branch').count(), 4, '决策脑图应包含 4 个思考维度分支');
+
+      // 4) 记一笔团队真人反对看法 → 立即触发「⚡ 三方分歧焦点」标记
+      await page.locator('aside.drawer button:has-text("记一笔队友/合伙人看法")').click();
+      await page.locator('aside.drawer input[aria-label="队友或合伙人姓名"]').fill('合伙人老周');
+      await page.locator('aside.drawer [role="radio"]:has-text("反对")').click();
+      await page.locator('aside.drawer input[aria-label="一句话看法"]').fill('一线客户实际客单价撑不起这个投入');
+      await page.locator('aside.drawer button:has-text("记入对照")').click();
+      await page.locator('aside.drawer .dmap-conflict-badge:has-text("三方分歧焦点")').first().waitFor({ state: 'visible', timeout: 5_000 });
+
+      // 5) 点击脑图中任意席位主张节点 → 直达右侧席位原话详情 → 点「追问这位顾问」体验不滑跪交锋 → 按 Esc 退回脑图
+      await page.locator('aside.drawer button.dmap-node-btn').first().click();
+      await page.locator('aside.drawer .rp-back').waitFor({ state: 'visible', timeout: 5_000 });
+      await page.locator('aside.drawer button.challenge-btn:has-text("追问这位顾问")').click();
+      await page.locator('aside.drawer .challenge-box input').first().fill('我觉得这个顾虑太保守了，直接干就行');
+      await page.locator('aside.drawer .challenge-box button:has-text("提交追问")').click();
+      await page.locator('aside.drawer .challenge-log:has-text("维持原判断")').waitFor({ state: 'visible', timeout: 5_000 });
+
+      await page.keyboard.press('Escape');
+      await page.locator('aside.drawer svg.dmap-svg').waitFor({ state: 'visible', timeout: 5_000 });
+
+      // 6) 导出《思考辅助决策包》Markdown，确认内嵌 mermaid mindmap、团队真人对照与 48h 行动卡
+      const [download] = await Promise.all([
+        page.waitForEvent('download'),
+        page.locator('.card.verdict button:has-text("导出")').click(),
+      ]);
+      const mdPath = await download.path();
+      assert.ok(mdPath, '应成功生成 Markdown 导出文件');
+      const mdContent = readFileSync(mdPath, 'utf8');
+      assert.ok(mdContent.includes('```mermaid\nmindmap'), '导出 Markdown 应内嵌 mermaid mindmap 代码块');
+      assert.ok(mdContent.includes('合伙人老周'), '导出 Markdown 应包含团队真人盲投对照');
+      assert.ok(mdContent.includes('接下来 48 小时最该先验证的一件事'), '导出 Markdown 应包含 48 小时最小验证行动卡');
+      assert.ok(mdContent.includes('复盘思考笔记'), '导出 Markdown 应包含复盘思考笔记留白区');
+
+      assert.deepEqual(failedApiOrAsset, [], `存在 4xx/5xx 请求：${failedApiOrAsset.join('; ')}`);
+      assert.deepEqual(pageErrors, [], `页面未捕获异常：${pageErrors.join('; ')}`);
+      assert.deepEqual(consoleErrors, [], `控制台报错：${consoleErrors.join('; ')}`);
+    });
+  } finally {
+    await context.close();
+    await srv.close();
+  }
+});
+
+test('用例 12（M1.8 账本 What-If 假设滑块实时重算 SVG 现金流与止损触线提示 + 浅色/深色双主题切换零报错）', async () => {
+  const srv = await startRealServer('fixtures/golden/golden-01-go.json');
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await context.newPage();
+  const pageErrors = [];
+  const consoleErrors = [];
+  const failedApiOrAsset = [];
+  page.on('pageerror', (e) => pageErrors.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text()); });
+  page.on('response', (res) => { if (res.status() >= 400) failedApiOrAsset.push(`${res.status()} ${res.url()}`); });
+
+  try {
+    await withFailureShot(page, 'm18-whatif-sandbox-and-theme', async () => {
+      await page.goto(srv.url, { waitUntil: 'networkidle' });
+      await driveGrillKeyboardOnly(page, goldenGo);
+      await page.locator('.card.verdict').waitFor({ state: 'visible', timeout: 15_000 });
+
+      // 1) 从裁决卡「拨动财务沙盘」直达账本页签
+      await page.locator('.card.verdict button:has-text("拨动财务沙盘")').click();
+      await page.locator('aside.drawer svg.ledger-svg').waitFor({ state: 'visible', timeout: 5_000 });
+
+      const kpiLocator = page.locator('aside.drawer .rp-kpis .rp-kpi-val.num').first();
+      const basePathLocator = page.locator('aside.drawer svg.ledger-svg path').nth(3);
+      const initialKpi = (await kpiLocator.textContent()) ?? '';
+      const initialD = (await basePathLocator.getAttribute('d')) ?? '';
+
+      // 2) 拖动收入滑块至 -40%、成本滑块至 +30%，验证 KPI、SVG 路径与动态止损提示实时更新
+      const revSlider = page.locator('aside.drawer input[aria-label="如果实际收入变化"]');
+      const costSlider = page.locator('aside.drawer input[aria-label="如果成本超出/节约"]');
+      await revSlider.fill('-40');
+      await costSlider.fill('30');
+
+      const stressedKpi = (await kpiLocator.textContent()) ?? '';
+      const stressedD = (await basePathLocator.getAttribute('d')) ?? '';
+      const statusText = (await page.locator('aside.drawer .rp-sandbox-status').textContent()) ?? '';
+      assert.notEqual(stressedKpi, initialKpi, '拖动 What-If 滑块后基准累计 KPI 应实时重算');
+      assert.notEqual(stressedD, initialD, '拖动 What-If 滑块后 SVG 现金流曲线路径应实时重绘');
+      assert.ok(
+        statusText.includes('按此假设，悲观情况'),
+        `应实时展示动态止损触线提示，实际：${statusText}`,
+      );
+
+      // 3) 点「恢复默认」回到完全一致的基准值
+      await page.locator('aside.drawer .rp-sandbox button:has-text("恢复默认")').click();
+      assert.equal((await kpiLocator.textContent()) ?? '', initialKpi, '恢复默认后 KPI 应精确回到原始基准值');
+      assert.equal((await basePathLocator.getAttribute('d')) ?? '', initialD, '恢复默认后 SVG 路径应精确回到原始基准值');
+
+      // 4) 浅色 / 深色双主题切换验证零报错
+      const themeBefore = await page.evaluate(() => document.documentElement.dataset.theme);
+      await page.locator('.topbar button[aria-label*="主题"]').click();
+      const themeMid = await page.evaluate(() => document.documentElement.dataset.theme);
+      assert.notEqual(themeMid, themeBefore, '点击主题按钮应切换浅色/深色主题');
+      await page.locator('.topbar button[aria-label*="主题"]').click();
+      const themeAfter = await page.evaluate(() => document.documentElement.dataset.theme);
+      assert.equal(themeAfter, themeBefore, '再次点击主题按钮应切回原主题');
 
       assert.deepEqual(failedApiOrAsset, [], `存在 4xx/5xx 请求：${failedApiOrAsset.join('; ')}`);
       assert.deepEqual(pageErrors, [], `页面未捕获异常：${pageErrors.join('; ')}`);
