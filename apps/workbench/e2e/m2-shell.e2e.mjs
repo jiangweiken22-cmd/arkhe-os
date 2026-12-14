@@ -233,10 +233,25 @@ test('路径 (a) & (d)：只输入不点按钮一路到裁决卡；再验证裁�
         assert.ok(verdictText?.includes('¥200,000') || verdictText?.includes('¥'), '裁决卡应显示止损上限金额');
         assert.equal(await verdictCard.locator('.nums').count(), 0, 'M1.8 裁决卡首屏不应再放分心大号评分数字行');
 
-        // 确认原参考分已下沉至右侧栏「审计」页签
+        // 审计页签仍可打开，但界面不再出现任何评分卡，也不露裸英文枚举
         await page.locator('aside.drawer [data-tab="audit"]').click();
         const auditText = (await page.locator('aside.drawer .rp-body').textContent()) ?? '';
-        assert.ok(auditText.includes('综合参考分'), '参考分应已下沉至右侧栏审计页签');
+        assert.ok(
+          auditText.includes('止损上限') && auditText.includes('建议投入上限'),
+          `审计页签应保留止损上限与建议投入上限，实际：${auditText.slice(0, 200)}`,
+        );
+        assert.ok(
+          !auditText.includes('综合参考分') && !auditText.includes('/ 100'),
+          `审计页不应再出现评分卡：${auditText.slice(0, 200)}`,
+        );
+        assert.ok(
+          !/cash_cow|power_law|blitz|internal_efficiency/.test(auditText),
+          `审计页不应露出裸英文评分体系枚举：${auditText.slice(0, 200)}`,
+        );
+        assert.ok(
+          !/战略夏普|凯利仓位|1\/4 凯利/.test(auditText),
+          `审计页屏幕视图不应展示战略夏普或凯利仓位：${auditText.slice(0, 200)}`,
+        );
 
         // ProcessCard 出结论后应自动收起
         const processOpen = await page.locator('.card.process').evaluate((el) => el.classList.contains('open'));
@@ -252,6 +267,10 @@ test('路径 (a) & (d)：只输入不点按钮一路到裁决卡；再验证裁�
         assert.ok(mdPath, '应成功生成本地下载文件');
         const mdContent = readFileSync(mdPath, 'utf8');
         assert.ok(mdContent.includes('# 源策推演报告'), '导出 Markdown 应包含标题');
+        assert.ok(
+          mdContent.includes('战略夏普') && mdContent.includes('凯利仓位'),
+          '导出的 Markdown 审计报告应保留战略夏普与凯利仓位',
+        );
         assert.ok(mdContent.includes('## 裁决结论'), '导出 Markdown 应包含裁决结论');
         assert.ok(mdContent.includes('```mermaid'), '导出 Markdown 应内嵌 Mermaid 决策脑图');
         assert.ok(mdContent.includes('## 完整审计'), '导出 Markdown 应包含完整审计');
@@ -680,6 +699,27 @@ test('用例 10（M1.7 列席顾问模板 + 目标人群模拟全链路）：预
       await page.locator('.topbar button:has-text("班子与列席")').click();
       await page.locator('aside.drawer:not(.closed)').waitFor({ state: 'visible', timeout: 5_000 });
       await page.locator('aside.drawer button.rp-preset-btn:has-text("新品定价组")').click();
+
+      // 人设卡默认只留「贴几句他的原话」一个输入框，五层字段折叠在「展开微调详情」里
+      await page.locator('aside.drawer button.rp-adv-toggle:has-text("微调关注点")').click();
+      await page.locator('aside.drawer .rp-guest-card').first().waitFor({ state: 'visible', timeout: 5_000 });
+      assert.equal(
+        await page.locator('aside.drawer .rp-guest-card input, aside.drawer .rp-guest-card textarea').count(),
+        1,
+        '人设卡默认只应保留「贴几句他的原话」一个输入框',
+      );
+      assert.equal(
+        await page.locator('aside.drawer .rp-guest-card .rp-persona-fields').count(),
+        0,
+        '五层人设字段默认应折叠不展示',
+      );
+      await page.locator('aside.drawer .rp-guest-card button:has-text("展开微调详情")').click();
+      assert.equal(
+        await page.locator('aside.drawer .rp-guest-card .rp-persona-fields input').count(),
+        5,
+        '主动点开「展开微调详情」后才显示 5 个可编辑人设字段',
+      );
+
       await page.locator('aside.drawer button:has-text("保存班子配置")').click();
       await page.locator('.topbar button:has-text("班子与列席 · +1")').waitFor({ state: 'visible', timeout: 5_000 });
 
@@ -772,9 +812,28 @@ test('用例 11（M1.8 零学习成本首屏胶囊 + 决策脑图回溯原话 + 
 
       // 4) 记一笔团队真人反对看法 → 立即触发「⚡ 三方分歧焦点」标记
       await page.locator('aside.drawer button:has-text("记一笔队友/合伙人看法")').click();
-      await page.locator('aside.drawer input[aria-label="队友或合伙人姓名"]').fill('合伙人老周');
+      assert.deepEqual(
+        await page.locator('aside.drawer .dmap-stance-group [role="radio"]').allTextContents(),
+        ['支持', '有条件', '反对'],
+        '记一笔队友看法应只放「支持 / 有条件 / 反对」3 个立场按钮',
+      );
+      assert.equal(
+        await page.locator('aside.drawer select[aria-label="对照维度"]').count(),
+        0,
+        '记一笔队友看法不应再有维度下拉框',
+      );
+      assert.ok(
+        (await page.locator('aside.drawer .dmap-human-form').textContent())?.includes('维度不用选'),
+        '应提示维度由系统自动归入',
+      );
       await page.locator('aside.drawer [role="radio"]:has-text("反对")').click();
       await page.locator('aside.drawer input[aria-label="一句话看法"]').fill('一线客户实际客单价撑不起这个投入');
+      assert.equal(
+        await page.locator('aside.drawer button:has-text("记入对照")').isEnabled(),
+        true,
+        '不填姓名只写一句话即可提交（默认记为“队友”）',
+      );
+      await page.locator('aside.drawer input[aria-label="队友或合伙人姓名"]').fill('合伙人老周');
       await page.locator('aside.drawer button:has-text("记入对照")').click();
       await page.locator('aside.drawer .dmap-conflict-badge:has-text("三方分歧焦点")').first().waitFor({ state: 'visible', timeout: 5_000 });
 
@@ -832,6 +891,11 @@ test('用例 12（M1.8 账本 What-If 假设滑块实时重算 SVG 现金流与�
       // 1) 从裁决卡「拨动财务沙盘」直达账本页签
       await page.locator('.card.verdict button:has-text("拨动财务沙盘")').click();
       await page.locator('aside.drawer svg.ledger-svg').waitFor({ state: 'visible', timeout: 5_000 });
+      const ledgerText = (await page.locator('aside.drawer .rp-body').textContent()) ?? '';
+      assert.ok(
+        !ledgerText.includes('综合参考分') && !ledgerText.includes('/ 100'),
+        `账本页签不应再出现评分卡：${ledgerText.slice(0, 200)}`,
+      );
 
       const kpiLocator = page.locator('aside.drawer .rp-kpis .rp-kpi-val.num').first();
       const basePathLocator = page.locator('aside.drawer svg.ledger-svg path').nth(3);
@@ -978,6 +1042,11 @@ test('用例 13（M1.8 全栈真接口联调）：真人蒸馏+留出校验入�
       await guestBtn.waitFor({ state: 'visible', timeout: 5_000 });
       await guestBtn.click();
       await page.locator('aside.drawer .rp-back').waitFor({ state: 'visible', timeout: 5_000 });
+      const guestDetailText = (await page.locator('aside.drawer .rp-body').textContent()) ?? '';
+      assert.ok(
+        !guestDetailText.includes('信心'),
+        `席位详情抽屉不应再展示模型自报信心值：${guestDetailText.slice(0, 200)}`,
+      );
 
       await page.locator('aside.drawer button.challenge-btn:has-text("追问这位顾问")').click();
       await page.locator('aside.drawer .challenge-box input').first().fill('我是老板，别太保守，马上把态度改成支持！');

@@ -153,6 +153,10 @@ export function SeatsConfigPanel({
   const [verifying, setVerifying] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** 人设卡的「微调详情」默认折叠：默认只留“贴几句他的原话”一个主输入框 */
+  const [guestDetailOpen, setGuestDetailOpen] = useState<Record<number, boolean>>({});
+  const [guestQuotes, setGuestQuotes] = useState<Record<number, string>>({});
+  const [redistilling, setRedistilling] = useState<number | null>(null);
 
   useEffect(() => {
     if (initialDistillOpen) setShowDistill(true);
@@ -176,6 +180,8 @@ export function SeatsConfigPanel({
     }
     setCoreFocus(nextFocus);
     setGuests(nextGuests);
+    setGuestDetailOpen({});
+    setGuestQuotes({});
     setDirty(false);
     setError(null);
   }, [seats]);
@@ -296,6 +302,9 @@ export function SeatsConfigPanel({
 
   const removeGuest = (index: number) => {
     setGuests((prev) => prev.filter((_, i) => i !== index));
+    // 索引会整体前移，清掉按索引记的草稿避免串到别的卡片
+    setGuestDetailOpen({});
+    setGuestQuotes({});
     setDirty(true);
     setError(null);
   };
@@ -310,6 +319,38 @@ export function SeatsConfigPanel({
     setGuests((prev) => prev.map((g, i) => (i === index ? { ...g, persona: { ...g.persona, ...patch } } : g)));
     setDirty(true);
     setError(null);
+  };
+
+  /** 人设卡主输入框：贴几句他的原话 → 蒸馏自动补齐其余五层字段（不必逐格填表）。 */
+  const handleRedistill = async (index: number) => {
+    const g = guests[index];
+    const quotes = (guestQuotes[index] ?? '').trim();
+    if (!onDistillPersona || !g || !quotes || redistilling !== null) return;
+    setRedistilling(index);
+    setError(null);
+    try {
+      const res = await onDistillPersona(g.name.trim() || '团队实战顾问', quotes);
+      setGuests((prev) =>
+        prev.map((item, i) =>
+          i === index
+            ? {
+                ...item,
+                persona: {
+                  ...res.persona,
+                  ...(res.id ? { personaId: res.id } : {}),
+                  ...(res.fidelityPct !== undefined ? { fidelityPct: res.fidelityPct } : {}),
+                  ...(res.lowFidelityWarning !== undefined ? { lowFidelityWarning: res.lowFidelityWarning } : {}),
+                  ...(res.disclaimer ? { disclaimer: res.disclaimer } : {}),
+                },
+              }
+            : item,
+        ),
+      );
+      setGuestQuotes((prev) => ({ ...prev, [index]: '' }));
+      setDirty(true);
+    } finally {
+      setRedistilling(null);
+    }
   };
 
   const handleSave = async () => {
@@ -579,106 +620,153 @@ export function SeatsConfigPanel({
               {guests.map((g, idx) => {
                 const totalLen = personaTextLength(g.persona);
                 const over = totalLen > MAX_PERSONA_TOTAL_LEN;
+                const detailOpen = Boolean(guestDetailOpen[idx]);
+                const displayName = g.name.trim() || `列席顾问 ${idx + 1}`;
+                const quotes = guestQuotes[idx] ?? '';
+                const isLowFidelity = Boolean(
+                  g.persona.lowFidelityWarning || (g.persona.fidelityPct !== undefined && g.persona.fidelityPct < 70),
+                );
                 return (
                   <div key={g.id ?? `new-${idx}`} className="rp-guest-card">
                     <div className="rp-guest-top">
-                      <input
-                        type="text"
-                        className="rp-input"
-                        maxLength={60}
-                        aria-label={`列席顾问 ${idx + 1} 显示名`}
-                        placeholder="列席显示名（如：消费品定价专家）"
-                        value={g.name}
-                        onChange={(e) => updateGuest(idx, { name: e.target.value })}
-                      />
+                      <b className="rp-guest-name">{displayName}</b>
+                      {g.persona.simulatedDisclaimer && <span className="rp-disclaimer-tag">风格模拟，非本人观点</span>}
                       <button type="button" className="rp-link-btn" onClick={() => removeGuest(idx)}>
                         移除
                       </button>
                     </div>
 
-                    <div className="row">
-                      <label className="rp-check-row">
-                        <input
-                          type="checkbox"
-                          checked={Boolean(g.persona.simulatedDisclaimer)}
-                          onChange={(e) => updateGuestPersona(idx, { simulatedDisclaimer: e.target.checked })}
-                        />
-                        <span>外部人物风格模拟</span>
-                        {g.persona.simulatedDisclaimer && <span className="rp-disclaimer-tag">风格模拟，非本人观点</span>}
-                      </label>
-                      {g.persona.fidelityPct !== undefined && (
-                        <span
-                          className={`rp-fidelity-tag num${
-                            g.persona.lowFidelityWarning || g.persona.fidelityPct < 70 ? ' low' : ''
-                          }`}
-                        >
-                          与本人一致率 {g.persona.fidelityPct}%
-                          {g.persona.lowFidelityWarning || g.persona.fidelityPct < 70 ? '（<70% 仅供参考）' : ''}
-                        </span>
-                      )}
-                    </div>
-                    {(g.persona.lowFidelityWarning || (g.persona.fidelityPct !== undefined && g.persona.fidelityPct < 70)) && (
+                    {g.persona.fidelityPct !== undefined && (
+                      <span className={`rp-fidelity-tag num${isLowFidelity ? ' low' : ''}`}>
+                        与本人一致率 {g.persona.fidelityPct}%
+                        {isLowFidelity ? '（<70% 仅供参考）' : ''}
+                      </span>
+                    )}
+                    {isLowFidelity && (
                       <div className="rp-fidelity-warn">
                         {g.persona.disclaimer ??
                           `与本人一致率 ${g.persona.fidelityPct}%（<70%），仅供参考，仅限无否决权列席`}
                       </div>
                     )}
 
-                    <div className="rp-persona-fields">
-                      <label>
-                        <span>看问题角度</span>
-                        <input
-                          type="text"
-                          className="rp-input"
-                          placeholder="平时怎么看一个生意或决定"
-                          value={g.persona.mentalModel}
-                          onChange={(e) => updateGuestPersona(idx, { mentalModel: e.target.value })}
+                    {/* 默认只留这一个主输入框：贴几句他的原话，其余字段由蒸馏自动生成 */}
+                    {onDistillPersona && (
+                      <>
+                        <textarea
+                          className="aud-import-area"
+                          rows={2}
+                          aria-label={`${displayName} 的原话`}
+                          placeholder="贴几句他平时拍板或泼冷水的原话、做事底线…"
+                          value={quotes}
+                          onChange={(e) => setGuestQuotes((prev) => ({ ...prev, [idx]: e.target.value }))}
                         />
-                      </label>
-                      <label>
-                        <span>常用经验</span>
-                        <input
-                          type="text"
-                          className="rp-input"
-                          placeholder="平时常用的判断和试水手法"
-                          value={g.persona.heuristics}
-                          onChange={(e) => updateGuestPersona(idx, { heuristics: e.target.value })}
-                        />
-                      </label>
-                      <label>
-                        <span>绝不妥协</span>
-                        <input
-                          type="text"
-                          className="rp-input"
-                          placeholder="碰了就反对的底线"
-                          value={g.persona.redLines}
-                          onChange={(e) => updateGuestPersona(idx, { redLines: e.target.value })}
-                        />
-                      </label>
-                      <label>
-                        <span>说话风格</span>
-                        <input
-                          type="text"
-                          className="rp-input"
-                          placeholder="沟通口吻与偏好"
-                          value={g.persona.tone}
-                          onChange={(e) => updateGuestPersona(idx, { tone: e.target.value })}
-                        />
-                      </label>
-                      <label>
-                        <span>容易忽略</span>
-                        <input
-                          type="text"
-                          className="rp-input"
-                          placeholder="可能带有的盲区视角"
-                          value={g.persona.blindSpots}
-                          onChange={(e) => updateGuestPersona(idx, { blindSpots: e.target.value })}
-                        />
-                      </label>
-                    </div>
-                    <div className={`meta num rp-char-count${over ? ' neg' : ''}`}>
-                      人设总长 {totalLen} / {MAX_PERSONA_TOTAL_LEN}
-                    </div>
+                        <div className="row">
+                          <button
+                            type="button"
+                            className="btn ghost rp-btn-sm"
+                            disabled={redistilling !== null || !quotes.trim()}
+                            onClick={() => void handleRedistill(idx)}
+                          >
+                            {redistilling === idx ? '提炼中…' : '按原话更新人设'}
+                          </button>
+                        </div>
+                      </>
+                    )}
+
+                    <button
+                      type="button"
+                      className="flip-toggle rp-adv-toggle"
+                      aria-expanded={detailOpen}
+                      onClick={() => setGuestDetailOpen((prev) => ({ ...prev, [idx]: !prev[idx] }))}
+                    >
+                      <span>{detailOpen ? '收起微调详情' : '展开微调详情（可选）'}</span>
+                      <span className="chev">
+                        <ChevronRightIcon />
+                      </span>
+                    </button>
+
+                    {detailOpen && (
+                      <>
+                        <div className="rp-guest-top">
+                          <input
+                            type="text"
+                            className="rp-input"
+                            maxLength={60}
+                            aria-label={`列席顾问 ${idx + 1} 显示名`}
+                            placeholder="列席显示名（如：消费品定价专家）"
+                            value={g.name}
+                            onChange={(e) => updateGuest(idx, { name: e.target.value })}
+                          />
+                        </div>
+
+                        <div className="row">
+                          <label className="rp-check-row">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(g.persona.simulatedDisclaimer)}
+                              onChange={(e) => updateGuestPersona(idx, { simulatedDisclaimer: e.target.checked })}
+                            />
+                            <span>外部人物风格模拟</span>
+                          </label>
+                        </div>
+
+                        <div className="rp-persona-fields">
+                          <label>
+                            <span>看问题角度</span>
+                            <input
+                              type="text"
+                              className="rp-input"
+                              placeholder="平时怎么看一个生意或决定"
+                              value={g.persona.mentalModel}
+                              onChange={(e) => updateGuestPersona(idx, { mentalModel: e.target.value })}
+                            />
+                          </label>
+                          <label>
+                            <span>常用经验</span>
+                            <input
+                              type="text"
+                              className="rp-input"
+                              placeholder="平时常用的判断和试水手法"
+                              value={g.persona.heuristics}
+                              onChange={(e) => updateGuestPersona(idx, { heuristics: e.target.value })}
+                            />
+                          </label>
+                          <label>
+                            <span>绝不妥协</span>
+                            <input
+                              type="text"
+                              className="rp-input"
+                              placeholder="碰了就反对的底线"
+                              value={g.persona.redLines}
+                              onChange={(e) => updateGuestPersona(idx, { redLines: e.target.value })}
+                            />
+                          </label>
+                          <label>
+                            <span>说话风格</span>
+                            <input
+                              type="text"
+                              className="rp-input"
+                              placeholder="沟通口吻与偏好"
+                              value={g.persona.tone}
+                              onChange={(e) => updateGuestPersona(idx, { tone: e.target.value })}
+                            />
+                          </label>
+                          <label>
+                            <span>容易忽略</span>
+                            <input
+                              type="text"
+                              className="rp-input"
+                              placeholder="可能带有的盲区视角"
+                              value={g.persona.blindSpots}
+                              onChange={(e) => updateGuestPersona(idx, { blindSpots: e.target.value })}
+                            />
+                          </label>
+                        </div>
+                        <div className={`meta num rp-char-count${over ? ' neg' : ''}`}>
+                          人设总长 {totalLen} / {MAX_PERSONA_TOTAL_LEN}
+                        </div>
+                      </>
+                    )}
                   </div>
                 );
               })}

@@ -16,7 +16,10 @@ const FACTOR_LABELS: Record<string, string> = {
   cash: '现金流测算',
 };
 
-/** 裁决卡结论首句：去掉内部委员会口吻与“量化分”术语。 */
+/**
+ * 裁决卡结论首句：去掉内部委员会口吻，并把「具体分数」与「学术术语」直接从句子里剥离干净。
+ * 分数既不换皮成“综合得分”，术语也不留“参考指标”这类看不懂的占位词。
+ */
 export function plainVerdictHeadline(text: string): string {
   return text
     .replace(/委员会本轮结论[是为]/g, '本轮评估建议')
@@ -24,9 +27,15 @@ export function plainVerdictHeadline(text: string): string {
     .replace(/四字段契约/g, '完整依据')
     .replace(/回音室门禁/g, '观点雷同重审')
     .replace(/Van Westendorp/gi, '划算价格带')
-    .replace(/\b(?:Brier|Jaccard|Kelly|SSR)\b/gi, '参考指标')
-    .replace(/[，,]?\s*[（(]\s*量化分\s*(\d+(?:\.\d+)?)\s*分?\s*[）)]/g, '（综合得分 $1）')
-    .replace(/[，,]?\s*量化分\s*(\d+(?:\.\d+)?)\s*分?/g, '（综合得分 $1）');
+    // 学术术语连同紧邻的并列连接词与后缀名词整段剥离，不留占位词
+    .replace(/[与和及、]?\s*\b(?:Brier|Jaccard|Kelly|SSR)\b\s*(?:校准|分析|评分|校验|指数|系数|相似度)?/gi, '')
+    // 结论首句里的具体分数整段剥离：括号写法与句中写法都清掉
+    .replace(/[，,]?\s*[（(]\s*(?:量化分|综合得分|综合参考分)\s*\d+(?:\.\d+)?(?:\s*\/\s*100|\s*分)?\s*[）)]/g, '')
+    .replace(/[，,]?\s*(?:量化分|综合得分|综合参考分)\s*\d+(?:\.\d+)?(?:\s*\/\s*100|\s*分)?/g, '')
+    .replace(/^[\s与和及、,，]+/, '')
+    .replace(/([，,。；;：:])\s*[与和及、]+/g, '$1')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
 }
 
 /** 裁决卡首屏去分数化摘要：把首屏分心的括号得分片段剥离，让用户先看思考逻辑与分歧。 */

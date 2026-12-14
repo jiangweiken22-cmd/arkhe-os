@@ -15,6 +15,7 @@ function escapeCell(text: string): string {
 
 const HUMAN_STANCE_LABEL = {
   support: '支持',
+  conditional: '有条件',
   oppose: '反对',
   watch: '先观望',
 } as const;

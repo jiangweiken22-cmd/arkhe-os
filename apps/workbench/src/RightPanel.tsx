@@ -259,7 +259,7 @@ export function RightPanel({
             onRemoveHumanOpinion={onRemoveHumanOpinion ?? (() => {})}
           />
         ) : effectiveTab === 'ledger' && cashflow ? (
-          <LedgerTab cashflow={cashflow} verdict={verdict} />
+          <LedgerTab cashflow={cashflow} />
         ) : effectiveTab === 'audience' && audience ? (
           <AudienceTab
             panel={audience}
@@ -372,8 +372,6 @@ function SeatDetailContent({
       )}
 
       <dl className="kv">
-        <dt>{copy.drawer.confidence}</dt>
-        <dd className="num">{Math.round(u.confidence * 100)}%</dd>
         <dt>{copy.drawer.model}</dt>
         <dd>{u.model}</dd>
         <dt>{copy.drawer.channel}</dt>
@@ -560,7 +558,7 @@ function fmtSignedPct(val: number): string {
   return `${val}%`;
 }
 
-function LedgerTab({ cashflow, verdict }: { cashflow: CashflowProjection; verdict: VerdictItem | null }) {
+function LedgerTab({ cashflow }: { cashflow: CashflowProjection }) {
   const [revDelta, setRevDelta] = useState(0);
   const [costDelta, setCostDelta] = useState(0);
   const isModified = revDelta !== 0 || costDelta !== 0;
@@ -762,22 +760,6 @@ function LedgerTab({ cashflow, verdict }: { cashflow: CashflowProjection; verdic
           )}
         </div>
       </div>
-
-      {/* 从裁决卡首屏下沉的参考分与建议投入上限 */}
-      {verdict && verdict.verdict !== 'blocked' && verdict.score !== null && verdict.investPct !== null && verdict.investCny !== null && (
-        <div className="rp-aud-card rp-score-sink">
-          <div className="rp-aud-row">
-            <span className="n-label">{copy.verdict.score}（仅供参考，不替代思考）</span>
-            <b className="num">{verdict.score} / 100</b>
-          </div>
-          <div className="rp-aud-row">
-            <span className="n-label">{copy.verdict.allocation}</span>
-            <b className="num">
-              止损线的 {verdict.investPct}%（{copy.verdict.allocationAmount(formatCny(verdict.investCny))}）
-            </b>
-          </div>
-        </div>
-      )}
 
       <h3 className="h">季度累计节点（基准 / 悲观）</h3>
       <table className="audit-table">
@@ -1196,14 +1178,8 @@ function AuditTab({
         </button>
       </div>
 
-      {/* 从裁决卡首屏下沉的参考分与投入上限 */}
+      {/* 审计页只留止损与投入上限，界面不再出现任何评分数字 */}
       <div className="rp-kpis">
-        <div className="rp-kpi">
-          <div className="n-label">{copy.verdict.score}</div>
-          <div className="rp-kpi-val num">
-            {item.verdict === 'blocked' ? '—' : item.score !== null ? `${item.score} / 100` : '—'}
-          </div>
-        </div>
         <div className="rp-kpi">
           <div className="n-label">{copy.verdict.stopLoss}</div>
           <div className="rp-kpi-val num">{formatCny(item.stopLossCny)}</div>
@@ -1290,17 +1266,7 @@ function AuditTab({
         <summary>底层技术明细与专业参数（默认折叠）</summary>
         <dl className="kv audit-kv">
           <Row label="回音室拦截">{audit.echoBlocks} 次</Row>
-          {q && (
-            <>
-              <Row label={copy.drawer.regime}>{regimeName(q.regime)}</Row>
-              <Row label={`${copy.drawer.sharpe}（${copy.drawer.sharpePlain}）`}>
-                {q.strategicSharpe === null ? '—' : q.strategicSharpe.toFixed(2)}
-              </Row>
-              <Row label={`${copy.drawer.kelly}（${copy.drawer.kellyPlain}）`}>
-                {`${Math.round(q.kelly.fraction * 100)}% · ${copy.drawer.kellyDetail(q.kelly.pLow, q.kelly.pHigh, q.kelly.b)}`}
-              </Row>
-            </>
-          )}
+          {q && <Row label={copy.drawer.regime}>{regimeName(q.regime)}</Row>}
         </dl>
         {rewriteNotes.length > 0 && (
           <>

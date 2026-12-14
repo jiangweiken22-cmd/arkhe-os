@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { SeatId, SeatUtterance } from '@arkhe/shared-contracts';
 import type { ProcessItem, Thread, VerdictItem } from './thread.js';
-import { buildClientDecisionMap, buildMermaidMindmap, derive48hAction } from './decisionMap.js';
+import { buildClientDecisionMap, buildMermaidMindmap, derive48hAction, inferDimensionFromText, normalizeHumanOpinion } from './decisionMap.js';
 import { distillPersonaLocal, evaluateLocalChallenge } from './challenge.js';
 
 function makeUtterance(
@@ -227,4 +227,37 @@ test('distillPersonaLocal 将队友语录提炼为五层人设卡并给出一致
   assert.ok(res.persona.heuristics.includes('定金'));
   assert.equal(res.persona.simulatedDisclaimer, true);
   assert.ok((res.fidelityPct ?? 0) >= 70);
+});
+
+test('inferDimensionFromText 按关键词自动推断队友看法的归属维度（不再需要用户选维度）', () => {
+  assert.equal(inferDimensionFromText('一线客户实际客单价撑不起这个投入'), 'demand');
+  assert.equal(inferDimensionFromText('毛利和回本周期都算不过来，现金流撑不住'), 'finance');
+  assert.equal(inferDimensionFromText('消防和合规责任没人兜底'), 'risk');
+  assert.equal(inferDimensionFromText('团队人手不够，排期交付不了'), 'execution');
+  assert.equal(inferDimensionFromText('他就是觉得不对劲'), 'overall');
+  assert.equal(inferDimensionFromText('   '), 'overall');
+});
+
+test('normalizeHumanOpinion 保留服务端 conditional 立场，不再一律压成先观望', () => {
+  const op = normalizeHumanOpinion({
+    id: 'h-2',
+    authorName: '老陈',
+    stance: 'conditional',
+    claim: '先小步试水',
+    dimension: 'finance',
+    createdAt: 42,
+  });
+  assert.equal(op.stance, 'conditional');
+  assert.equal(op.author, '老陈');
+  assert.equal(op.dimension, 'finance');
+
+  const caution = normalizeHumanOpinion({
+    id: 'h-3',
+    authorName: '老周',
+    stance: 'caution',
+    claim: '再看看',
+    createdAt: 43,
+  });
+  assert.equal(caution.stance, 'watch');
+  assert.equal(caution.dimension, 'overall');
 });

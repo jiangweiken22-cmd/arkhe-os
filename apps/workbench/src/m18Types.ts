@@ -13,7 +13,8 @@ import type { SessionSnapshot } from './thread.js';
 
 export type DecisionDimensionId = 'demand' | 'finance' | 'risk' | 'execution';
 
-export type HumanStance = 'support' | 'oppose' | 'watch';
+/** 真人盲投立场：支持 / 有条件 / 反对；watch 仍用于 AI 与模拟客户聚合出的“先观望”。 */
+export type HumanStance = 'support' | 'oppose' | 'conditional' | 'watch';
 
 export interface HumanOpinion {
   id: string;

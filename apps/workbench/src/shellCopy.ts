@@ -120,7 +120,6 @@ export interface ShellCopy {
     flip: string;
     vetoReason: string;
     ruleIds: string;
-    confidence: string;
     model: string;
     channel: string;
     latency: string;
@@ -298,7 +297,6 @@ const zhCN: ShellCopy = {
     flip: '什么情况下我会改主意',
     vetoReason: '否决理由',
     ruleIds: '依据规则',
-    confidence: '信心',
     model: '模型',
     channel: '通道',
     latency: '耗时',
@@ -315,6 +313,7 @@ const zhCN: ShellCopy = {
     labelVetoes: '否决',
     labelPredictions: '锁定预测',
     regime: '评分体系',
+    // 以下夏普 / 凯利三项只给导出的 Markdown 审计报告用，屏幕界面视图不展示
     sharpe: '战略夏普',
     sharpePlain: '风险调整后的回报效率',
     kelly: '凯利仓位',
@@ -364,7 +363,7 @@ export function seatName(
   return seatDisplayName(seat, locale, edition, seats);
 }
 
-/** 评分体系的原词 + 白话，原词只在审计视图出现。 */
+/** 评分体系只给白话中文名：界面与报告都不露出 cash_cow 这类裸英文枚举。 */
 const REGIME_TO_SCORING: Record<Regime, ScoringRegimeId> = {
   cash_cow: 'cashcow',
   power_law: 'powerlaw',
@@ -373,8 +372,7 @@ const REGIME_TO_SCORING: Record<Regime, ScoringRegimeId> = {
 };
 
 export function regimeName(regime: Regime, locale: LocaleCode = 'zh-CN'): string {
-  const plain = UI_COPY[locale].quant.regimes[REGIME_TO_SCORING[regime]];
-  return `${regime}（${plain}）`;
+  return UI_COPY[locale].quant.regimes[REGIME_TO_SCORING[regime]];
 }
 
 /** 脱敏占位符的小块文字（design.md §6 只定义了“某金额”，其余种类按同类写法补）。 */
