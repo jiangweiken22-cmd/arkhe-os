@@ -407,7 +407,7 @@ svg { display: block; }
 .rp-disclaimer-tag { font-size: var(--fs-11); color: var(--fg-3); background: var(--bg-sunken); padding: 1px 6px; border-radius: var(--r-xs); }
 
 /* ---------- 账本页签（SVG 现金流） ---------- */
-.rp-kpis { display: grid; grid-template-columns: repeat(3, 1fr); border: 1px solid var(--line); border-radius: var(--r-md); margin-bottom: var(--sp-4); }
+.rp-kpis { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; border: 1px solid var(--line); border-radius: var(--r-md); margin-bottom: var(--sp-4); }
 .rp-kpi { padding: var(--sp-3); min-width: 0; }
 .rp-kpi + .rp-kpi { border-left: 1px solid var(--line); }
 .rp-kpi-val { font-size: var(--fs-15); font-weight: var(--fw-semibold); line-height: var(--lh-tight); margin-top: 4px; color: var(--fg-1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

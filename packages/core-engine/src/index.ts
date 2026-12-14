@@ -10,3 +10,4 @@ export * from './audienceDraft.js';
 export * from './audience.js';
 export * from './ssr.js';
 export * from './decisionMap.js';
+export * from './ssrGuard.js';

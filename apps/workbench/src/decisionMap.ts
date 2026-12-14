@@ -23,7 +23,8 @@ import type {
 export function normalizeHumanOpinion(raw: HumanOpinion | SharedHumanOpinion): HumanOpinion {
   if ('author' in raw && 'note' in raw) return raw;
   const s = raw as SharedHumanOpinion;
-  const stance: HumanStance = s.stance === 'support' ? 'support' : s.stance === 'oppose' ? 'oppose' : 'watch';
+  const stance: HumanStance =
+    s.stance === 'support' ? 'support' : s.stance === 'oppose' ? 'oppose' : s.stance === 'conditional' ? 'conditional' : 'watch';
   return {
     id: s.id,
     author: s.authorName,
@@ -40,6 +41,35 @@ const DIMENSION_META: readonly { id: DecisionDimensionId; title: string; subtitl
   { id: 'risk', title: '风险与合规', subtitle: '财税法务底线、技术落地与一票叫停项' },
   { id: 'execution', title: '团队与执行', subtitle: '人手带宽、交付节奏与组织落地' },
 ];
+
+const DIMENSION_KEYWORDS: Record<DecisionDimensionId, readonly string[]> = {
+  demand: ['客户', '需求', '市场', '用户', '复购', '转化', '客群', '客流', '客单价', '付费', '买单', '痛点', '竞品', '销售', '订单'],
+  finance: ['定价', '价格', '成本', '毛利', '回本', '现金流', '预算', '利润', '亏损', '止损', '账期', '融资', '估值', '补贴', '投入', '费用', '营收', '收入'],
+  risk: ['法务', '合规', '风险', '安全', '隐私', '政策', '牌照', '税务', '消防', '责任', '监管', '合同', '诉讼'],
+  execution: ['团队', '人手', '执行', '交付', '招聘', '排期', '产能', '流程', '管理', '外包', '工期', '培训'],
+};
+
+/**
+ * 记一笔队友看法时不让用户选维度：按关键词命中数自动推断归属维度。
+ * 一个关键词都没命中就返回 'overall'，由调用方归入默认维度。
+ */
+export function inferDimensionFromText(text: string): DecisionDimensionId | 'overall' {
+  const clean = text.trim();
+  if (!clean) return 'overall';
+  let best: DecisionDimensionId | null = null;
+  let bestHits = 0;
+  for (const meta of DIMENSION_META) {
+    let hits = 0;
+    for (const kw of DIMENSION_KEYWORDS[meta.id]) {
+      if (clean.includes(kw)) hits += 1;
+    }
+    if (hits > bestHits) {
+      best = meta.id;
+      bestHits = hits;
+    }
+  }
+  return best ?? 'overall';
+}
 
 export function classifySeatDimension(seat: SeatId, spec?: SeatSpec): DecisionDimensionId {
   switch (seat) {
@@ -104,6 +134,7 @@ function audienceStance(panel: AudiencePanelSummary): { stance: HumanStance; sum
 const STANCE_ZH: Record<HumanStance, string> = {
   support: '支持',
   oppose: '反对',
+  conditional: '有条件',
   watch: '先观望',
 };
 

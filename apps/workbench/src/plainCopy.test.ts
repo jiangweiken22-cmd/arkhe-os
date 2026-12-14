@@ -8,22 +8,29 @@ import {
   plainVerdictHeadline,
 } from './plainCopy.js';
 
-test('plainVerdictHeadline 转写委员会结论开头与量化分术语', () => {
+test('plainVerdictHeadline 转写委员会结论开头并把分数与学术术语剥离干净', () => {
   assert.equal(
     plainVerdictHeadline('委员会本轮结论为“观察”，量化分 55.3：多数席位有条件支持试点。'),
-    '本轮评估建议“观察”（综合得分 55.3）：多数席位有条件支持试点。',
+    '本轮评估建议“观察”：多数席位有条件支持试点。',
   );
   assert.equal(
     plainVerdictHeadline('委员会本轮结论是先小规模试（量化分 72.5）。'),
-    '本轮评估建议先小规模试（综合得分 72.5）。',
+    '本轮评估建议先小规模试。',
   );
   assert.equal(
     plainVerdictHeadline('本轮裁决为观察，量化分 52 分。没有席位行使否决。'),
-    '本轮裁决为观察（综合得分 52）。没有席位行使否决。',
+    '本轮裁决为观察。没有席位行使否决。',
   );
   assert.equal(
     plainVerdictHeadline('需求与复购证据成立，建议先把三家楼宇做成单城样板。'),
     '需求与复购证据成立，建议先把三家楼宇做成单城样板。',
+  );
+  // 学术术语直接剥离，且不留“参考指标”之类的占位词
+  const stripped = plainVerdictHeadline('Brier 校准与 Kelly 分析都提示风险，SSR 评分偏高。');
+  assert.ok(!/Brier|Kelly|SSR|参考指标|校准/.test(stripped), `术语应被剥离干净，实际：${stripped}`);
+  assert.equal(
+    plainVerdictHeadline('本轮评估建议“观察”（综合得分 61.5）：先跑小样本。'),
+    '本轮评估建议“观察”：先跑小样本。',
   );
 });
 
@@ -65,5 +72,7 @@ test('plainThinkingHeadline 剥离首屏综合得分与学术术语', () => {
     plainThinkingHeadline('委员会本轮结论为“观察”，量化分 55.3：先验证复购再扩店。'),
     '先验证复购再扩店。',
   );
-  assert.ok(!plainThinkingHeadline('Van Westendorp 与 Kelly 分析提示风险').includes('Van Westendorp'));
+  const stripped = plainThinkingHeadline('Van Westendorp 与 Kelly 分析提示风险');
+  assert.ok(!stripped.includes('Van Westendorp'));
+  assert.ok(!/Kelly|参考指标/.test(stripped), `术语不应留下占位词，实际：${stripped}`);
 });

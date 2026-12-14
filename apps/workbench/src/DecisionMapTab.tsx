@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { DecisionDimensionId, DecisionMapBranch, DecisionMapData, HumanOpinion, HumanStance } from './m18Types';
+import { inferDimensionFromText } from './decisionMap';
 import { ChevronRightIcon, PlusIcon } from './icons';
 import { RichText } from './RichText';
 
@@ -18,23 +19,19 @@ export interface DecisionMapTabProps {
 
 const STANCE_LABELS: Record<HumanStance, string> = {
   support: '支持',
+  conditional: '有条件',
   oppose: '反对',
   watch: '先观望',
 };
 
-const DIMENSION_OPTIONS: Array<{ value: DecisionDimensionId | 'overall'; label: string }> = [
-  { value: 'overall', label: '整体判断（归入需求与客户）' },
-  { value: 'demand', label: '需求与客户' },
-  { value: 'finance', label: '算账与定价' },
-  { value: 'risk', label: '风险与合规' },
-  { value: 'execution', label: '团队与执行' },
-];
+/** 记一笔队友看法只放这 3 个立场按钮（与后端 support / conditional / oppose 一一对应）。 */
+const FORM_STANCES = ['support', 'conditional', 'oppose'] as const;
 
 function stanceColor(stance: HumanStance | null, conflict: boolean): string {
   if (conflict) return 'var(--v-watch)';
   if (stance === 'support') return 'var(--v-go)';
   if (stance === 'oppose') return 'var(--v-veto)';
-  if (stance === 'watch') return 'var(--v-watch)';
+  if (stance === 'conditional' || stance === 'watch') return 'var(--v-watch)';
   return 'var(--fg-3)';
 }
 
@@ -53,7 +50,6 @@ export function DecisionMapTab({
   const [formOpen, setFormOpen] = useState(false);
   const [author, setAuthor] = useState('');
   const [stance, setStance] = useState<HumanStance>('oppose');
-  const [dimension, setDimension] = useState<DecisionDimensionId | 'overall'>('demand');
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
@@ -63,21 +59,25 @@ export function DecisionMapTab({
     setCollapsed((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
+  /** 维度不用选：优先用当前选中的脑图分支，否则按这句话里的关键词自动推断。 */
+  const inferredDimension = focusedBranch ?? inferDimensionFromText(note);
+  const targetDim = inferredDimension === 'overall' ? 'demand' : inferredDimension;
+  const targetTitle = mapData.branches.find((b) => b.id === targetDim)?.title ?? '需求与客户';
+
   const handleSubmitOpinion = async () => {
-    if (!author.trim() || !note.trim() || saving) return;
+    if (!note.trim() || saving) return;
     setSaving(true);
     try {
       const ok = await onAddHumanOpinion({
-        author: author.trim(),
+        author: author.trim() || '队友',
         stance,
         note: note.trim(),
-        dimension,
+        dimension: inferredDimension,
       });
       if (ok) {
         setAuthor('');
         setNote('');
         setFormOpen(false);
-        const targetDim = dimension === 'overall' ? 'demand' : dimension;
         setCollapsed((prev) => ({ ...prev, [targetDim]: false }));
         setFocusedBranch(targetDim);
       }
@@ -119,31 +119,8 @@ export function DecisionMapTab({
       {formOpen && (
         <div className="dmap-human-form">
           <div className="meta">先记下真人团队的直觉判断，系统会自动与 AI 顾问和模拟客户对照找分歧：</div>
-          <div className="dmap-form-row">
-            <input
-              type="text"
-              className="rp-input"
-              maxLength={24}
-              aria-label="队友或合伙人姓名"
-              placeholder="姓名（如：合伙人老周）"
-              value={author}
-              onChange={(e) => setAuthor(e.target.value)}
-            />
-            <select
-              className="rp-input dmap-dim-select"
-              aria-label="对照维度"
-              value={dimension}
-              onChange={(e) => setDimension(e.target.value as DecisionDimensionId | 'overall')}
-            >
-              {DIMENSION_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </div>
           <div className="dmap-stance-group" role="radiogroup" aria-label="立场选择">
-            {(['support', 'oppose', 'watch'] as const).map((s) => (
+            {FORM_STANCES.map((s) => (
               <button
                 key={s}
                 type="button"
@@ -166,17 +143,27 @@ export function DecisionMapTab({
             onChange={(e) => setNote(e.target.value)}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing) return;
-              if (e.key === 'Enter' && author.trim() && note.trim()) {
+              if (e.key === 'Enter' && note.trim()) {
                 e.preventDefault();
                 void handleSubmitOpinion();
               }
             }}
           />
+          <input
+            type="text"
+            className="rp-input"
+            maxLength={24}
+            aria-label="队友或合伙人姓名"
+            placeholder="（可选）姓名，不填默认记为“队友”"
+            value={author}
+            onChange={(e) => setAuthor(e.target.value)}
+          />
+          <div className="meta">维度不用选，系统自动归入「{targetTitle}」</div>
           <div className="row">
             <button
               type="button"
               className="btn primary rp-btn-sm"
-              disabled={!author.trim() || !note.trim() || saving}
+              disabled={!note.trim() || saving}
               onClick={() => void handleSubmitOpinion()}
             >
               {saving ? '保存中…' : '记入对照'}

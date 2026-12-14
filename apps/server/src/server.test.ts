@@ -937,11 +937,22 @@ test('M1.8 反滑跪追问 POST /api/sessions/:id/challenge：2 次滑跪强锁�
   }
 });
 
-test('M1.8 真人专家蒸馏与保真度校验（/api/personas）+ 团队真人盲投刷新 decisionMap', async () => {
+test('M1.8 真人专家蒸馏与盲测基线扣减校验（/api/personas）+ 团队真人盲投刷新 decisionMap', async () => {
   const f = fixtures.find(x => x.id === 'golden-01-go')!;
-  const s = await boot(new CassetteChannel(f));
+  const scriptedChoices: (0 | 1)[] = [0, 1, 0, 1, 0, 0, 1, 0, 1, 0];
+  let blindCalls = 0;
+  const s = await boot(new CassetteChannel(f), new Store(), {
+    predictHoldoutAnswers: async ({ questions }) => {
+      blindCalls++;
+      return questions.map((q, idx) => ({
+        questionId: q.id,
+        choice: scriptedChoices[idx] ?? 0,
+        reason: `盲测独立推演第 ${idx + 1} 题`,
+      }));
+    },
+  });
   try {
-    // 1) 蒸馏真人专家：脱敏保护 + 总长 ≤800 + 5 道留出题
+    // 1) 蒸馏真人专家：脱敏保护 + 总长 ≤800 + 10 道留出题 + 零 predicted 泄漏 + 蒸馏阶段不触发预测
     const distilled = await s.api('POST', '/api/personas/distill', {
       name: '陈财务顾问',
       notes: '王总常说现金流第一，单笔预算超过 50万元 必须先跑两周小试点验证回款与毛利',
@@ -951,8 +962,12 @@ test('M1.8 真人专家蒸馏与保真度校验（/api/personas）+ 团队真人
     });
     assert.equal(distilled.status, 201, JSON.stringify(distilled.body));
     const p = distilled.body;
-    assert.equal(p.holdoutQuestions.length, 5);
+    assert.equal(p.holdoutQuestions.length, 10);
+    assert.equal(blindCalls, 0, '蒸馏创建阶段不应提前运行盲测预测');
     assert.equal(p.consentConfirmed, true);
+    assert.equal(p.seatTier, 'guest');
+    assert.equal(p.coreSeatEligible, false);
+    assert.ok(!JSON.stringify(p).includes('"predicted"'), '蒸馏响应严禁包含 predicted 字段');
     const cardText = p.card.mentalModel + p.card.heuristics + p.card.redLines + p.card.tone + p.card.blindSpots;
     assert.ok([...cardText].length <= 800);
     assert.ok(!cardText.includes('王总') && !cardText.includes('50万元') && !cardText.includes('13812345678'));
@@ -961,25 +976,40 @@ test('M1.8 真人专家蒸馏与保真度校验（/api/personas）+ 团队真人
     assert.equal(list.status, 200);
     assert.equal(list.body.length, 1);
     assert.equal(list.body[0].id, p.id);
+    assert.ok(!JSON.stringify(list.body).includes('"predicted"'), '查询列表响应严禁包含 predicted 字段');
 
-    // 2) 保真度校验：低一致率（2/5 = 40% < 70%）触发 lowFidelityWarning 与明确 disclaimer
+    // 2) 保真度校验：低一致率（4/10 = 40%，本人基线 6/10 = 60%，低于基线 2 题）触发未通过证明与 guest 限制
     const lowAnswers = p.holdoutQuestions.map((q: any, idx: number) => ({
       questionId: q.id,
-      answer: idx < 2 ? q.predicted : (q.predicted === 0 ? 1 : 0),
+      answer: idx < 4 ? scriptedChoices[idx] : (scriptedChoices[idx] === 0 ? 1 : 0),
     }));
     const lowRes = await s.api('POST', `/api/personas/${p.id}/verify`, { answers: lowAnswers });
     assert.equal(lowRes.status, 200);
+    assert.equal(blindCalls, 1);
     assert.equal(lowRes.body.fidelityPct, 40);
+    assert.equal(lowRes.body.verified, false);
     assert.equal(lowRes.body.lowFidelityWarning, true);
-    assert.equal(lowRes.body.disclaimer, '与本人一致率 40%（<70%），仅供参考，仅限无否决权列席');
+    assert.equal(lowRes.body.seatTier, 'guest');
+    assert.equal(lowRes.body.coreSeatEligible, false);
+    assert.ok(String(lowRes.body.verificationSummary).includes('还不能证明像本人'));
+    assert.ok(String(lowRes.body.disclaimer).includes('还不能证明像本人'));
+    assert.ok(!JSON.stringify(lowRes.body).includes('"predicted"'), '校验响应严禁包含 predicted 字段');
 
-    // 3) 再次校验高一致率（5/5 = 100%）→ 清除低保真警告
-    const hiAnswers = p.holdoutQuestions.map((q: any) => ({ questionId: q.id, answer: q.predicted }));
+    // 3) 再次校验真实一致通过（10/10 = 100%，本人 6 题 0 + 4 题 1 -> 基线 60%，高出基线 4 题 >= 2）
+    const hiAnswers = p.holdoutQuestions.map((q: any, idx: number) => ({ questionId: q.id, answer: scriptedChoices[idx] }));
     const hiRes = await s.api('POST', `/api/personas/${p.id}/verify`, { answers: hiAnswers });
     assert.equal(hiRes.status, 200);
+    assert.equal(blindCalls, 2);
     assert.equal(hiRes.body.fidelityPct, 100);
+    assert.equal(hiRes.body.baselinePct, 60);
+    assert.equal(hiRes.body.aboveBaselineCount, 4);
+    assert.equal(hiRes.body.verified, true);
     assert.equal(hiRes.body.lowFidelityWarning, false);
+    assert.equal(hiRes.body.seatTier, 'core_eligible');
+    assert.equal(hiRes.body.coreSeatEligible, true);
+    assert.equal(hiRes.body.verificationSummary, '与本人一致 10/10，比一直选同一项高 4 题');
     assert.equal(hiRes.body.disclaimer, undefined);
+    assert.ok(!JSON.stringify(hiRes.body).includes('"predicted"'), '通过校验响应严禁包含 predicted 字段');
 
     // 4) 跑完 golden-01-go 裁决后，提交团队真人反对盲投 → 实时刷新 decisionMap 人机分歧计数，同时核心快照仍冻结
     const id = await s.open(f);

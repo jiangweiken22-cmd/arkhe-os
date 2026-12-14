@@ -1,5 +1,6 @@
 // 确定性决策地图构建器：纯函数、零 LLM 调用、零编造，支持三方一致性着色（AI 席位 × 模拟人群 × 真人盲投）与 Mermaid 渲染。
 import {
+  dutyOf,
   isGuestSeat,
   seatDisplayName,
   type AudiencePanelSummary,
@@ -63,17 +64,41 @@ function audiencePolarity(audience: AudiencePanelSummary | null | undefined): Po
   return 'neutral';
 }
 
-function aggregatePolarity(polarities: readonly Polarity[]): Polarity | null {
-  if (polarities.length === 0) return null;
-  let pos = 0;
-  let neg = 0;
-  for (const p of polarities) {
-    if (p === 'positive') pos++;
-    else if (p === 'negative') neg++;
-  }
-  if (pos > neg) return 'positive';
-  if (neg > pos) return 'negative';
+const SCORE_DIVERGE_THRESHOLD = 1 - 1e-9;
+
+function polarityToScore(p: Polarity): number {
+  if (p === 'positive') return 1;
+  if (p === 'negative') return -1;
+  return 0;
+}
+
+function scoreToPolarity(score: number | null): Polarity | null {
+  if (score === null) return null;
+  if (score > 1e-9) return 'positive';
+  if (score < -1e-9) return 'negative';
   return 'neutral';
+}
+
+function meanScore(scores: readonly number[]): number | null {
+  if (scores.length === 0) return null;
+  let sum = 0;
+  for (const s of scores) sum += s;
+  return sum / scores.length;
+}
+
+function scoresDiverge(a: number | null, b: number | null): boolean {
+  return a !== null && b !== null && Math.abs(a - b) >= SCORE_DIVERGE_THRESHOLD;
+}
+
+function seatAggregateScore(sv: EffectiveSeatView): number {
+  if (sv.hasVeto || sv.stance === 'oppose') return -1;
+  // 与 orchestrator.ts 的 dutyOf(seat).veto 定义一致：否决专席投出的 support 仅表示未触碰红线，不计入支持分
+  if (sv.stance === 'support') return dutyOf(sv.utterance.seat).veto ? 0 : 1;
+  return 0;
+}
+
+function aggregatePolarity(polarities: readonly Polarity[]): Polarity | null {
+  return scoreToPolarity(meanScore(polarities.map(polarityToScore)));
 }
 
 interface EffectiveSeatView {
@@ -168,14 +193,26 @@ export function buildDecisionMap(input: BuildDecisionMapInput): DecisionMap {
   const humanOpinions = input.humanOpinions ?? [];
   const subQuestions = (input.subQuestions ?? []).map((q) => q.trim()).filter(Boolean);
 
-  // 计算三方主流极性：AI 席位、模拟人群、团队真人盲投
+  // 计算三方均分极性得分（区间 [-1, +1]）：AI 席位、模拟人群、团队真人盲投
   const aiPolarities = seatViews.map((sv) => stanceToPolarity(sv.stance, sv.hasVeto));
+  const aiSeatScores = seatViews.map(seatAggregateScore);
   const hasVeto = seatViews.some((sv) => sv.hasVeto);
-  const aiPolarity: Polarity = hasVeto ? 'negative' : (aggregatePolarity(aiPolarities) ?? 'neutral');
-  const aiHasSplit = aiPolarities.includes('positive') && aiPolarities.includes('negative');
+  const aiScore: number | null = seatViews.length === 0
+    ? null
+    : (hasVeto ? -1 : meanScore(aiSeatScores));
+  const aiPolarity: Polarity = scoreToPolarity(aiScore) ?? 'neutral';
+  const aiHasSplit = aiSeatScores.some((s) => s > 0) && aiSeatScores.some((s) => s < 0);
 
   const audPol = audiencePolarity(input.audience);
-  const humanPol = aggregatePolarity(humanOpinions.map((h) => humanStanceToPolarity(h.stance)));
+  const audScore = audPol === null ? null : polarityToScore(audPol);
+
+  const humanScores = humanOpinions.map((h) => polarityToScore(humanStanceToPolarity(h.stance)));
+  const humanScore = meanScore(humanScores);
+  const humanPol = scoreToPolarity(humanScore);
+
+  const aiHumanDivergent = scoresDiverge(aiScore, humanScore);
+  const audHumanDivergent = scoresDiverge(audScore, humanScore);
+  const aiAudDivergent = scoresDiverge(aiScore, audScore);
 
   const classifyClaim = (sv: EffectiveSeatView): DecisionMapAlignment => {
     const p = stanceToPolarity(sv.stance, sv.hasVeto);
@@ -275,8 +312,8 @@ export function buildDecisionMap(input: BuildDecisionMapInput): DecisionMap {
     const highPct = Math.round(input.audience.willingness.upper * 100);
     const blocker = input.audience.topTrustBlockers[0];
     let audAlign: DecisionMapAlignment = 'consensus';
-    if (isOpposite(humanPol, audPol)) audAlign = 'human_ai_divergent';
-    else if (isOpposite(audPol, aiPolarity)) audAlign = 'split';
+    if (audHumanDivergent) audAlign = 'human_ai_divergent';
+    else if (aiAudDivergent) audAlign = 'split';
     else if (audPol === 'neutral' && aiHasSplit) audAlign = 'split';
     audienceNode = {
       id: 'audience-panel',
@@ -290,13 +327,11 @@ export function buildDecisionMap(input: BuildDecisionMapInput): DecisionMap {
 
   // 挂入团队真人盲投节点
   const humanNodes: DecisionMapNode[] = humanOpinions.map((h, idx) => {
-    const hp = humanStanceToPolarity(h.stance);
+    const hScore = polarityToScore(humanStanceToPolarity(h.stance));
     let align: DecisionMapAlignment = 'consensus';
-    if (isOpposite(hp, aiPolarity) || isOpposite(hp, audPol)) {
+    if (aiHumanDivergent || audHumanDivergent) {
       align = 'human_ai_divergent';
-    } else if (h.stance === 'caution' && aiPolarity === 'positive' && !aiHasSplit) {
-      align = 'human_ai_divergent';
-    } else if (aiHasSplit || (hp === 'neutral' && aiPolarity !== 'neutral')) {
+    } else if (aiHasSplit || (humanOpinions.length > 1 && scoresDiverge(hScore, humanScore))) {
       align = 'split';
     }
     const roleSuffix = h.roleTitle ? `（${h.roleTitle}）` : '';
@@ -333,12 +368,12 @@ export function buildDecisionMap(input: BuildDecisionMapInput): DecisionMap {
 
   let rootAlignment: DecisionMapAlignment = 'consensus';
   if (
-    isOpposite(humanPol, aiPolarity)
-    || isOpposite(humanPol, audPol)
+    aiHumanDivergent
+    || audHumanDivergent
     || humanNodes.some((n) => n.alignment === 'human_ai_divergent')
   ) {
     rootAlignment = 'human_ai_divergent';
-  } else if (aiHasSplit || isOpposite(audPol, aiPolarity) || dimensionNodes.some((d) => d.alignment === 'split')) {
+  } else if (aiHasSplit || aiAudDivergent || dimensionNodes.some((d) => d.alignment === 'split')) {
     rootAlignment = 'split';
   }
 
