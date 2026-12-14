@@ -170,6 +170,7 @@ export interface AudiencePanelSpec {
   calibrationK?: number;
   calibrationN?: number;
   importedSamples?: PersonaSample[];
+  preferSsr?: boolean;
 }
 
 export type PurchaseIntent = 'certain' | 'probable' | 'maybe' | 'unlikely' | 'never';
@@ -189,6 +190,8 @@ export interface PersonaSample {
   trustBlocker?: string;
   switchingCost?: string;
   vw?: { tooCheap: number; bargain: number; expensive: number; tooExpensive: number };
+  freeResponse?: string;
+  ssrPmf?: Record<PurchaseIntent, number>;
 }
 
 export interface IntentDist {
@@ -208,7 +211,8 @@ export interface AudienceWarning {
     | 'channel_divergence'
     | 'timeout_degraded'
     | 'real_sim_divergence'
-    | 'partial_batch_failed';
+    | 'partial_batch_failed'
+    | 'ssr_fallback';
   message: string;
   metric?: number;
 }
@@ -270,6 +274,19 @@ export interface AudiencePanelSummary {
   detailPath?: string;
   sources: SourceRef[];
   test48h?: { action: string; metric: string; predictionId?: string };
+  scoringMethod?: 'ssr-embedding' | 'ssr-lexical' | 'direct-enum';
+  focusGroup?: {
+    transcript: Array<{ personaId: string; role: 'skeptic' | 'hesitant' | 'buyer'; quote: string }>;
+    preUpper: number;
+    postUpper: number;
+    persuasionDropPct: number;
+    topObjection: string;
+  };
+  priceCurve?: {
+    points: Array<{ price: number; trialRate: number; revenueIndex: number }>;
+    maxRevenuePrice: number;
+    maxTrialPrice: number;
+  };
 }
 
 export interface AudienceSimulationResult {

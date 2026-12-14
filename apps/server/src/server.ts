@@ -202,7 +202,12 @@ export function createApp(o: AppOptions): Server {
           },
           callBatch: async ({ channel, system, prompt, signal }) => {
             const target: ChannelId = available.includes(channel) ? channel : channels[0];
-            const out = await router.rawCall(target, { sessionId: r.id, system, prompt, timeoutMs: audienceTimeoutMs }, signal);
+            const out = await router.rawCall(target, { sessionId: r.id, seat: 'guest:audience', system, prompt, timeoutMs: audienceTimeoutMs }, signal);
+            return out.text;
+          },
+          callFocusGroup: async ({ channel, system, prompt, signal }) => {
+            const target: ChannelId = available.includes(channel) ? channel : channels[0];
+            const out = await router.rawCall(target, { sessionId: r.id, seat: 'guest:focus-group', system, prompt, timeoutMs: Math.min(30_000, audienceTimeoutMs) }, signal);
             return out.text;
           },
         },

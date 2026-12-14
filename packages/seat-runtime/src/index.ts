@@ -153,6 +153,11 @@ export class CassetteChannel implements SeatChannel {
       onDelta?.(synth);
       return { channel: this.id, model, text: synth, latencyMs: 0 };
     }
+    if (req.seat === 'guest:focus-group') {
+      const synth = buildOfflineFocusGroupReply(req.prompt);
+      onDelta?.(synth);
+      return { channel: this.id, model, text: synth, latencyMs: 0 };
+    }
     if (isGuestSeat(req.seat)) {
       const synth = buildOfflineGuestReply(req.seat, req.round, req.attempt);
       onDelta?.(synth);
@@ -173,6 +178,13 @@ function buildOfflineAudienceBatchReply(prompt: string): string {
     '对品质一致性和售后响应存疑，短期内不会轻易更换现有供应商',
     '不在当前高频刚需场景内，近期没有额外预算支出计划',
   ];
+  const freeResponses = [
+    '我每天通勤都刚需，这个价格在预算内，开售我第一个买，直接下单。',
+    '离公司很近，性价比能接受，比现有替代品方便不少，大概率会办一个。',
+    '想法还行，但我还没想好，要看环境口碑和下个月预算，先试一次看看。',
+    '听起来不错，不过我现在用的也够了，先收藏一下以后再看，暂时不考虑。',
+    '这个价格太离谱，完全没必要花这个钱，跟我日常场景没关系。',
+  ];
   const blockers = ['品质与准点稳定性', '首次试用门槛与退款规则', '替代品切换习惯成本', '发票与报销流程复杂度', '非当前高频需求'];
   const switches = ['更换现有习惯需要磨合期', '团队成员需重新统一订购方式', '需要财务审批新增供应商', '已有储值卡未消耗完', '缺少口碑背书'];
   return JSON.stringify(
@@ -182,6 +194,7 @@ function buildOfflineAudienceBatchReply(prompt: string): string {
       const base = 240 + (num % 7) * 35;
       return {
         id,
+        freeResponse: `${freeResponses[k]}（样本 ${id}）`,
         intent: intents[k],
         reason: `${reasons[k]}（受访样本 ${id} 独立评估权重 #${num * 7 + i}）`,
         trustBlocker: blockers[(num + i) % blockers.length],
@@ -195,6 +208,28 @@ function buildOfflineAudienceBatchReply(prompt: string): string {
       };
     }),
   );
+}
+
+/** 夹具/离线模式下针对微型焦点小组二轮交锋的确定性回包。 */
+function buildOfflineFocusGroupReply(prompt: string): string {
+  const preMatch = /一轮折算购买意愿上界：([0-9.]+)/.exec(prompt);
+  const preUpper = preMatch ? Number(preMatch[1]) : 0.3;
+  const rows = [...prompt.matchAll(/- (p-\d+) \((skeptic|hesitant|buyer)\):/g)];
+  const transcript = rows.slice(0, 6).map((m) => {
+    const [, personaId, role] = m;
+    const quote = role === 'skeptic'
+      ? '现有替代品够用，品质与售后没保证前不会掏钱'
+      : role === 'hesitant'
+        ? '听完反方顾虑觉得有道理，先等首月口碑再决定'
+        : '依然认可刚需价值，但希望先有首月无忧退款';
+    return { personaId, role, quote };
+  });
+  const postUpper = Math.max(0, Math.round(preUpper * 0.85 * 10000) / 10000);
+  return JSON.stringify({
+    transcript: transcript.length ? transcript : [{ personaId: 'p-1', role: 'skeptic', quote: '替代品够用，先观望真实口碑' }],
+    postUpper,
+    topObjection: '品质与售后稳定性尚未验证',
+  });
 }
 
 /** 夹具/离线模式下针对 M1.7 列席顾问的确定性兜底回包（仅在 replies 未命中时触发，且满足四字段与防回音门禁）。 */
@@ -317,7 +352,7 @@ export class Router {
    */
   async rawCall(
     channelId: ChannelId,
-    req: { sessionId?: string; system: string; prompt: string; model?: string; timeoutMs?: number },
+    req: { sessionId?: string; seat?: SeatId; system: string; prompt: string; model?: string; timeoutMs?: number },
     signal: AbortSignal,
   ): Promise<SeatCallResult> {
     const ch = this.channels.get(channelId);
@@ -329,7 +364,7 @@ export class Router {
     const timeoutMs = req.timeoutMs ?? 60_000;
     const synthReq: SeatCallRequest = {
       sessionId: req.sessionId ?? 'audience',
-      seat: 'guest:audience',
+      seat: req.seat ?? 'guest:audience',
       anonProposalId: 'ANON-PROP-AUDIENCE',
       system: req.system,
       prompt: req.prompt,

@@ -16,6 +16,7 @@ import type {
 import { extractJson } from './gates.js';
 import { ECHO_MAX, jaccard, shingles } from './kernel.js';
 import { redact, restore } from './redact.js';
+import { computeSsrDistribution, type SsrEmbedder } from './ssr.js';
 
 export const AUDIENCE_BATCH_SIZE = 5;
 export const DEFAULT_CALIBRATION_K = 0.5;
@@ -207,9 +208,16 @@ export function calibrateK(kOld: number, kObs: number, n: number): number {
 
 export function computeIntentDist(samples: readonly PersonaSample[]): IntentDist {
   const dist: IntentDist = { certain: 0, probable: 0, maybe: 0, unlikely: 0, never: 0, total: 0 };
+  let hasSsr = false;
   for (const s of samples) {
     if (!s.inMarket) {
       dist.never++;
+      dist.total++;
+      continue;
+    }
+    if (s.ssrPmf) {
+      hasSsr = true;
+      for (const k of INTENTS) dist[k] += s.ssrPmf[k] ?? 0;
       dist.total++;
       continue;
     }
@@ -217,7 +225,102 @@ export function computeIntentDist(samples: readonly PersonaSample[]): IntentDist
     dist[s.intent]++;
     dist.total++;
   }
+  if (hasSsr && dist.total > 0) {
+    // 保留 4 位小数并修正最大桶残差，保证 Σbucket === total
+    let best: PurchaseIntent = 'never';
+    for (const k of INTENTS) {
+      dist[k] = round4(dist[k]);
+      if (dist[k] > dist[best]) best = k;
+    }
+    let others = 0;
+    for (const k of INTENTS) if (k !== best) others += dist[k];
+    dist[best] = round4(Math.max(0, dist.total - others));
+  }
   return dist;
+}
+
+/**
+ * Newton-Miller-Smith（NMS）定价双曲线纯函数：
+ * 在 [pmc * 0.7, pme * 1.3] 间生成 9–13 个离散价格点，结合个体 VW 四价点与购买意愿权重计算
+ * 试用转化率 trialRate 与营收指数 revenueIndex = round2(price * trialRate)，求出最优营收价与最高试用价。
+ */
+export function computeNmsPriceCurve(
+  samples: readonly PersonaSample[],
+  vwRange: { pmc: number; pme: number; opp: number } | null,
+  numPoints = 11,
+): AudiencePanelSummary['priceCurve'] {
+  if (!vwRange || !(vwRange.pmc > 0) || !(vwRange.pme > 0)) return undefined;
+  const valid = samples.filter((s) => s.inMarket && s.vw && isValidVwRow(s.vw));
+  if (valid.length === 0) return undefined;
+
+  const count = Math.min(13, Math.max(9, Math.round(numPoints)));
+  const minP = Math.max(0.01, vwRange.pmc * 0.7);
+  const maxP = Math.max(minP + 0.01, vwRange.pme * 1.3);
+  const step = (maxP - minP) / (count - 1);
+
+  const inMarketCount = samples.filter((s) => s.inMarket).length;
+  const inMarketRatio = samples.length > 0 ? inMarketCount / samples.length : 1;
+
+  const intentWeight = (s: PersonaSample): number => {
+    if (s.ssrPmf) {
+      return (
+        0.75 * (s.ssrPmf.certain ?? 0)
+        + 0.35 * (s.ssrPmf.probable ?? 0)
+        + 0.15 * (s.ssrPmf.maybe ?? 0)
+        + 0.03 * (s.ssrPmf.unlikely ?? 0)
+      );
+    }
+    switch (s.intent) {
+      case 'certain': return 0.75;
+      case 'probable': return 0.35;
+      case 'maybe': return 0.15;
+      case 'unlikely': return 0.03;
+      case 'never': return 0;
+      default: return 0.15;
+    }
+  };
+
+  const priceAccept = (p: number, vw: VwRow): number => {
+    if (p >= vw.tooExpensive) return 0;
+    if (p <= vw.tooCheap) {
+      const ratio = vw.tooCheap > 0 ? Math.max(0, p / vw.tooCheap) : 0;
+      return 0.35 * ratio;
+    }
+    if (p <= vw.bargain) {
+      const span = vw.bargain - vw.tooCheap;
+      return span > 0 ? 0.35 + 0.65 * ((p - vw.tooCheap) / span) : 1;
+    }
+    if (p <= vw.expensive) {
+      const span = vw.expensive - vw.bargain;
+      return span > 0 ? 1 - 0.45 * ((p - vw.bargain) / span) : 0.55;
+    }
+    const span = vw.tooExpensive - vw.expensive;
+    return span > 0 ? 0.55 - 0.5 * ((p - vw.expensive) / span) : 0.05;
+  };
+
+  const points: Array<{ price: number; trialRate: number; revenueIndex: number }> = [];
+  for (let i = 0; i < count; i++) {
+    const price = round2(minP + step * i);
+    let sumProb = 0;
+    for (const s of valid) {
+      sumProb += intentWeight(s) * priceAccept(price, s.vw!);
+    }
+    const trialRate = round4(clamp01((sumProb / valid.length) * inMarketRatio));
+    const revenueIndex = round2(price * trialRate);
+    points.push({ price, trialRate, revenueIndex });
+  }
+
+  let bestRev = points[0];
+  let bestTrial = points[0];
+  for (const pt of points) {
+    if (pt.revenueIndex > bestRev.revenueIndex) bestRev = pt;
+    if (pt.trialRate > bestTrial.trialRate) bestTrial = pt;
+  }
+  return {
+    points,
+    maxRevenuePrice: bestRev.price,
+    maxTrialPrice: bestTrial.price,
+  };
 }
 
 /**
@@ -370,8 +473,9 @@ function buildBatchPrompt(
   const systemLines = [
     `你负责按给定画像独立扮演 ${batch.length} 位真实消费者受访者（不要替产品说话，按各自预算和替代品真实作答）。`,
     `所有字符串值用${lang}书写。不要假定拟定价，按每人各自的四问顺序给出 Van Westendorp 价格数字。`,
+    '请为每位受访者先写一段 30–100 字的第一人称真实购买反应独白（freeResponse，包含生活场景、现有替代品对比与真实顾虑，允许表面客套但要说出真实决定）。',
     '只输出一个 JSON 数组，长度与受访者数量一致，每项格式：',
-    '{"id":"p-1","intent":"certain|probable|maybe|unlikely|never","reason":"具体理由(30-80字)","trustBlocker":"最大顾虑","switchingCost":"切换成本","vw":{"tooCheap":10,"bargain":20,"expensive":40,"tooExpensive":60}}',
+    '{"id":"p-1","freeResponse":"第一人称真实购买反应独白(30-100字)","intent":"certain|probable|maybe|unlikely|never","reason":"具体理由(30-80字)","trustBlocker":"最大顾虑","switchingCost":"切换成本","vw":{"tooCheap":10,"bargain":20,"expensive":40,"tooExpensive":60}}',
   ];
   if (extraInstruction) systemLines.push(extraInstruction);
   const system = systemLines.join('\n');
@@ -410,9 +514,11 @@ function parseBatchReplies(
       && ['tooCheap', 'bargain', 'expensive', 'tooExpensive'].every((k) => typeof vwRaw[k] === 'number' && Number.isFinite(vwRaw[k]))
       ? { tooCheap: vwRaw.tooCheap, bargain: vwRaw.bargain, expensive: vwRaw.expensive, tooExpensive: vwRaw.tooExpensive }
       : undefined;
+    const freeResponse = unredact(item.freeResponse);
     out.set(batch[i].id, {
       intent,
-      reason: unredact(item.reason) ?? '',
+      ...(freeResponse ? { freeResponse } : {}),
+      reason: unredact(item.reason) ?? (freeResponse ? freeResponse.slice(0, 80) : ''),
       trustBlocker: unredact(item.trustBlocker),
       switchingCost: unredact(item.switchingCost),
       ...(vw ? { vw } : {}),
@@ -423,6 +529,8 @@ function parseBatchReplies(
 
 export interface SimulateAudienceDeps {
   callBatch: (req: { channel: 'dsh' | 'claude-cli'; system: string; prompt: string; signal: AbortSignal }) => Promise<string>;
+  callFocusGroup?: (req: { channel: 'dsh' | 'claude-cli'; system: string; prompt: string; signal: AbortSignal }) => Promise<string>;
+  ssrEmbedder?: SsrEmbedder;
   now?: () => number;
   signal?: AbortSignal;
   availableChannels?: readonly ('dsh' | 'claude-cli')[];
@@ -530,11 +638,148 @@ async function runSinglePass(
   return runBatchItems(spec, samples, seed, deps, channels);
 }
 
+async function applySsrToSamples(
+  samples: PersonaSample[],
+  locale: Locale,
+  embedder?: SsrEmbedder,
+): Promise<'ssr-embedding' | 'ssr-lexical' | 'direct-enum'> {
+  const withFree = samples.filter((s) => s.inMarket && typeof s.freeResponse === 'string' && s.freeResponse.trim().length > 0);
+  if (withFree.length === 0) return 'direct-enum';
+  let method: 'ssr-embedding' | 'ssr-lexical' = embedder ? 'ssr-embedding' : 'ssr-lexical';
+  for (const s of withFree) {
+    const res = await computeSsrDistribution(s.freeResponse!, locale, { embedder });
+    s.ssrPmf = res.pmf;
+    s.intent = res.intent;
+    if (!s.reason) s.reason = s.freeResponse!.slice(0, 80);
+    method = res.method;
+  }
+  return method;
+}
+
+function truncateQuote(s: string, max = 34): string {
+  const chars = [...s.trim()];
+  return chars.length <= max ? chars.join('') : chars.slice(0, max - 1).join('') + '…';
+}
+
+async function runMicroFocusGroup(
+  spec: AudiencePanelSpec,
+  samples: readonly PersonaSample[],
+  preUpper: number,
+  topTrustBlockers: readonly string[],
+  deps: SimulateAudienceDeps,
+  channel: 'dsh' | 'claude-cli',
+): Promise<AudiencePanelSummary['focusGroup']> {
+  const inMarket = samples.filter((s) => s.inMarket && s.intent);
+  if (inMarket.length === 0) return undefined;
+
+  const skeptics = inMarket
+    .filter((s) => s.intent === 'never' || s.intent === 'unlikely')
+    .slice(0, 2);
+  const hesitants = inMarket
+    .filter((s) => s.intent === 'maybe')
+    .slice(0, 2);
+  const buyers = [
+    ...inMarket.filter((s) => s.intent === 'certain'),
+    ...inMarket.filter((s) => s.intent === 'probable'),
+  ].slice(0, 2);
+
+  const panel: Array<{ persona: PersonaSample; role: 'skeptic' | 'hesitant' | 'buyer' }> = [
+    ...skeptics.map((persona) => ({ persona, role: 'skeptic' as const })),
+    ...hesitants.map((persona) => ({ persona, role: 'hesitant' as const })),
+    ...buyers.map((persona) => ({ persona, role: 'buyer' as const })),
+  ];
+  if (panel.length === 0) return undefined;
+
+  const fallbackTopObjection = topCounts(
+    [...skeptics, ...hesitants].map((s) => s.trustBlocker || s.reason),
+    1,
+  )[0] ?? topTrustBlockers[0] ?? '性价比与替代品对比';
+
+  const buildDeterministic = (): NonNullable<AudiencePanelSummary['focusGroup']> => {
+    const transcript = panel.map(({ persona, role }) => {
+      const base = role === 'skeptic'
+        ? (persona.trustBlocker ? `质疑${persona.trustBlocker}，现用${persona.currentAlternative}够用` : (persona.reason || '性价比不够高'))
+        : role === 'hesitant'
+          ? (persona.trustBlocker ? `听到反对后更担心${persona.trustBlocker}，先观望` : (persona.reason || '再看首月口碑'))
+          : (persona.reason ? `认可核心价值，但需解决${fallbackTopObjection}` : '满足日常刚需愿先试用');
+      return { personaId: persona.id, role, quote: truncateQuote(base, 32) };
+    });
+    // 反方存在且高敏感/有顾虑时量化合理劝退幅度（8%–25%）
+    const sensitiveCount = [...buyers, ...hesitants].filter((s) => s.priceSensitivity !== 'low').length;
+    const dropFactor = skeptics.length === 0
+      ? (topTrustBlockers.length > 0 ? 0.06 : 0)
+      : Math.min(0.28, 0.08 + skeptics.length * 0.05 + sensitiveCount * 0.025);
+    const postUpper = round4(clamp01(preUpper * (1 - dropFactor)));
+    const persuasionDropPct = preUpper > 0 ? round2(Math.max(0, ((preUpper - postUpper) / preUpper) * 100)) : 0;
+    return {
+      transcript,
+      preUpper: round4(preUpper),
+      postUpper,
+      persuasionDropPct,
+      topObjection: truncateQuote(fallbackTopObjection, 28),
+    };
+  };
+
+  if (!deps.callFocusGroup) return buildDeterministic();
+
+  try {
+    const signal = deps.signal ?? new AbortController().signal;
+    const redacted = redact(spec.proposal);
+    const system = [
+      '你负责主持一场微型消费者焦点小组二轮交锋：反对者提出真实质疑，犹豫者与高意向者听完后各自回应并评估是否被劝退。',
+      '只输出一个 JSON 对象：{"transcript":[{"personaId":"p-1","role":"skeptic|hesitant|buyer","quote":"<=30字台词"}],"postUpper":0.25,"topObjection":"最具杀伤力的反对点"}',
+    ].join('\n');
+    const prompt = [
+      `待讨论方案：${redacted.text}`,
+      `一轮折算购买意愿上界：${round4(preUpper)}`,
+      '参会受访者：',
+      ...panel.map(({ persona, role }) =>
+        `- ${persona.id} (${role}): 现用=${persona.currentAlternative} / 意向=${persona.intent} / 理由=${redact(persona.reason ?? '').text} / 顾虑=${redact(persona.trustBlocker ?? '').text}`,
+      ),
+    ].join('\n');
+    const raw = await deps.callFocusGroup({ channel, system, prompt, signal });
+    const parsed = extractJson(raw) as Record<string, any> | undefined;
+    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.transcript) || parsed.transcript.length === 0) {
+      return buildDeterministic();
+    }
+    const validRoles = new Set(['skeptic', 'hesitant', 'buyer']);
+    const transcript = parsed.transcript
+      .filter((x: any) => x && typeof x.personaId === 'string' && validRoles.has(x.role) && typeof x.quote === 'string' && x.quote.trim())
+      .slice(0, 6)
+      .map((x: any) => ({
+        personaId: x.personaId.trim(),
+        role: x.role as 'skeptic' | 'hesitant' | 'buyer',
+        quote: truncateQuote(restore(x.quote.trim(), redacted.map), 32),
+      }));
+    if (transcript.length === 0) return buildDeterministic();
+    const rawPost = typeof parsed.postUpper === 'number' && Number.isFinite(parsed.postUpper)
+      ? clamp01(parsed.postUpper)
+      : buildDeterministic().postUpper;
+    const postUpper = round4(rawPost);
+    const persuasionDropPct = preUpper > 0 ? round2(Math.max(0, ((preUpper - postUpper) / preUpper) * 100)) : 0;
+    const topObjection = typeof parsed.topObjection === 'string' && parsed.topObjection.trim()
+      ? truncateQuote(restore(parsed.topObjection.trim(), redacted.map), 28)
+      : truncateQuote(fallbackTopObjection, 28);
+    return {
+      transcript,
+      preUpper: round4(preUpper),
+      postUpper,
+      persuasionDropPct,
+      topObjection,
+    };
+  } catch (err) {
+    if (deps.signal?.aborted) throw err;
+    return buildDeterministic();
+  }
+}
+
 /**
  * 目标人群模拟完整引擎：
  * 配额抽样 → 每批 ≤ 5 人并发扮演（Promise.allSettled 单批断路切换备用通道重试、保留成功批次）
+ * → SSR 语义相似度分布评分（有 freeResponse 自动启用，无则向后兼容枚举选档）
  * → 一致性黄牌检测（命中定向补抽最多 15–20 人并切换异构通道，仍命中则外扩区间 20%）
- * → 真实导入样本对照回灌 → Van Westendorp 严格单调校验与线性插值 + 意愿双重折算 + 9 人深访摘要 + 48h Prediction。
+ * → 真实导入样本对照回灌 → Van Westendorp 严格单调校验与线性插值 + NMS 定价营收双曲线
+ * → 微型焦点小组二轮交锋 + 意愿双重折算 + 9 人深访摘要 + 48h Prediction。
  */
 export async function simulateAudience(
   spec: AudiencePanelSpec,
@@ -548,6 +793,7 @@ export async function simulateAudience(
   const pass1 = await runSinglePass(spec, spec.seed, deps, channels);
   let samples = pass1.samples;
   let totalFailedBatches = pass1.failedBatches;
+  let scoringMethod = await applySsrToSamples(samples, spec.locale, deps.ssrEmbedder);
   let check = detectInconsistency(samples);
   let resampled = false;
 
@@ -583,6 +829,8 @@ export async function simulateAudience(
           progressBase: { completed: pass1.totalBatches, total: pass1.totalBatches, failedBatches: pass1.failedBatches },
         });
         totalFailedBatches += pass2.failedBatches;
+        const pass2Method = await applySsrToSamples(pass2.samples, spec.locale, deps.ssrEmbedder);
+        if (pass2Method !== 'direct-enum') scoringMethod = pass2Method;
         const replacedById = new Map(pass2.samples.filter((s) => s.intent).map((s) => [s.id, s]));
         samples = samples.map((s) => replacedById.get(s.id) ?? s);
       } catch (err) {
@@ -595,6 +843,12 @@ export async function simulateAudience(
   }
 
   const warnings: AudienceWarning[] = [...check.warnings];
+  if (spec.preferSsr === true && scoringMethod === 'direct-enum') {
+    warnings.push({
+      code: 'ssr_fallback',
+      message: '样本未提供自由文本独白，未用 SSR，已退回枚举选档',
+    });
+  }
   if (totalFailedBatches > 0) {
     warnings.push({
       code: 'partial_batch_failed',
@@ -628,7 +882,12 @@ export async function simulateAudience(
       const simInMarket = samples.filter((s) => s.inMarket && s.intent);
       const simPool = simInMarket.length ? simInMarket : samples;
       const simBuyRate = simPool.length
-        ? round4(simPool.filter((s) => s.intent === 'certain' || s.intent === 'probable').length / simPool.length)
+        ? round4(
+          simPool.reduce((acc, s) => {
+            if (s.ssrPmf) return acc + (s.ssrPmf.certain ?? 0) + (s.ssrPmf.probable ?? 0);
+            return acc + (s.intent === 'certain' || s.intent === 'probable' ? 1 : 0);
+          }, 0) / simPool.length,
+        )
         : 0;
       const diffPctPoints = round2(Math.abs(realBuyRate - simBuyRate) * 100);
       realSampleComparison = {
@@ -652,6 +911,7 @@ export async function simulateAudience(
   const validVwRows = vwRows.filter(isValidVwRow);
   const invalidVwCount = vwRows.length - validVwRows.length;
   const vw = vanWestendorp(validVwRows);
+  const priceCurve = computeNmsPriceCurve(samples, vw, 9);
   const currency = spec.locale === 'en-US' ? 'USD' : 'CNY';
   const calibratedLabel = calibrationN > 0 ? `已校准 ${calibrationN} 次` : '经验初值（未校准）';
   const deepDives = pickDeepDive(samples);
@@ -660,6 +920,7 @@ export async function simulateAudience(
   const simTopBlockers = topCounts(samples.filter((s) => s.inMarket).map((s) => s.trustBlocker), 3);
   const realTopBlockers = topCounts(importedBlockers, 2);
   const topTrustBlockers = [...new Set([...realTopBlockers, ...simTopBlockers])].slice(0, 4);
+  const focusGroup = await runMicroFocusGroup(spec, samples, will.upper, topTrustBlockers, deps, channels[0]);
 
   const predId = `${spec.sessionId ?? 'audience'}:audience-48h:0`;
   const test48hAction = spec.locale === 'en-US'
@@ -704,6 +965,9 @@ export async function simulateAudience(
     invalidVwCount,
     sources: [...(spec.sources ?? [])],
     test48h: { action: test48hAction, metric: test48hMetric, predictionId: predId },
+    scoringMethod,
+    ...(focusGroup ? { focusGroup } : {}),
+    ...(priceCurve ? { priceCurve } : {}),
   };
 
   const importedNote = imported.length > 0
