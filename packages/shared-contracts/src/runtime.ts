@@ -308,12 +308,87 @@ export interface AudienceDraft {
   importedSamples?: PersonaSample[];
 }
 
+export interface SeatRebuttalRecord<S extends SeatId = SeatId> {
+  id: string;
+  seatId: S;
+  challenge: string;
+  newEvidence?: string;
+  originalStance: Stance;
+  finalStance: Stance;
+  originalVeto: boolean;
+  finalVeto: boolean;
+  claim: string;
+  evidence: string[];
+  flipCondition: string;
+  attempts: number;
+  blockedSycophancy: boolean;
+  lockedToOriginal: boolean;
+  createdAt: number;
+}
+
+export interface HoldoutQuestion {
+  id: string;
+  scenario: string;
+  options: [string, string];
+  predicted: 0 | 1;
+  humanAnswer?: 0 | 1;
+}
+
+export interface StoredPersona {
+  id: string;
+  name: string;
+  slug: string;
+  card: PersonaCard;
+  holdoutQuestions: HoldoutQuestion[];
+  fidelityPct?: number;
+  lowFidelityWarning?: boolean;
+  disclaimer?: string;
+  consentConfirmed: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface HumanOpinion {
+  id: string;
+  authorName: string;
+  roleTitle?: string;
+  stance: 'support' | 'oppose' | 'conditional' | 'caution';
+  claim: string;
+  flipCondition?: string;
+  createdAt: number;
+}
+
+export type DecisionMapAlignment = 'consensus' | 'split' | 'human_ai_divergent';
+
+export interface DecisionMapNode {
+  id: string;
+  kind: 'problem' | 'dimension' | 'claim' | 'evidence' | 'flip_condition' | 'human_opinion' | 'audience';
+  label: string;
+  seatId?: SeatId;
+  stance?: Stance;
+  alignment?: DecisionMapAlignment;
+  utteranceIds: string[];
+  children: DecisionMapNode[];
+}
+
+export interface DecisionMap {
+  root: DecisionMapNode;
+  summary: {
+    consensusCount: number;
+    splitCount: number;
+    humanAiDivergentCount: number;
+    topDivergence: string;
+  };
+  mermaid: string;
+}
+
 export interface VerdictOrder<S extends SeatId = SeatRole> {
   sessionId: string; verdict: Verdict; quant: QuantResult | null; // blocked 时为 null
   stopLossCny: number; owner: string; reviewDates: { t30: string; t90: string };
   dissents: AuditReport<S>['dissents']; predictions: Prediction<S>[]; snapshotHash: string; // A2
   cashflow?: CashflowProjection | null;
   audience?: AudiencePanelSummary | null;
+  decisionMap?: DecisionMap;
 }
 export type SessionState = 'draft' | 'grilling' | 'anonymizing' | 'decomposing' | 'deliberating'
   | 'veto_review' | 'scoring' | 'summarizing' | 'issued' | 'suspended';
@@ -328,6 +403,8 @@ export interface AuditReport<S extends SeatId = SeatRole> {
   stopLossCny?: number;
   cashflow?: CashflowProjection | null;
   evidence?: EvidenceRef[];
+  rebuttalBlocks?: number;
+  rebuttals?: SeatRebuttalRecord<S>[];
 }
 export type ServerEvent<S extends SeatId = SeatRole> =
   | { type: 'state'; from: SessionState; to: SessionState; at: number }
@@ -336,6 +413,7 @@ export type ServerEvent<S extends SeatId = SeatRole> =
   | { type: 'seat.start'; seat: S; round: number; channel: ChannelId | SeatModelId } // 主模型没有通道时是模型名
   | { type: 'seat.delta'; seat: S; text: string }
   | { type: 'seat.done'; utterance: SeatUtterance<S> }
+  | { type: 'seat.rebuttal'; rebuttal: SeatRebuttalRecord<S> }
   | { type: 'gate.reject'; seat: S; attempt: number; reasons: string[]; uiReasons?: string[] }
   | { type: 'channel.degraded'; seat: S; from: ChannelId | SeatModelId; to: ChannelId | null; reason: string; userReason?: string }
   | { type: 'verdict'; order: VerdictOrder<S>; audit: AuditReport<S> }

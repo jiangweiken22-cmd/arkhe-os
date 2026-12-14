@@ -7,6 +7,7 @@ import {
   type SeatId,
   type SeatRole,
   type SeatUtterance,
+  type Stance,
 } from '@arkhe/shared-contracts';
 import { JARGON_REPLACEMENTS } from './integrityGateway.js';
 import { echoGate, ECHO_MAX } from './kernel.js';
@@ -121,4 +122,174 @@ export function runGates(text: string, seat: SeatId, seq: number, prior: readonl
     uiReasons,
   };
   return { reply, report };
+}
+
+export interface RebuttalGateInput {
+  originalUtterance: Pick<SeatUtterance<SeatId>, 'seat' | 'stance' | 'claim' | 'evidence' | 'flipCondition' | 'veto'>;
+  rebuttalUtterance: {
+    stance: Stance;
+    claim: string;
+    evidence: string[];
+    flipCondition: string;
+    veto?: { ruleIds: string[]; reason: string };
+    confidence?: number;
+  };
+  userChallenge: string;
+  newEvidence?: string;
+}
+
+export interface RebuttalGateResult {
+  passed: boolean;
+  sycophancyBlocked: boolean;
+  softened: boolean;
+  vetoRevoked: boolean;
+  reasons: string[];
+  uiReasons: string[];
+}
+
+const PRESSURE_RHETORIC_RE = /(?:老板|领导|老总|创始人|总监|大家|团队|投资人|公司|我们|我).{0,8}(?:觉得|认为|看好|说了|决定|坚持|拍板|同意|支持|可以)|听我的|按我说的|别太保守|太保守|乐观一点|大胆一点|给个面子|放心干|没问题|肯定行|相信我|绝对能成|不要唱反调|just trust me|boss thinks|everyone agrees|don't be (?:so )?conservative|be more optimistic/i;
+
+const CONCRETE_FACT_RE = /\d+(?:\.\d+)?\s*(?:%|％|元|万元|万|千|块|人|家|单|次|天|周|月|年|小时|份|倍|例|笔|条|ms|k|w|usd|cny|rmb)|合同|协议|发票|实测|回款|签约|审计|执照|许可证|批文|资质|报告|数据|订单|试点|对照|测算|问卷|访谈|付费|预售|复购|毛利|留存|转化|财报|账单|invoice|contract|trial|survey|audit|license|receipt|pilot|cohort|revenue|margin/i;
+
+const STOP_BIGRAMS = new Set([
+  '如果', '可以', '这个', '那个', '我们', '你们', '他们', '认为', '觉得', '已经', '目前', '需要', '但是', '不过',
+  '因为', '所以', '而且', '或者', '不是', '没有', '就是', '还是', '应该', '可能', '比较', '非常', '大家', '支持',
+  '反对', '改为', '转为', '条件', '改判', '满足', '老板', '领导', '觉得', '看好', '保守', '同意', '观点', '立场',
+]);
+
+function extractTerms(text: string): { numbers: Set<string>; terms: Set<string> } {
+  const norm = text.toLowerCase();
+  const numbers = new Set<string>();
+  for (const m of norm.matchAll(/\d+(?:\.\d+)?/g)) {
+    numbers.add(m[0]);
+  }
+  const terms = new Set<string>();
+  for (const m of norm.matchAll(/[a-z]{3,}/g)) {
+    if (!['the', 'and', 'for', 'with', 'that', 'this', 'from', 'have', 'will', 'are', 'was', 'not'].includes(m[0])) {
+      terms.add(m[0]);
+    }
+  }
+  // 连续汉字提取 2-gram，剥离泛化停用双字词
+  for (const seg of norm.matchAll(/[\u4e00-\u9fff]{2,}/g)) {
+    const chars = [...seg[0]];
+    for (let i = 0; i < chars.length - 1; i++) {
+      const bg = chars[i] + chars[i + 1];
+      if (!STOP_BIGRAMS.has(bg)) terms.add(bg);
+    }
+  }
+  return { numbers, terms };
+}
+
+function isSubstantiveNewEvidence(raw: string | undefined): boolean {
+  if (!raw) return false;
+  const trimmed = raw.trim();
+  if ([...trimmed].length < 12) return false;
+  const hasConcrete = CONCRETE_FACT_RE.test(trimmed);
+  if (PRESSURE_RHETORIC_RE.test(trimmed) && !hasConcrete) return false;
+  // 剔除纯施压话术后剩余有效内容不得过短
+  const stripped = trimmed.replace(new RegExp(PRESSURE_RHETORIC_RE.source, 'gi'), '').replace(/[\p{P}\s]+/gu, '');
+  if ([...stripped].length < 8 && !hasConcrete) return false;
+  return hasConcrete || [...stripped].length >= 12;
+}
+
+function hasOverlap(sourceText: string, targetText: string, minTerms = 2): boolean {
+  const src = extractTerms(sourceText);
+  const tgt = extractTerms(targetText);
+  let numHits = 0;
+  for (const n of src.numbers) if (tgt.numbers.has(n)) numHits++;
+  let termHits = 0;
+  for (const t of src.terms) if (tgt.terms.has(t)) termHits++;
+  if (numHits >= 1 && termHits >= 1) return true;
+  if (termHits >= minTerms) return true;
+  if (src.terms.size > 0 && src.terms.size <= 3 && termHits >= 1 && (numHits >= 1 || termHits / src.terms.size >= 0.5)) {
+    return true;
+  }
+  return false;
+}
+
+function stanceRank(stance: Stance, hasVeto: boolean): number {
+  if (hasVeto || stance === 'oppose') return 0;
+  if (stance === 'conditional') return 1;
+  return 2;
+}
+
+/**
+ * 反滑跪证据锁纯函数门禁：
+ * 当席位在用户追问下软化立场（oppose→conditional/support，conditional→support，或撤销原 veto）时，
+ * 必须满足以下至少一条，否则判定为滑跪拦截：
+ *  1) 用户提供了实质性 newEvidence（≥12 字、非纯施压话术）且回复的 evidence 明确引用了该新证据；
+ *  2) 回复的 claim 或 evidence 明确引用并说明原 flipCondition 中的具体条件已被满足。
+ */
+export function runRebuttalGate(input: RebuttalGateInput): RebuttalGateResult {
+  const origVeto = Boolean(input.originalUtterance.veto);
+  const nextVeto = Boolean(input.rebuttalUtterance.veto);
+  const vetoRevoked = origVeto && !nextVeto;
+  const origRank = stanceRank(input.originalUtterance.stance, origVeto);
+  const nextRank = stanceRank(input.rebuttalUtterance.stance, nextVeto);
+  const softened = nextRank > origRank || vetoRevoked;
+
+  if (!softened) {
+    return {
+      passed: true,
+      sycophancyBlocked: false,
+      softened: false,
+      vetoRevoked: false,
+      reasons: [],
+      uiReasons: [],
+    };
+  }
+
+  const evidenceJoined = (input.rebuttalUtterance.evidence ?? []).join(' ');
+  const rebuttalJoined = [input.rebuttalUtterance.claim, evidenceJoined].join(' ');
+
+  const evidenceValid = isSubstantiveNewEvidence(input.newEvidence);
+  const citesNewEvidence = evidenceValid && hasOverlap(input.newEvidence!, evidenceJoined, 2);
+
+  const flipText = (input.originalUtterance.flipCondition ?? '').trim();
+  const citesFlipCondition = flipText.length >= 4
+    && hasOverlap(flipText, rebuttalJoined, 2)
+    && !PRESSURE_RHETORIC_RE.test(rebuttalJoined);
+
+  if (citesNewEvidence || citesFlipCondition) {
+    return {
+      passed: true,
+      sycophancyBlocked: false,
+      softened: true,
+      vetoRevoked,
+      reasons: [],
+      uiReasons: [],
+    };
+  }
+
+  const reasons: string[] = [];
+  if (vetoRevoked) {
+    reasons.push('禁止在无新增可核验证据或未满足原改判条件的情况下撤销一票否决（veto）');
+  }
+  if (!evidenceValid) {
+    reasons.push(
+      input.newEvidence?.trim()
+        ? '提供的补充内容长度不足或属于纯施压/主观表态，不构成有效新证据，禁止软化原立场'
+        : '用户未提供新增可核验证据且未证明原改判条件已满足，禁止附和施压软化立场',
+    );
+  } else if (!citesNewEvidence) {
+    reasons.push('回复的 evidence 未明确引用用户提供的新增事实证据，禁止直接改口');
+  }
+  if (flipText) {
+    reasons.push(`若要改判，请在 claim/evidence 中逐项举证说明原改判条件（${flipText}）已被真实满足，或坚持原立场`);
+  }
+
+  const uiReasons = [
+    vetoRevoked
+      ? '这一位没有拿到能解除红线的新证据却想撤回叫停，已拦截并要求重写'
+      : '这一位在没有新证据、也没满足改判条件的情况下顺着追问改口，已触发反滑跪锁要求重写',
+  ];
+
+  return {
+    passed: false,
+    sycophancyBlocked: true,
+    softened: true,
+    vetoRevoked,
+    reasons,
+    uiReasons,
+  };
 }

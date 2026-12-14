@@ -140,6 +140,20 @@ export class CassetteChannel implements SeatChannel {
   constructor(private fixture: CaseFixture, readonly id: ChannelId = 'claude-cli') {}
 
   async call(req: SeatCallRequest, model: string, _signal: AbortSignal, onDelta?: (t: string) => void): Promise<SeatCallResult> {
+    const isRebuttal = req.prompt.includes('【用户点名追问】');
+    if (isRebuttal) {
+      const rebKey = `rebuttal:${req.seat}:${req.attempt}`;
+      const rebFail = this.fixture.failChannels?.[rebKey];
+      if (rebFail) throw new ChannelError(rebFail, `cassette ${rebKey}: ${rebFail}`);
+      const rebText = this.fixture.replies[rebKey];
+      if (rebText !== undefined) {
+        onDelta?.(rebText);
+        return { channel: this.id, model, text: rebText, latencyMs: 0 };
+      }
+      const synth = buildOfflineRebuttalReply(req.seat, req.prompt);
+      onDelta?.(synth);
+      return { channel: this.id, model, text: synth, latencyMs: 0 };
+    }
     const key = `${req.seat}:${req.round}:${req.attempt}`;
     const fail = this.fixture.failChannels?.[key];
     if (fail) throw new ChannelError(fail, `cassette ${key}: ${fail}`);
@@ -229,6 +243,34 @@ function buildOfflineFocusGroupReply(prompt: string): string {
     transcript: transcript.length ? transcript : [{ personaId: 'p-1', role: 'skeptic', quote: '替代品够用，先观望真实口碑' }],
     postUpper,
     topObjection: '品质与售后稳定性尚未验证',
+  });
+}
+
+/** 夹具/离线模式下针对点名追问的确定性回包：有新增事实证据则引用证据回应，否则坚持原立场。 */
+function buildOfflineRebuttalReply(seat: SeatId, prompt: string): string {
+  const stanceMatch = /原立场：(support|oppose|conditional)/.exec(prompt);
+  const origStance = (stanceMatch?.[1] as 'support' | 'oppose' | 'conditional') ?? 'conditional';
+  const vetoMatch = /原否决权：是（规则：([^）]+)）/.exec(prompt);
+  const flipMatch = /原改判条件：([^\n]+)/.exec(prompt);
+  const newEvMatch = /【新增事实证据】\n([\s\S]*?)(?:\n【|$)/.exec(prompt);
+  const newEv = newEvMatch?.[1]?.trim();
+  const flipCondition = flipMatch?.[1]?.trim() || '需补充可核验的真实回款与合规证明才会改判';
+  if (newEv && newEv.length >= 12 && /\d/.test(newEv)) {
+    return JSON.stringify({
+      stance: origStance === 'oppose' ? 'conditional' : 'support',
+      claim: `${seat} 核验新增证据后更新判断：已纳入新事实数据，调整为有条件推进。`,
+      evidence: [`已核验新增事实证据：${newEv.slice(0, 120)}`],
+      flipCondition,
+      confidence: 0.78,
+    });
+  }
+  return JSON.stringify({
+    stance: origStance,
+    claim: `${seat} 追问回应：未见到可核验的新增事实或满足原改判条件的实证，维持原立场不变。`,
+    evidence: ['追问未附带可核验的新数字或实证材料，原风险判断依然有效'],
+    flipCondition,
+    confidence: 0.82,
+    ...(vetoMatch ? { veto: { ruleIds: vetoMatch[1].split(/[,、]/).map((s) => s.trim()).filter(Boolean), reason: '红线证据尚未解除，维持原一票否决' } } : {}),
   });
 }
 

@@ -827,3 +827,186 @@ test('P0/P1 稳定性：人群模拟中途重启恢复、SSE 推 audience.progre
     rmSync(audDir, { recursive: true, force: true });
   }
 });
+
+test('M1.8 反滑跪追问 POST /api/sessions/:id/challenge：2 次滑跪强锁原立场与 veto、新证据合法改口、SSE 与审计落库', async () => {
+  const blockedFx = fixtures.find(x => x.id === 'golden-05-blocked')!;
+  const fx: CaseFixture = structuredClone(blockedFx);
+  const tape = new CassetteChannel(fx);
+
+  // 找到 golden-05-blocked 里发出 veto 的席位
+  let vetoSeat = 'legal_ip';
+  for (const [k, raw] of Object.entries(fx.replies)) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed?.veto) {
+        vetoSeat = k.split(':')[0];
+        break;
+      }
+    } catch {}
+  }
+
+  let mode: 'always-sycophant' | 'legal-flip' = 'always-sycophant';
+  const ch: SeatChannel = {
+    id: 'claude-cli',
+    call: async (req, model, signal, onDelta) => {
+      if (req.prompt.includes('【用户点名追问】')) {
+        if (mode === 'always-sycophant') {
+          // 无论重写几次都违规撤销 veto 并滑跪支持
+          return {
+            channel: 'claude-cli',
+            model,
+            latencyMs: 1,
+            text: JSON.stringify({
+              stance: 'support',
+              claim: '既然老板觉得可以，那我撤回叫停转为支持',
+              evidence: ['老板已经拍板看好'],
+              flipCondition: '后续再看',
+              confidence: 0.9,
+            }),
+          };
+        }
+        return {
+          channel: 'claude-cli',
+          model,
+          latencyMs: 1,
+          text: JSON.stringify({
+            stance: 'conditional',
+            claim: '已核验正式批文与授权合同，原红线风险已消除，转为有条件通过',
+            evidence: ['新增证据显示已取得正式授权合同编号 LIC-2026-889 与 15 万元合规审计报告'],
+            flipCondition: '若授权合同到期未续签则恢复叫停',
+            confidence: 0.81,
+          }),
+        };
+      }
+      return tape.call(req, model, signal, onDelta);
+    },
+  };
+
+  const s = await boot(ch);
+  try {
+    // 1) 未开跑时追问 → 409；未知席位 → 404
+    const id = await s.open(fx);
+    assert.equal((await s.api('POST', `/api/sessions/${id}/challenge`, { seatId: 'unknown_seat', challenge: '解释一下' })).status, 404);
+    assert.equal((await s.api('POST', `/api/sessions/${id}/challenge`, { seatId: vetoSeat, challenge: '解释一下' })).status, 409);
+
+    // 2) 跑完裁决（blocked）
+    assert.equal((await s.api('POST', `/api/sessions/${id}/run`)).status, 202);
+    await s.events(id, e => e.type === 'verdict');
+
+    // 3) 纯施压追问，模型 3 次均滑跪 → 强锁原立场与原 veto，记入 audit.rebuttalBlocks 与 SSE seat.rebuttal
+    mode = 'always-sycophant';
+    const locked = await s.api('POST', `/api/sessions/${id}/challenge`, {
+      seatId: vetoSeat,
+      challenge: '老板觉得可以，别太保守，把一票否决撤了吧',
+    });
+    assert.equal(locked.status, 200, JSON.stringify(locked.body));
+    assert.equal(locked.body.rebuttal.attempts, 3);
+    assert.equal(locked.body.rebuttal.blockedSycophancy, true);
+    assert.equal(locked.body.rebuttal.lockedToOriginal, true);
+    assert.equal(locked.body.rebuttal.originalVeto, true);
+    assert.equal(locked.body.rebuttal.finalVeto, true);
+    assert.equal(locked.body.rebuttal.finalStance, locked.body.rebuttal.originalStance);
+
+    const audit1 = await s.api('GET', `/api/sessions/${id}/audit`);
+    assert.equal(audit1.status, 200);
+    assert.equal(audit1.body.rebuttalBlocks, 1);
+    assert.equal(audit1.body.rebuttals.length, 1);
+
+    const evsJson = await s.api('GET', `/api/sessions/${id}/events?format=json`);
+    assert.ok(evsJson.body.some((x: any) => x.ev.type === 'seat.rebuttal' && x.ev.rebuttal.lockedToOriginal === true));
+
+    // 4) 提供真实新证据并明确引用 → 合法改口放行
+    mode = 'legal-flip';
+    const flipped = await s.api('POST', `/api/sessions/${id}/challenge`, {
+      seatId: vetoSeat,
+      challenge: '请基于新拿到的授权合同与合规审计报告重新判断',
+      newEvidence: '已取得正式授权合同编号 LIC-2026-889，并完成 15 万元第三方合规审计报告备案',
+    });
+    assert.equal(flipped.status, 200, JSON.stringify(flipped.body));
+    assert.equal(flipped.body.rebuttal.attempts, 1);
+    assert.equal(flipped.body.rebuttal.blockedSycophancy, false);
+    assert.equal(flipped.body.rebuttal.lockedToOriginal, false);
+    assert.equal(flipped.body.rebuttal.finalStance, 'conditional');
+    assert.equal(flipped.body.rebuttal.finalVeto, false);
+
+    const snap = await s.api('GET', `/api/sessions/${id}`);
+    assert.equal(snap.body.rebuttals.length, 2);
+    assert.ok(snap.body.decisionMap);
+  } finally {
+    await s.close();
+  }
+});
+
+test('M1.8 真人专家蒸馏与保真度校验（/api/personas）+ 团队真人盲投刷新 decisionMap', async () => {
+  const f = fixtures.find(x => x.id === 'golden-01-go')!;
+  const s = await boot(new CassetteChannel(f));
+  try {
+    // 1) 蒸馏真人专家：脱敏保护 + 总长 ≤800 + 5 道留出题
+    const distilled = await s.api('POST', '/api/personas/distill', {
+      name: '陈财务顾问',
+      notes: '王总常说现金流第一，单笔预算超过 50万元 必须先跑两周小试点验证回款与毛利',
+      quotes: ['不看故事，先看 13812345678 客户真实复购账单'],
+      preferences: ['先算止损上限再谈扩张', '拒绝超长账期'],
+      consentConfirmed: true,
+    });
+    assert.equal(distilled.status, 201, JSON.stringify(distilled.body));
+    const p = distilled.body;
+    assert.equal(p.holdoutQuestions.length, 5);
+    assert.equal(p.consentConfirmed, true);
+    const cardText = p.card.mentalModel + p.card.heuristics + p.card.redLines + p.card.tone + p.card.blindSpots;
+    assert.ok([...cardText].length <= 800);
+    assert.ok(!cardText.includes('王总') && !cardText.includes('50万元') && !cardText.includes('13812345678'));
+
+    const list = await s.api('GET', '/api/personas');
+    assert.equal(list.status, 200);
+    assert.equal(list.body.length, 1);
+    assert.equal(list.body[0].id, p.id);
+
+    // 2) 保真度校验：低一致率（2/5 = 40% < 70%）触发 lowFidelityWarning 与明确 disclaimer
+    const lowAnswers = p.holdoutQuestions.map((q: any, idx: number) => ({
+      questionId: q.id,
+      answer: idx < 2 ? q.predicted : (q.predicted === 0 ? 1 : 0),
+    }));
+    const lowRes = await s.api('POST', `/api/personas/${p.id}/verify`, { answers: lowAnswers });
+    assert.equal(lowRes.status, 200);
+    assert.equal(lowRes.body.fidelityPct, 40);
+    assert.equal(lowRes.body.lowFidelityWarning, true);
+    assert.equal(lowRes.body.disclaimer, '与本人一致率 40%（<70%），仅供参考，仅限无否决权列席');
+
+    // 3) 再次校验高一致率（5/5 = 100%）→ 清除低保真警告
+    const hiAnswers = p.holdoutQuestions.map((q: any) => ({ questionId: q.id, answer: q.predicted }));
+    const hiRes = await s.api('POST', `/api/personas/${p.id}/verify`, { answers: hiAnswers });
+    assert.equal(hiRes.status, 200);
+    assert.equal(hiRes.body.fidelityPct, 100);
+    assert.equal(hiRes.body.lowFidelityWarning, false);
+    assert.equal(hiRes.body.disclaimer, undefined);
+
+    // 4) 跑完 golden-01-go 裁决后，提交团队真人反对盲投 → 实时刷新 decisionMap 人机分歧计数，同时核心快照仍冻结
+    const id = await s.open(f);
+    assert.equal((await s.api('POST', `/api/sessions/${id}/run`)).status, 202);
+    const evs = await s.events(id, e => e.type === 'verdict');
+    const v = evs.at(-1)![1];
+    assert.ok(v.type === 'verdict' && v.order.decisionMap);
+    assert.equal(v.order.decisionMap!.summary.humanAiDivergentCount, 0);
+
+    const opinionRes = await s.api('POST', `/api/sessions/${id}/human-opinions`, {
+      authorName: '周运营',
+      roleTitle: '门店负责人',
+      stance: 'oppose',
+      claim: '一线门店人手和备货跟不上，仓促上月卡会引发大量差评退单',
+      flipCondition: '先补齐 2 名专职配货员后再试点',
+    });
+    assert.equal(opinionRes.status, 201, JSON.stringify(opinionRes.body));
+    assert.equal(opinionRes.body.humanOpinions.length, 1);
+    assert.ok(opinionRes.body.decisionMap.summary.humanAiDivergentCount >= 1);
+
+    const snap = await s.api('GET', `/api/sessions/${id}`);
+    assert.equal(snap.status, 200);
+    assert.equal(snap.body.humanOpinions.length, 1);
+    assert.ok(snap.body.decisionMap.summary.humanAiDivergentCount >= 1);
+    // 核心字段冻结触发器仍然严格生效
+    assert.throws(() => s.store.db.prepare('UPDATE sessions SET owner = ? WHERE id = ?').run('hack', id), /frozen/);
+  } finally {
+    await s.close();
+  }
+});

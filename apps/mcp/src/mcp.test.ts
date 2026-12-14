@@ -157,6 +157,9 @@ test('MCP stdio：工具说明防宿主代答 + start_decision → 5 次 answer 
     assert.match(finalMd, /止损线：¥/);
     assert.match(finalMd, /## 不同意见/);
     assert.match(finalMd, /## 什么情况下结论会变/);
+    assert.match(finalMd, /## 决策分歧地图/);
+    assert.match(finalMd, /```mermaid/);
+    assert.match(finalMd, /flowchart TD/);
     assert.match(finalMd, new RegExp(`负责人：${goldenGo.owner}`));
     assert.match(finalMd, new RegExp(`完整过程与审计记录：${h.baseUrl}/#s=${id}`));
   } finally {

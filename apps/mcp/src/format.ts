@@ -309,6 +309,21 @@ export function formatVerdictMarkdown(
     }
   }
 
+  if (order.decisionMap) {
+    const dm = order.decisionMap;
+    lines.push('');
+    lines.push('## 决策分歧地图');
+    lines.push(`- 一致性分布：共识 ${dm.summary.consensusCount} 项｜分歧 ${dm.summary.splitCount} 项｜人机分歧 ${dm.summary.humanAiDivergentCount} 项`);
+    lines.push(`- 核心分歧：${dm.summary.topDivergence}`);
+    lines.push('');
+    lines.push('<details><summary>展开决策分歧地图（Mermaid）</summary>');
+    lines.push('');
+    lines.push('```mermaid');
+    lines.push(dm.mermaid);
+    lines.push('```');
+    lines.push('</details>');
+  }
+
   lines.push('');
   lines.push('## 复盘与存证');
   lines.push(`- 负责人：${order.owner}`);

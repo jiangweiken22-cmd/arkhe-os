@@ -8,6 +8,7 @@ import {
   type SessionState, type Verdict, type VerdictOrder,
 } from '@arkhe/shared-contracts';
 import { formatAudienceBrief, formatAudienceOpponentsBrief } from './audience.js';
+import { buildDecisionMap } from './decisionMap.js';
 import { CHAIN_ORDER, FACTOR_KEYS, PARALLEL_SEATS, extractJson, runGates, type SeatReply } from './gates.js';
 import { maskFounderProposal } from './integrityGateway.js';
 import { ECHO_MAX, quantScore, quarterKelly, strategicSharpe, toVerdict } from './kernel.js';
@@ -430,6 +431,15 @@ function finish(c: Ctx, stewardText: string | null, redactMap: Record<string, st
     verdict, quant: s.quant, cashflow, utterances: s.utterances, predictions: s.predictions,
     ...(s.audience ? { audience: s.audience } : {}),
   };
+  const decisionMap = buildDecisionMap({
+    idea: s.idea,
+    subQuestions: s.subQuestions,
+    utterances: s.utterances,
+    audience: s.audience,
+    seats: s.seats,
+    locale: s.locale,
+    edition: s.edition,
+  });
   const order: VerdictOrder<SeatId> = {
     sessionId: s.sessionId, verdict, quant: s.quant, stopLossCny: s.stopLossCny, owner: s.owner,
     reviewDates: { t30: iso(c.now + 30 * DAY), t90: iso(c.now + 90 * DAY) },
@@ -437,6 +447,7 @@ function finish(c: Ctx, stewardText: string | null, redactMap: Record<string, st
     snapshotHash: createHash('sha256').update(canon(hashPayload)).digest('hex'),
     cashflow,
     ...(s.audience ? { audience: s.audience } : {}),
+    decisionMap,
   };
   s.audit = audit; s.order = order;
   c.emit({ type: 'verdict', order, audit });

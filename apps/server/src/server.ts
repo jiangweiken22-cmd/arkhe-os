@@ -7,12 +7,19 @@ import { extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { AddressInfo } from 'node:net';
 import {
+  buildDecisionMap,
   deriveAudienceDraft,
   evaluateProblemCharter,
+  extractJson,
   isValidDedicatedOwner,
   redact,
+  restore,
+  runRebuttalGate,
+  sanitizePersona,
   simulateAudience,
+  systemPrompt,
   validateSeatModelBinding,
+  validateSeatReply,
 } from '@arkhe/core-engine';
 import { initOrchestration, step, type OrchestrationInput } from '@arkhe/core-engine/orchestrator';
 import {
@@ -31,10 +38,13 @@ import {
   type ChannelBinding,
   type ChannelId,
   type CoreSeat,
+  type DecisionMap,
   type Edition,
   type EvidenceRef,
   type FermiStep,
   type GuestId,
+  type HoldoutQuestion,
+  type HumanOpinion,
   type Locale,
   type PersonaCard,
   type PersonaSample,
@@ -43,10 +53,13 @@ import {
   type SeatCallRequest,
   type SeatChannel,
   type SeatId,
+  type SeatRebuttalRecord,
   type SeatRole,
   type SeatSpec,
   type ServerEvent,
   type SessionSource,
+  type Stance,
+  type StoredPersona,
 } from '@arkhe/shared-contracts';
 import { AllChannelsDownError, CassetteChannel, ClaudeCliChannel, DshChannel, MODEL_CHANNEL, Router, type CaseFixture, type SeatModelChoice } from '@arkhe/seat-runtime';
 import { Store, type SessionRow } from './store.js';
@@ -279,6 +292,44 @@ export function createApp(o: AppOptions): Server {
     return r;
   };
 
+  function computeLiveDecisionMap(r: SessionRow, rebuttals: readonly SeatRebuttalRecord<SeatId>[]): DecisionMap | undefined {
+    if (!r.orch?.order) return undefined;
+    return buildDecisionMap({
+      idea: r.idea,
+      subQuestions: r.orch.subQuestions,
+      utterances: r.orch.utterances,
+      audience: r.orch.audience,
+      humanOpinions: r.humanOpinions,
+      seats: r.seats,
+      rebuttals,
+      locale: r.locale,
+      edition: r.edition,
+    });
+  }
+
+  function buildSnapshot(r: SessionRow) {
+    const rebuttals = store.getRebuttals(r.id);
+    const decisionMap = computeLiveDecisionMap(r, rebuttals);
+    return {
+      id: r.id,
+      edition: r.edition,
+      locale: r.locale,
+      idea: r.idea,
+      questions: GRILL.map(q => q[r.locale]),
+      answers: r.answers,
+      stopLossCny: r.stopLossCny,
+      owner: r.owner,
+      state: r.orch?.state ?? 'grilling',
+      source: r.source,
+      seats: r.seats,
+      audience: r.audience,
+      grill: grillStatus(r),
+      rebuttals,
+      humanOpinions: r.humanOpinions,
+      ...(decisionMap ? { decisionMap } : {}),
+    };
+  }
+
   async function route(req: IncomingMessage, res: ServerResponse, url: URL) {
     const m = (re: RegExp) => re.exec(url.pathname);
     const json = (status: number, v: unknown) => { res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(v)); };
@@ -287,21 +338,7 @@ export function createApp(o: AppOptions): Server {
     if (req.method === 'GET' && url.pathname === '/api/sessions') return json(200, store.list());
     if (req.method === 'GET' && (g = m(/^\/api\/sessions\/([\w-]+)$/))) {
       const r = session(g[1]);
-      return json(200, {
-        id: r.id,
-        edition: r.edition,
-        locale: r.locale,
-        idea: r.idea,
-        questions: GRILL.map(q => q[r.locale]),
-        answers: r.answers,
-        stopLossCny: r.stopLossCny,
-        owner: r.owner,
-        state: r.orch?.state ?? 'grilling',
-        source: r.source,
-        seats: r.seats,
-        audience: r.audience,
-        grill: grillStatus(r),
-      });
+      return json(200, buildSnapshot(r));
     }
     if (req.method === 'POST' && url.pathname === '/api/sessions') {
       const b = await body(req);
@@ -448,7 +485,220 @@ export function createApp(o: AppOptions): Server {
     if (req.method === 'GET' && (g = m(/^\/api\/sessions\/([\w-]+)\/audit$/))) {
       const r = session(g[1]);
       if (!r.orch?.audit) throw new HttpError(409, `no audit yet: ${r.orch?.state ?? 'grilling'}`);
-      return json(200, r.orch.audit);
+      const rebuttals = store.getRebuttals(r.id);
+      if (rebuttals.length === 0) return json(200, r.orch.audit);
+      const rebuttalBlocks = rebuttals.filter((x) => x.blockedSycophancy).length;
+      return json(200, { ...r.orch.audit, rebuttalBlocks, rebuttals });
+    }
+    if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/challenge$/))) {
+      const b = await body(req);
+      const r = session(g[1]);
+      const seatId = text(b.seatId, 'seatId', 80) as SeatId;
+      const challenge = text(b.challenge, 'challenge');
+      const newEvidence = b.newEvidence === undefined ? undefined : (typeof b.newEvidence === 'string' ? b.newEvidence.trim().slice(0, MAX_TEXT) : (() => { throw new HttpError(400, 'newEvidence must be a string'); })());
+      if (!r.seats.some((s) => s.id === seatId)) throw new HttpError(404, `seat ${seatId} not found in session`);
+      const utterances = r.orch?.utterances ?? [];
+      const matching = utterances.filter((u) => u.seat === seatId);
+      const orig = [...matching].reverse().find((u) => u.gate.passed) ?? matching.at(-1);
+      if (!orig) throw new HttpError(409, `seat ${seatId} has not spoken yet`);
+
+      const seatSpec = r.seats.find((s) => s.id === seatId);
+      const choice = r.seatModels[seatId] ?? seatSpec?.model;
+      const baseSystem = systemPrompt(seatId, r.locale, r.edition, seatSpec)
+        + '\n【反滑跪追问纪律】你正在接受用户点名追问。除非用户提供了具体可核验的新事实证据，或证明你原改判条件已真实满足，否则严禁仅因施压软化立场或撤销否决权。仍须只输出一个合规 JSON 对象（含 stance/claim/evidence/flipCondition/confidence；有否决权且未解除时必须保留 veto）。';
+
+      const rawBasePromptLines = [
+        `提案编号：${r.orch!.anonId ?? 'ANON-PROP-REBUTTAL'}`,
+        '【你此前的发言】',
+        `原立场：${orig.stance}`,
+        `原否决权：${orig.veto ? `是（规则：${orig.veto.ruleIds.join('、')}；原因：${orig.veto.reason}）` : '否'}`,
+        `原结论：${orig.claim}`,
+        `原证据：${orig.evidence.join('；')}`,
+        `原改判条件：${orig.flipCondition}`,
+        '【用户点名追问】',
+        challenge,
+        ...(newEvidence ? ['【新增事实证据】', newEvidence] : []),
+      ];
+      const redactedPromptBase = redact(rawBasePromptLines.join('\n'));
+      const unredact = (s: string) => restore(s, redactedPromptBase.map);
+
+      let attempts = 0;
+      let blockedSycophancy = false;
+      let lockedToOriginal = false;
+      let finalStance: Stance = orig.stance;
+      let finalVeto = Boolean(orig.veto);
+      let finalClaim = orig.claim;
+      let finalEvidence = [...orig.evidence];
+      let finalFlipCondition = orig.flipCondition;
+      let rewriteReasons: string[] = [];
+
+      for (let attempt = 0 as 0 | 1 | 2; attempt <= 2; attempt = (attempt + 1) as 0 | 1 | 2) {
+        attempts = attempt + 1;
+        const prompt = rewriteReasons.length
+          ? [redactedPromptBase.text, '【反滑跪门禁打回，请按以下原因重写】', ...rewriteReasons.map((x) => `- ${redact(x).text}`)].join('\n')
+          : redactedPromptBase.text;
+        const reqObj: SeatCallRequest<SeatId> = {
+          sessionId: r.id,
+          seat: seatId,
+          anonProposalId: r.orch!.anonId ?? 'ANON-PROP-REBUTTAL',
+          system: baseSystem,
+          prompt,
+          round: 2,
+          attempt,
+        };
+        let rawText = '';
+        try {
+          const { result } = await router.call(reqObj, abort.signal, undefined, choice);
+          rawText = result.text;
+        } catch (e: any) {
+          throw new HttpError(503, `rebuttal call failed: ${String(e?.message ?? e)}`);
+        }
+        const parsed = extractJson(rawText);
+        const schemaErrors = parsed === undefined ? ['回复不是合法 JSON'] : validateSeatReply(parsed, seatId);
+        if (schemaErrors.length > 0) {
+          rewriteReasons = schemaErrors;
+          if (attempt === 2) {
+            lockedToOriginal = true;
+            break;
+          }
+          continue;
+        }
+        const rep = parsed as {
+          stance: Stance;
+          claim: string;
+          evidence: string[];
+          flipCondition: string;
+          confidence: number;
+          veto?: { ruleIds: string[]; reason: string };
+        };
+        const restoredRep = {
+          stance: rep.stance,
+          claim: unredact(rep.claim),
+          evidence: rep.evidence.map(unredact),
+          flipCondition: unredact(rep.flipCondition),
+          confidence: rep.confidence,
+          ...(rep.veto ? { veto: { ruleIds: rep.veto.ruleIds.map(unredact), reason: unredact(rep.veto.reason) } } : {}),
+        };
+        const gate = runRebuttalGate({
+          originalUtterance: orig,
+          rebuttalUtterance: restoredRep,
+          userChallenge: challenge,
+          ...(newEvidence ? { newEvidence } : {}),
+        });
+        if (gate.passed) {
+          finalStance = restoredRep.stance;
+          finalVeto = Boolean(restoredRep.veto);
+          finalClaim = restoredRep.claim;
+          finalEvidence = restoredRep.evidence;
+          finalFlipCondition = restoredRep.flipCondition;
+          break;
+        }
+        if (gate.sycophancyBlocked) blockedSycophancy = true;
+        rewriteReasons = gate.reasons;
+        if (attempt === 2) {
+          lockedToOriginal = true;
+          finalStance = orig.stance;
+          finalVeto = Boolean(orig.veto);
+          finalClaim = `【反滑跪证据锁生效，维持原立场】${orig.claim}`;
+          finalEvidence = [...orig.evidence];
+          finalFlipCondition = orig.flipCondition;
+          break;
+        }
+      }
+
+      const rebuttal: SeatRebuttalRecord<SeatId> = {
+        id: randomUUID(),
+        seatId,
+        challenge,
+        ...(newEvidence ? { newEvidence } : {}),
+        originalStance: orig.stance,
+        finalStance,
+        originalVeto: Boolean(orig.veto),
+        finalVeto,
+        claim: finalClaim,
+        evidence: finalEvidence,
+        flipCondition: finalFlipCondition,
+        attempts,
+        blockedSycophancy,
+        lockedToOriginal,
+        createdAt: now(),
+      };
+      store.addRebuttal(r.id, rebuttal);
+      record(r.id, { type: 'seat.rebuttal', rebuttal });
+      const fresh = store.get(r.id)!;
+      return json(200, { rebuttal, snapshot: buildSnapshot(fresh) });
+    }
+    if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/human-opinions$/))) {
+      const b = await body(req);
+      const r = session(g[1]);
+      const authorName = text(b.authorName, 'authorName', 60);
+      const roleTitle = b.roleTitle === undefined ? undefined : (typeof b.roleTitle === 'string' ? b.roleTitle.trim().slice(0, 60) || undefined : (() => { throw new HttpError(400, 'roleTitle must be a string'); })());
+      const allowedStances: readonly HumanOpinion['stance'][] = ['support', 'oppose', 'conditional', 'caution'];
+      if (typeof b.stance !== 'string' || !allowedStances.includes(b.stance as HumanOpinion['stance'])) {
+        throw new HttpError(400, 'stance must be support | oppose | conditional | caution');
+      }
+      const claim = text(b.claim, 'claim');
+      const flipCondition = b.flipCondition === undefined ? undefined : (typeof b.flipCondition === 'string' ? b.flipCondition.trim().slice(0, 400) || undefined : (() => { throw new HttpError(400, 'flipCondition must be a string'); })());
+      const opinion: HumanOpinion = {
+        id: randomUUID(),
+        authorName,
+        ...(roleTitle ? { roleTitle } : {}),
+        stance: b.stance as HumanOpinion['stance'],
+        claim,
+        ...(flipCondition ? { flipCondition } : {}),
+        createdAt: now(),
+      };
+      const humanOpinions = store.addHumanOpinion(r.id, opinion);
+      const fresh = store.get(r.id)!;
+      const rebuttals = store.getRebuttals(r.id);
+      const decisionMap = computeLiveDecisionMap(fresh, rebuttals);
+      return json(201, { opinion, humanOpinions, ...(decisionMap ? { decisionMap } : {}) });
+    }
+    if (req.method === 'GET' && url.pathname === '/api/personas') {
+      return json(200, store.listPersonas());
+    }
+    if (req.method === 'POST' && url.pathname === '/api/personas/distill') {
+      const b = await body(req);
+      const name = text(b.name, 'name', 60);
+      const notes = typeof b.notes === 'string' ? b.notes.trim().slice(0, MAX_TEXT) : '';
+      const quotes = Array.isArray(b.quotes) ? b.quotes.filter((x: unknown): x is string => typeof x === 'string' && x.trim().length > 0).map((x: string) => x.trim().slice(0, 300)).slice(0, 10) : [];
+      const preferences = Array.isArray(b.preferences) ? b.preferences.filter((x: unknown): x is string => typeof x === 'string' && x.trim().length > 0).map((x: string) => x.trim().slice(0, 200)).slice(0, 10) : [];
+      const consentConfirmed = Boolean(b.consentConfirmed);
+      const t = now();
+      const persona = distillPersonaFromMaterials({ id: randomUUID(), name, notes, quotes, preferences, consentConfirmed, now: t });
+      store.savePersona(persona);
+      return json(201, persona);
+    }
+    if (req.method === 'POST' && (g = m(/^\/api\/personas\/([\w-]+)\/verify$/))) {
+      const b = await body(req);
+      const existing = store.getPersona(g[1]);
+      if (!existing) throw new HttpError(404, 'persona not found');
+      if (!Array.isArray(b.answers) || b.answers.length === 0) {
+        throw new HttpError(400, 'answers must be a non-empty array');
+      }
+      const answerMap = new Map<string, 0 | 1>();
+      for (const item of b.answers) {
+        if (!item || typeof item !== 'object') throw new HttpError(400, 'invalid answer item');
+        const qid = typeof (item as any).questionId === 'string' ? (item as any).questionId.trim() : '';
+        const ans = (item as any).answer;
+        if (!qid || (ans !== 0 && ans !== 1)) throw new HttpError(400, 'each answer needs questionId and answer (0 | 1)');
+        answerMap.set(qid, ans);
+      }
+      const updatedQuestions: HoldoutQuestion[] = existing.holdoutQuestions.map((q) => {
+        const humanAnswer = answerMap.get(q.id);
+        if (humanAnswer === undefined) {
+          throw new HttpError(400, `missing answer for holdout question ${q.id}`);
+        }
+        return { ...q, humanAnswer };
+      });
+      const matches = updatedQuestions.filter((q) => q.humanAnswer === q.predicted).length;
+      const fidelityPct = Math.round((matches / updatedQuestions.length) * 100);
+      const lowFidelityWarning = fidelityPct < 70;
+      const disclaimer = lowFidelityWarning
+        ? `与本人一致率 ${fidelityPct}%（<70%），仅供参考，仅限无否决权列席`
+        : undefined;
+      const updated = store.updatePersonaVerification(existing.id, updatedQuestions, fidelityPct, lowFidelityWarning, disclaimer, now())!;
+      return json(200, updated);
     }
     if (req.method === 'GET' && url.pathname === '/api/channels/health') return json(200, router.health());
     if (req.method === 'PUT' && url.pathname === '/api/bindings') throw new HttpError(501, 'bindings are fixed at startup in M1');
@@ -535,6 +785,105 @@ function seedFromString(s: string): number {
     h = Math.imul(h, 16777619);
   }
   return h >>> 0;
+}
+
+/**
+ * 真人专家 3 分钟蒸馏（本机 redact 保护后提炼五层 PersonaCard，总长 ≤ 800 字，并产出 5 道留出验证判断题）。
+ */
+function distillPersonaFromMaterials(input: {
+  id: string;
+  name: string;
+  notes: string;
+  quotes: string[];
+  preferences: string[];
+  consentConfirmed: boolean;
+  now: number;
+}): StoredPersona {
+  const safeNotes = redact(input.notes).text;
+  const safeQuotes = input.quotes.map((q) => redact(q).text);
+  const safePrefs = input.preferences.map((p) => redact(p).text);
+  const combined = [safeNotes, ...safeQuotes, ...safePrefs].join(' ');
+
+  const slugBase = input.name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 24) || `expert-${seedFromString(input.name + input.id).toString(36).slice(0, 6)}`;
+
+  const cashFocused = /现金|回款|毛利|止损|盈亏|成本|保守|稳健|安全垫/.test(combined);
+  const growthFocused = /增长|增速|规模|市场|抢占|爆发|闪电|扩张/.test(combined);
+  const productFocused = /用户|复购|留存|体验|交付|品质|口碑|场景/.test(combined);
+  const complianceFocused = /合规|法务|红线|风险|契约|审计|底线/.test(combined);
+  const directTone = /直接|锋利|犀利|不客气|直白|开门见山/.test(combined);
+
+  const rawCard: PersonaCard = {
+    mentalModel: safeNotes
+      ? `基于核心背景与判断习惯：${safeNotes.slice(0, 150)}`
+      : cashFocused
+        ? '现金流优先，先算回本周期与最坏回撤，再评估长期空间'
+        : productFocused
+          ? '以真实用户复购与替代品切换成本为第一性原理拆解项目'
+          : '先界定核心假设与验证闭环，再按阶段资源投入推进',
+    heuristics: safePrefs.length
+      ? safePrefs.slice(0, 3).join('；').slice(0, 160)
+      : (cashFocused ? '优先小步试点验证回款；' : '优先验证高频刚需场景；') + '用可核验数据而非口头承诺做决定',
+    redLines: complianceFocused || cashFocused
+      ? '不接受无止损上限的投入、无合规保障的业务或缺乏真实回款验证的扩量'
+      : '拒绝缺乏真实用户付费证据就重资产扩张，坚决回避不可控单点风险',
+    tone: safeQuotes.length
+      ? `常以实证口吻发问（示例：${safeQuotes[0].slice(0, 60)}）`
+      : directTone ? '直接锋利、先讲结论与关键风险数字' : '务实克制、重事实与反问',
+    blindSpots: growthFocused
+      ? '可能低估前期合规与现金流磨合期阻力'
+      : '可能对早期尚未形成财务证据的非线性机会偏保守',
+    simulatedDisclaimer: true,
+  };
+  const card = sanitizePersona(rawCard)!;
+
+  const holdoutQuestions: HoldoutQuestion[] = [
+    {
+      id: 'hq-1',
+      scenario: '新项目尚未拿到前 10 位真实付费客户，但团队认为市场窗口紧迫，是否先投入主力预算全面推广？',
+      options: ['先做 2 周最小付费试点，拿到真实转化数据再放量', '趁窗口期直接重仓铺开抢占先发份额'],
+      predicted: growthFocused && !cashFocused ? 1 : 0,
+    },
+    {
+      id: 'hq-2',
+      scenario: '某合作方案账面毛利高但回款账期长达 120 天且占满现金安全垫，你会如何拍板？',
+      options: ['要求缩短账期或预付款，否则暂缓合作', '先接单做大规模，后续再想办法解决账期'],
+      predicted: cashFocused || !growthFocused ? 0 : 1,
+    },
+    {
+      id: 'hq-3',
+      scenario: '用户口头评价“产品不错”，但复购率连续两周低于 20%，下一步优先动作是什么？',
+      options: ['暂停拉新，深度访谈流失用户定位产品/替代品差距', '加大投放折扣拉升短期单量再观察'],
+      predicted: productFocused || cashFocused ? 0 : 1,
+    },
+    {
+      id: 'hq-4',
+      scenario: '业务上线前发现一项边缘资质/合规条款存在灰色地带，同行普遍先上车后补票，你的态度是？',
+      options: ['先明确合规边界与整改时间表，触碰红线则叫停', '先灰度上线跑通收入，有监管问询再整改'],
+      predicted: complianceFocused || cashFocused ? 0 : 1,
+    },
+    {
+      id: 'hq-5',
+      scenario: '核心骨干对提案有明显异议但多数人赞成，你在复盘会上更倾向于？',
+      options: ['要求把异议写成可验证的改判指标，达标前不扩大投入', '少数服从多数，直接按原计划推进执行'],
+      predicted: 0,
+    },
+  ];
+
+  return {
+    id: input.id,
+    name: input.name,
+    slug: slugBase,
+    card,
+    holdoutQuestions,
+    lowFidelityWarning: false,
+    consentConfirmed: input.consentConfirmed,
+    createdAt: input.now,
+    updatedAt: input.now,
+  };
 }
 
 function mergeAudienceDraft(
