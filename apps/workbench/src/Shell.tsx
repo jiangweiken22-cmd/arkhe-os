@@ -10,6 +10,7 @@ import { Settings } from './Settings';
 import { Sidebar } from './Sidebar';
 import { ThreadView } from './ThreadView';
 import { copy } from './shellCopy';
+import { distillShortTitle, OPEN_INQUIRY_STARTERS } from './m19Helpers';
 import { useTheme } from './theme';
 import type { Workbench } from './useWorkbench';
 
@@ -54,12 +55,14 @@ function Toast({ text, onDismiss }: { text: string; onDismiss(): void }) {
 export function Shell({ wb }: { wb: Workbench }) {
   const [theme, toggleTheme] = useTheme();
   const narrow = useMedia('(max-width: 1023px)');
-  const drawerOverlay = useMedia('(max-width: 1439px)');
+  const drawerOverlay = useMedia('(max-width: 1179px)');
   const [sidebarOpen, setSidebarOpen] = useState(() => !matchMedia('(max-width: 1023px)').matches);
   const [panelOpen, setPanelOpen] = useState(false);
   const [panelTab, setPanelTab] = useState<RightPanelTab>('seats');
   const [distillOpenTick, setDistillOpenTick] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [enginePopoverOpen, setEnginePopoverOpen] = useState(false);
+  const [titleExpanded, setTitleExpanded] = useState(false);
   const [draft, setDraft] = useState('');
   const [rerunFocusTick, setRerunFocusTick] = useState(0);
   const [hasNew, setHasNew] = useState(false);
@@ -82,23 +85,33 @@ export function Shell({ wb }: { wb: Workbench }) {
   const audiencePanel = wb.thread?.audience ?? (verdictItem?.kind === 'verdict' ? verdictItem.order.audience ?? null : null);
   const hasAudience = audiencePanel !== null;
   const guestCount = wb.seats.filter((s) => isGuestSeat(s.id)).length;
+  const sessionMode = wb.snapshot?.mode ?? wb.newSessionMode;
+  const runtimeInfo = wb.snapshot?.runtimeInfo ?? null;
+  const shortTitle = isEmpty ? copy.topbar.newTitle : distillShortTitle(wb.title, 24);
+  const activeEngineLabel = runtimeInfo
+    ? runtimeInfo.isOfflineReplay
+      ? `离线回放模式 · ${runtimeInfo.defaultModel}`
+      : `${runtimeInfo.defaultModel}${runtimeInfo.liveChannels[0] ? ` · ${runtimeInfo.liveChannels[0].id}` : ''}`
+    : `${wb.bindings[0]?.primaryModel ?? 'claude-opus-5-5'}`;
 
   // 断点跨过 1024 时回到各自的默认（design.md §3）
   useEffect(() => {
     setSidebarOpen(!narrow);
   }, [narrow]);
 
-  // 换会话：回到顶部、恢复“跟随底部”，重置右侧栏为隐藏（已开跑会话会在事件到达后自动常驻）
+  // 换会话：回到顶部、恢复“跟随底部”；桌面宽度（≥1180px）进入会话即默认展开右侧活体工作区，消灭大片空白！
   useEffect(() => {
     stickRef.current = true;
     setHasNew(false);
-    setPanelOpen(false);
+    setTitleExpanded(false);
+    setEnginePopoverOpen(false);
     setPanelTab('seats');
+    setPanelOpen(wb.currentId !== null && !drawerOverlay);
     prevHasProcessRef.current = false;
     prevHasAudienceRef.current = false;
     const el = scrollRef.current;
     if (el) el.scrollTop = 0;
-  }, [wb.currentId]);
+  }, [wb.currentId, drawerOverlay]);
 
   // 一开跑（或打开已开跑/已完结会话）：≥ 1440px 下自动展开常驻并默认激活「席位」页签
   useEffect(() => {
@@ -328,7 +341,84 @@ export function Shell({ wb }: { wb: Workbench }) {
           >
             <MenuIcon />
           </button>
-          <span className="title">{wb.title}</span>
+          <div className="topbar-title-wrap">
+            {isEmpty ? (
+              <span className="title">{shortTitle}</span>
+            ) : (
+              <button
+                type="button"
+                className="title title-btn"
+                title={wb.title}
+                aria-expanded={titleExpanded}
+                onClick={() => setTitleExpanded((v) => !v)}
+              >
+                {shortTitle}
+              </button>
+            )}
+            {!isEmpty && wb.snapshot?.premise && (
+              <span className="topbar-fork-pill" title={wb.snapshot.premise.text}>
+                ↳ 假设：{distillShortTitle(wb.snapshot.premise.text, 14)}
+              </span>
+            )}
+            {!isEmpty && (
+              <span className={`topbar-mode-pill ${sessionMode}`}>
+                {sessionMode === 'open_inquiry' ? '开放式专家思考' : '立项深度评估'}
+              </span>
+            )}
+            {titleExpanded && !isEmpty && (
+              <div className="topbar-full-popover" role="region" aria-label="完整原话">
+                <div className="meta">完整原始议题</div>
+                <p>{wb.title}</p>
+              </div>
+            )}
+          </div>
+
+          {/* 实时 AI 引擎透明徽章（点击展开通道健康与模型绑定浮层） */}
+          <div className="engine-wrap">
+            <button
+              type="button"
+              className={`engine-badge${runtimeInfo?.isOfflineReplay ? ' replay' : ' live'}`}
+              aria-expanded={enginePopoverOpen}
+              onClick={() => setEnginePopoverOpen((v) => !v)}
+            >
+              <span className={`engine-dot${runtimeInfo?.isOfflineReplay ? ' replay' : ' live'}`} />
+              <span className="engine-txt">{activeEngineLabel}</span>
+            </button>
+            {enginePopoverOpen && (
+              <div className="engine-popover" role="region" aria-label="AI 引擎通道状态">
+                <div className="engine-pop-head">
+                  <b>后台 AI 引擎与通道</b>
+                  <span className="meta">
+                    {runtimeInfo?.isOfflineReplay ? '离线回放（Cassette）' : '本地实时通道'}
+                  </span>
+                </div>
+                {runtimeInfo && runtimeInfo.liveChannels.length > 0 ? (
+                  <div className="engine-ch-list">
+                    {runtimeInfo.liveChannels.map((ch) => (
+                      <div className="engine-ch-row" key={ch.id}>
+                        <span className={`engine-dot ${ch.isReplay ? 'replay' : ch.state === 'closed' ? 'live' : 'down'}`} />
+                        <span className="engine-ch-name">{ch.model}</span>
+                        <span className="meta">{ch.isReplay ? '离线回放' : ch.id}</span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="meta">默认主模型：{wb.bindings[0]?.primaryModel ?? 'claude-opus-5-5'}</div>
+                )}
+                <button
+                  type="button"
+                  className="rp-link-btn"
+                  onClick={() => {
+                    setEnginePopoverOpen(false);
+                    setSettingsOpen(true);
+                  }}
+                >
+                  调整各席位模型绑定 →
+                </button>
+              </div>
+            )}
+          </div>
+
           {!isEmpty && !hasProcess && (
             <button
               type="button"
@@ -366,6 +456,10 @@ export function Shell({ wb }: { wb: Workbench }) {
             {!isEmpty && wb.thread && (
               <ThreadView
                 thread={wb.thread}
+                mode={sessionMode}
+                runtimeInfo={runtimeInfo}
+                guideStreamText={wb.guideStreamText}
+                busy={wb.composer.busy}
                 seats={wb.seats}
                 answersCount={wb.answersCount}
                 audienceDraft={wb.audienceDraft}
@@ -375,6 +469,9 @@ export function Shell({ wb }: { wb: Workbench }) {
                 onOpenSeatsDrawer={handleOpenSeatsDrawer}
                 onConfigureAudience={wb.configureAudience}
                 onStartRun={wb.startRun}
+                onQuickGuideReply={(text) => void wb.send(text)}
+                onFork={(premise) => void wb.forkWithPremise(premise)}
+                onExcerpt={wb.excerptToNote}
                 ownerRetryReason={wb.ownerRetryReason}
                 clarity={wb.clarity}
                 elapsedMs={wb.elapsedMs}
@@ -400,8 +497,38 @@ export function Shell({ wb }: { wb: Workbench }) {
         </div>
 
         {isEmpty && <div className="empty-spacer" />}
+        {isEmpty && (
+          <div className="empty-mode-switch" role="tablist" aria-label="思考模式选择">
+            <button
+              type="button"
+              role="tab"
+              data-mode="open_inquiry"
+              aria-selected={wb.newSessionMode === 'open_inquiry'}
+              className={`mode-seg-btn${wb.newSessionMode === 'open_inquiry' ? ' on' : ''}`}
+              onClick={() => wb.setNewSessionMode('open_inquiry')}
+            >
+              开放式专家思考
+            </button>
+            <button
+              type="button"
+              role="tab"
+              data-mode="business_pitch"
+              aria-selected={wb.newSessionMode === 'business_pitch'}
+              className={`mode-seg-btn${wb.newSessionMode === 'business_pitch' ? ' on' : ''}`}
+              onClick={() => wb.setNewSessionMode('business_pitch')}
+            >
+              立项深度评估
+            </button>
+          </div>
+        )}
         {isEmpty && <h1 className="empty-title">{copy.empty.title}</h1>}
-        {isEmpty && <p className="empty-subtitle">{copy.empty.subtitle}</p>}
+        {isEmpty && (
+          <p className="empty-subtitle">
+            {wb.newSessionMode === 'open_inquiry'
+              ? '先给初步看法与 2 个盲点，动态挑对口专家上桌，不套固定卖货问卷，随时一键开辩'
+              : copy.empty.subtitle}
+          </p>
+        )}
         {composerVisible && (
           <div className="composer-wrap" ref={wrapRef}>
             <div className="inner">
@@ -417,7 +544,26 @@ export function Shell({ wb }: { wb: Workbench }) {
             </div>
           </div>
         )}
-        {isEmpty && (
+        {isEmpty && wb.newSessionMode === 'open_inquiry' && (
+          <div className="starter-grid" aria-label="典型开放议题起步卡">
+            {OPEN_INQUIRY_STARTERS.map((card) => (
+              <button
+                type="button"
+                className="starter-card"
+                key={card.id}
+                onClick={() => {
+                  setDraft(card.prompt);
+                  inputRef.current?.focus();
+                }}
+              >
+                <span className="starter-tag">{card.tag}</span>
+                <b className="starter-title">{card.title}</b>
+                <span className="starter-desc">{card.desc}</span>
+              </button>
+            ))}
+          </div>
+        )}
+        {isEmpty && wb.newSessionMode === 'business_pitch' && (
           <div className="examples">
             {copy.empty.examples.map((example) => (
               <button
@@ -457,6 +603,10 @@ export function Shell({ wb }: { wb: Workbench }) {
         thread={wb.thread}
         snapshot={wb.snapshot}
         idea={wb.title}
+        thinkingNote={wb.thinkingNote}
+        onThinkingNoteChange={wb.setThinkingNote}
+        onExcerpt={wb.excerptToNote}
+        onFork={(premise) => void wb.forkWithPremise(premise)}
         humanOpinions={wb.humanOpinions}
         onAddHumanOpinion={wb.addHumanOpinion}
         onRemoveHumanOpinion={wb.removeHumanOpinion}

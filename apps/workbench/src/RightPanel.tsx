@@ -1,9 +1,13 @@
 import { useState, type ReactNode } from 'react';
 import {
   CORE_SEATS,
+  isCoreSeat,
   isGuestSeat,
   type AudienceDraft,
   type CashflowProjection,
+  type CoreSeat,
+  type DecisionMap as SharedDecisionMap,
+  type ForkPremise,
   type ModelChannelBinding,
   type PurchaseIntent,
   type SeatId,
@@ -26,13 +30,15 @@ import { applyWhatIfCashflow, computeCashflowSummary, formatAxisCny } from './ca
 import { buildClientDecisionMap } from './decisionMap';
 import { copy, regimeName, seatName } from './shellCopy';
 import { formatCny, formatMonthDay, formatMonthDayOf, formatSeconds } from './format';
+import { formatModelBadge } from './m19Helpers';
 import { toServerSeatModels } from './seatModels';
 import { ChevronLeftIcon, CloseIcon } from './icons';
 import { RichText } from './RichText';
 import { ChallengePanel } from './ChallengePanel';
 import { DecisionMapTab } from './DecisionMapTab';
+import { NotesTab } from './NotesTab';
 
-export type RightPanelTab = 'seats' | 'map' | 'ledger' | 'audience' | 'audit';
+export type RightPanelTab = 'seats' | 'map' | 'notes' | 'ledger' | 'audience' | 'audit';
 
 export interface SeatDetailView {
   kind: 'seat';
@@ -60,6 +66,10 @@ export interface RightPanelProps {
   thread: Thread | null;
   snapshot?: ExtendedSessionSnapshot | null;
   idea?: string;
+  thinkingNote?: string;
+  onThinkingNoteChange?(next: string): void;
+  onExcerpt?(label: string, text: string): void;
+  onFork?(premise: ForkPremise): void;
   humanOpinions?: readonly HumanOpinion[];
   onAddHumanOpinion?(payload: {
     author: string;
@@ -80,8 +90,9 @@ export interface RightPanelProps {
 }
 
 const TAB_LABELS: Record<RightPanelTab, string> = {
-  seats: '席位',
-  map: '脑图',
+  seats: '专家团',
+  map: '脑图与画布',
+  notes: '笔记',
   ledger: '账本',
   audience: '人群',
   audit: '审计',
@@ -107,14 +118,19 @@ const CREDIBILITY_LABELS = {
   low: '低可信',
 } as const;
 
-export function getAvailableTabs(thread: Thread | null): RightPanelTab[] {
+export function getAvailableTabs(
+  thread: Thread | null,
+  snapshot?: ExtendedSessionSnapshot | null,
+): RightPanelTab[] {
   if (!thread) return [];
   const verdict = thread.items.find((i): i is VerdictItem => i.kind === 'verdict');
   const process = thread.items.find((i): i is ProcessItem => i.kind === 'process');
   const hasUtterance = Boolean(process?.entries.some((e) => e.type === 'seat' && e.utterance !== null));
+  const hasOpenMap = Boolean(snapshot?.mode === 'open_inquiry' || snapshot?.canvas || snapshot?.decisionMap);
   const audience = thread.audience ?? verdict?.order.audience ?? null;
   const tabs: RightPanelTab[] = ['seats'];
-  if (hasUtterance || verdict != null) tabs.push('map');
+  if (hasUtterance || verdict != null || hasOpenMap) tabs.push('map');
+  tabs.push('notes');
   if (verdict?.order.cashflow != null) tabs.push('ledger');
   if (audience != null) tabs.push('audience');
   if (verdict != null) tabs.push('audit');
@@ -137,6 +153,10 @@ export function RightPanel({
   thread,
   snapshot = null,
   idea = '',
+  thinkingNote = '',
+  onThinkingNoteChange,
+  onExcerpt,
+  onFork,
   humanOpinions = [],
   onAddHumanOpinion,
   onRemoveHumanOpinion,
@@ -165,8 +185,19 @@ export function RightPanel({
         }
       : rawAudience;
   const cashflow = verdict?.order.cashflow ?? null;
-  const tabs = getAvailableTabs(thread);
+  const tabs = getAvailableTabs(thread, snapshot);
   const effectiveTab: RightPanelTab = tabs.includes(activeTab) ? activeTab : (tabs[0] ?? 'seats');
+  const isOfflineReplay = Boolean(snapshot?.runtimeInfo?.isOfflineReplay);
+  const serverDecisionMap: SharedDecisionMap | null =
+    snapshot?.decisionMap && 'root' in snapshot.decisionMap && snapshot.decisionMap.root
+      ? snapshot.decisionMap
+      : null;
+  const tabCount = (tab: RightPanelTab): number | null => {
+    if (tab === 'seats') return seats.length || null;
+    if (tab === 'notes') return thinkingNote.trim() ? thinkingNote.trim().split('\n').filter(Boolean).length : null;
+    if (tab === 'map') return snapshot?.canvas?.cells.length ?? null;
+    return null;
+  };
 
   const seatSpec = detail ? seats.find((s) => s.id === detail.utterance.seat) : undefined;
   const detailTitle = detail ? seatName(detail.utterance.seat, seats) : '';
@@ -210,6 +241,7 @@ export function RightPanel({
           <div className="rp-tab-list">
             {tabs.map((tab) => {
               const selected = tab === effectiveTab;
+              const badge = tabCount(tab);
               return (
                 <button
                   key={tab}
@@ -220,7 +252,8 @@ export function RightPanel({
                   className={`rp-tab${selected ? ' on' : ''}`}
                   onClick={() => onTabChange(tab)}
                 >
-                  {TAB_LABELS[tab]}
+                  <span>{TAB_LABELS[tab]}</span>
+                  {badge !== null && badge > 0 && <span className="rp-tab-cnt num">{badge}</span>}
                 </button>
               );
             })}
@@ -247,16 +280,32 @@ export function RightPanel({
             verdict={verdict}
             seats={seats}
             bindings={bindings}
+            isOfflineReplay={isOfflineReplay}
+            isOpenInquiry={snapshot?.mode === 'open_inquiry'}
             onOpenSeat={onOpenSeat}
             configSlot={seatsConfigSlot}
           />
         ) : effectiveTab === 'map' && mapData ? (
           <DecisionMapTab
             mapData={mapData}
+            serverMap={serverDecisionMap}
+            canvas={snapshot?.canvas ?? null}
             humanOpinions={humanOpinions}
             onOpenSeat={onOpenSeat}
+            onFork={onFork}
+            onExcerpt={onExcerpt}
             onAddHumanOpinion={onAddHumanOpinion ?? (async () => false)}
             onRemoveHumanOpinion={onRemoveHumanOpinion ?? (() => {})}
+          />
+        ) : effectiveTab === 'notes' ? (
+          <NotesTab
+            idea={idea || snapshot?.idea || ''}
+            note={thinkingNote}
+            onChange={(next) => onThinkingNoteChange?.(next)}
+            canvas={snapshot?.canvas ?? null}
+            hasVerdict={verdict !== null}
+            onExportFull={onExport}
+            exporting={exporting}
           />
         ) : effectiveTab === 'ledger' && cashflow ? (
           <LedgerTab cashflow={cashflow} />
@@ -412,6 +461,8 @@ function SeatsTab({
   verdict,
   seats,
   bindings,
+  isOfflineReplay = false,
+  isOpenInquiry = false,
   onOpenSeat,
   configSlot,
 }: {
@@ -419,10 +470,12 @@ function SeatsTab({
   verdict: VerdictItem | null;
   seats: readonly SeatSpec[];
   bindings: readonly ModelChannelBinding[];
+  isOfflineReplay?: boolean;
+  isOpenInquiry?: boolean;
   onOpenSeat(utteranceId: string): void;
   configSlot?: ReactNode;
 }) {
-  if (!process && configSlot) {
+  if (!process && configSlot && !isOpenInquiry) {
     return <>{configSlot}</>;
   }
 
@@ -457,15 +510,22 @@ function SeatsTab({
     if (isGuestSeat(id) && !guestIds.includes(id)) guestIds.push(id);
   }
 
+  const activeCoreSeats: CoreSeat[] = isOpenInquiry && seats.length > 0
+    ? seats.filter((s): s is SeatSpec & { id: CoreSeat } => isCoreSeat(s.id)).map((s) => s.id)
+    : [...CORE_SEATS];
+
   const resolveModel = (id: SeatId): string => {
     const row = latestRow.get(id);
-    if (row?.utterance?.model) return row.utterance.model;
+    if (row?.utterance?.model) return formatModelBadge(row.utterance.model, { isOfflineReplay });
     const ch = channelModelBySeat.get(id);
-    if (ch) return ch;
+    if (ch) return formatModelBadge(ch, { isOfflineReplay });
     const specModel = specById.get(id)?.model?.primaryModel;
-    if (specModel) return specModel;
-    if (id in serverModels) return serverModels[id as keyof typeof serverModels]?.primaryModel ?? 'claude-opus-5-5';
-    return 'claude-opus-5-5';
+    if (specModel) return formatModelBadge(specModel, { isOfflineReplay });
+    if (id in serverModels) {
+      const m = serverModels[id as keyof typeof serverModels]?.primaryModel ?? 'claude-opus-5-5';
+      return formatModelBadge(m, { isOfflineReplay });
+    }
+    return formatModelBadge('claude-opus-5-5', { isOfflineReplay });
   };
 
   const renderSeatRow = (id: SeatId) => {
@@ -538,8 +598,15 @@ function SeatsTab({
 
   return (
     <div className="rp-seats">
-      <div className="rp-group-title">核心席位（{CORE_SEATS.length}）</div>
-      <div className="rp-seat-list">{CORE_SEATS.map((id) => renderSeatRow(id))}</div>
+      {isOpenInquiry && (
+        <div className="rp-notice">
+          <span className="rp-notice-strong">动态精简班子</span>
+          <span className="rp-notice-sep">·</span>
+          <span>已按议题自动筛出 {activeCoreSeats.length} 核心 + {guestIds.length} 列席，排除无关专席</span>
+        </div>
+      )}
+      <div className="rp-group-title">核心席位（{activeCoreSeats.length}）</div>
+      <div className="rp-seat-list">{activeCoreSeats.map((id) => renderSeatRow(id))}</div>
 
       {guestIds.length > 0 && (
         <>

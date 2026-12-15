@@ -3,11 +3,15 @@ import type {
   AudiencePanelSummary,
   AuditReport,
   Edition,
+  ForkPremise,
+  GuideTurn,
   Locale,
+  MidRunNote,
   SeatId,
   SeatSpec,
   SeatUtterance,
   ServerEvent,
+  SessionMode,
   SessionSource,
   SessionState,
   Verdict,
@@ -30,6 +34,11 @@ export interface SessionSnapshot {
   source?: SessionSource;
   seats?: readonly SeatSpec[];
   audience?: AudienceDraft | null;
+  mode?: SessionMode;
+  guide?: readonly GuideTurn[];
+  parentId?: string;
+  premise?: ForkPremise;
+  humanNotes?: readonly MidRunNote[];
   grill: {
     clarity: number;
     nextQuestion: string | null;
@@ -56,6 +65,8 @@ export type ThreadModel = Thread;
 
 export type ThreadItem =
   | UserItem
+  | GuideTurnItem
+  | HumanNoteItem
   | GrillQuestionItem
   | StopLossItem
   | OwnerAskItem
@@ -68,9 +79,21 @@ export type ThreadItem =
 
 export interface UserItem {
   kind: 'user';
-  id: 'u:idea' | `u:a${number}` | 'u:owner';
+  id: 'u:idea' | `u:a${number}` | `u:g${number}` | 'u:owner';
   role: 'idea' | 'answer' | 'owner';
   text: string;
+}
+
+export interface GuideTurnItem {
+  kind: 'guide';
+  id: `guide:${string}`;
+  turn: GuideTurn;
+}
+
+export interface HumanNoteItem {
+  kind: 'human_note';
+  id: `hnote:${string}`;
+  note: MidRunNote;
 }
 
 export interface GrillQuestionItem {
@@ -192,6 +215,7 @@ export interface ErrorItem {
 }
 
 export type ComposerMode =
+  | { mode: 'guide' }
   | { mode: 'answer'; index: number }
   | { mode: 'stop_loss' }
   | { mode: 'owner' }
@@ -221,55 +245,106 @@ export function buildThread(
 ): Thread {
   const items: ThreadItem[] = [];
   const codes = snap.grill.blockerCodes;
+  const isOpenInquiry = snap.mode === 'open_inquiry';
   items.push({ kind: 'user', id: 'u:idea', role: 'idea', text: snap.idea });
-  const n = snap.answers.length;
-  for (let i = 0; i < Math.min(n + 1, 5); i++) {
-    items.push({
-      kind: 'grill_q',
-      id: `q:${i}`,
-      index: (i + 1) as 1 | 2 | 3 | 4 | 5,
-      total: 5,
-      text: snap.questions[i],
-      clarity: i === n && n > 0 ? snap.grill.clarity : null,
-    });
-    if (i < n) items.push({ kind: 'user', id: `u:a${i}`, role: 'answer', text: snap.answers[i] });
-  }
+
   const seatTotal = snap.seats?.length ? snap.seats.length : SEAT_TOTAL;
-  let composer: ComposerMode | null = n < 5 ? { mode: 'answer', index: n } : null;
-  if (n === 5) {
-    const guess = extractStopLoss(snap.answers[4]);
-    const confirmed = snap.stopLossCny > 0;
-    items.push({
-      kind: 'stop_loss',
-      id: 'stop_loss',
-      status: confirmed ? 'confirmed' : guess ? 'proposed' : 'ask',
-      amount: confirmed ? snap.stopLossCny : guess?.amount ?? null,
-      source: guess?.source ?? null,
-      candidates: guess?.candidates ?? 0,
-    });
-    if (!confirmed) {
-      composer = { mode: 'stop_loss' };
-    } else {
-      const ownerIdx = codes.indexOf('owner');
-      const bad = ownerIdx >= 0;
-      const ownerReason = bad ? (snap.grill.blockers[ownerIdx] ?? null) : null;
-      items.push({ kind: 'owner_ask', id: 'owner', retry: false, reason: null });
-      if (snap.owner) items.push({ kind: 'user', id: 'u:owner', role: 'owner', text: snap.owner });
-      if (snap.owner && bad) items.push({ kind: 'owner_ask', id: 'owner:retry', retry: true, reason: ownerReason });
-      if (!snap.owner || bad) {
-        composer = { mode: 'owner' };
-      } else if (codes.length) {
-        items.push({ kind: 'blocked', id: 'blocked', reasons: [...snap.grill.blockers] });
-        composer = { mode: 'blocked' };
+  let composer: ComposerMode | null = null;
+
+  if (isOpenInquiry) {
+    // 合并快照里的 guide 与 SSE 新到的 guide.turn（按 id 去重）
+    const guideTurns: GuideTurn[] = [];
+    const seenGuide = new Set<string>();
+    for (const t of snap.guide ?? []) {
+      if (!seenGuide.has(t.id)) {
+        seenGuide.add(t.id);
+        guideTurns.push(t);
+      }
+    }
+    for (const { ev } of recs) {
+      if (ev.type === 'guide.turn' && !seenGuide.has(ev.turn.id)) {
+        seenGuide.add(ev.turn.id);
+        guideTurns.push(ev.turn);
+      }
+    }
+    for (const turn of guideTurns) {
+      if (turn.userInput) {
+        items.push({ kind: 'user', id: `u:g${turn.turn}`, role: 'answer', text: turn.userInput });
+      }
+      items.push({ kind: 'guide', id: `guide:${turn.id}`, turn });
+    }
+    composer = { mode: 'guide' };
+  } else {
+    const n = snap.answers.length;
+    for (let i = 0; i < Math.min(n + 1, 5); i++) {
+      items.push({
+        kind: 'grill_q',
+        id: `q:${i}`,
+        index: (i + 1) as 1 | 2 | 3 | 4 | 5,
+        total: 5,
+        text: snap.questions[i],
+        clarity: i === n && n > 0 ? snap.grill.clarity : null,
+      });
+      if (i < n) items.push({ kind: 'user', id: `u:a${i}`, role: 'answer', text: snap.answers[i] });
+    }
+    composer = n < 5 ? { mode: 'answer', index: n } : null;
+    if (n === 5) {
+      const guess = extractStopLoss(snap.answers[4]);
+      const confirmed = snap.stopLossCny > 0;
+      items.push({
+        kind: 'stop_loss',
+        id: 'stop_loss',
+        status: confirmed ? 'confirmed' : guess ? 'proposed' : 'ask',
+        amount: confirmed ? snap.stopLossCny : guess?.amount ?? null,
+        source: guess?.source ?? null,
+        candidates: guess?.candidates ?? 0,
+      });
+      if (!confirmed) {
+        composer = { mode: 'stop_loss' };
       } else {
-        items.push({ kind: 'ready', id: 'ready', seatTotal, clarity: snap.grill.clarity });
+        const ownerIdx = codes.indexOf('owner');
+        const bad = ownerIdx >= 0;
+        const ownerReason = bad ? (snap.grill.blockers[ownerIdx] ?? null) : null;
+        items.push({ kind: 'owner_ask', id: 'owner', retry: false, reason: null });
+        if (snap.owner) items.push({ kind: 'user', id: 'u:owner', role: 'owner', text: snap.owner });
+        if (snap.owner && bad) items.push({ kind: 'owner_ask', id: 'owner:retry', retry: true, reason: ownerReason });
+        if (!snap.owner || bad) {
+          composer = { mode: 'owner' };
+        } else if (codes.length) {
+          items.push({ kind: 'blocked', id: 'blocked', reasons: [...snap.grill.blockers] });
+          composer = { mode: 'blocked' };
+        } else {
+          items.push({ kind: 'ready', id: 'ready', seatTotal, clarity: snap.grill.clarity });
+        }
       }
     }
   }
 
+  // 合并快照和 SSE 里的中途插话
+  const humanNotes: MidRunNote[] = [];
+  const seenNoteIds = new Set<string>();
+  for (const note of snap.humanNotes ?? []) {
+    if (!seenNoteIds.has(note.id)) {
+      seenNoteIds.add(note.id);
+      humanNotes.push(note);
+    }
+  }
+  for (const { ev } of recs) {
+    if (ev.type === 'human.note' && !seenNoteIds.has(ev.note.id)) {
+      seenNoteIds.add(ev.note.id);
+      humanNotes.push(ev.note);
+    }
+  }
+
+  const hasRunEvents = recs.some(
+    ({ ev }) => ev.type !== 'guide.turn' && ev.type !== 'guide.delta' && ev.type !== 'human.note' && ev.type !== 'seat.rebuttal',
+  );
   const audienceMode = snap.audience?.mode ?? 'off';
-  const autoRun = !recs.length && snap.state === 'grilling' && items.at(-1)?.kind === 'ready' && audienceMode === 'off';
-  if (!recs.length) return { items, composer: composer ?? { mode: 'running' }, autoRun, audience: null };
+  const autoRun = !isOpenInquiry && !hasRunEvents && snap.state === 'grilling' && items.at(-1)?.kind === 'ready' && audienceMode === 'off';
+  if (!hasRunEvents) {
+    for (const note of humanNotes) items.push({ kind: 'human_note', id: `hnote:${note.id}`, note });
+    return { items, composer: composer ?? { mode: 'running' }, autoRun, audience: null };
+  }
 
   const p: ProcessItem = {
     kind: 'process',
@@ -465,6 +540,7 @@ export function buildThread(
 
   if (suspended) items.push(suspended);
   items.push(p);
+  for (const note of humanNotes) items.push({ kind: 'human_note', id: `hnote:${note.id}`, note });
   if (verdict) items.push(verdict);
   for (const err of errors) items.push(err);
 

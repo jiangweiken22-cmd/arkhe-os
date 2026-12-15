@@ -24,6 +24,7 @@ export interface ExportMarkdownOptions {
   thread?: Thread | null;
   snapshot?: ExtendedSessionSnapshot | null;
   humanOpinions?: readonly HumanOpinion[];
+  thinkingNote?: string;
 }
 
 /**
@@ -135,9 +136,24 @@ export function buildVerdictMarkdown(
   }
   lines.push('');
 
-  // 六、复盘思考笔记（留白区）
+  // 六、复盘思考笔记（个人摘录 + 留白区）
   lines.push('## 复盘思考笔记（留白区）');
   lines.push('');
+  if (opts.thinkingNote?.trim()) {
+    lines.push('### 我的思考笔记与摘录');
+    lines.push('');
+    lines.push(opts.thinkingNote.trim());
+    lines.push('');
+  }
+  if (opts.snapshot?.canvas) {
+    lines.push(`### ${opts.snapshot.canvas.title}`);
+    lines.push('');
+    for (const cell of opts.snapshot.canvas.cells) {
+      const icon = cell.status === 'green' ? '🟢' : cell.status === 'yellow' ? '🟡' : cell.status === 'red' ? '🔴' : '⚪';
+      lines.push(`- ${icon} **${cell.title}**：${cell.summary}`);
+    }
+    lines.push('');
+  }
   lines.push('- [ ] **48 小时小测试结果**：_（写下实际接触了几位客户、真实成交或拒绝原话）_');
   lines.push('- [ ] **最意外的一条反面证据**：_（有没有哪位顾问的泼冷水真的应验了？）_');
   lines.push(`- [ ] **${formatMonthDay(item.reviewDates.t30)} 30 天复盘**：_（是否触及止损线 ${formatCny(item.stopLossCny)}？继续放大还是果断收口？）_`);

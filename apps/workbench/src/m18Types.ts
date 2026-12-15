@@ -1,11 +1,17 @@
 import type {
   AudiencePanelSummary,
+  CanvasDiagnosis,
   DecisionMap as SharedDecisionMap,
+  ForkPremise,
+  GuideTurn,
   HoldoutQuestion,
   HumanOpinion as SharedHumanOpinion,
+  MidRunNote,
   PersonaCard,
+  RuntimeInfo,
   SeatId,
   SeatRebuttalRecord,
+  SessionMode,
   Stance,
   Verdict,
 } from '@arkhe/shared-contracts';
@@ -159,6 +165,13 @@ export interface ExtendedAudiencePanelSummary extends Omit<AudiencePanelSummary,
 }
 
 export interface ExtendedSessionSnapshot extends SessionSnapshot {
+  mode?: SessionMode;
+  guide?: GuideTurn[];
+  parentId?: string;
+  premise?: ForkPremise;
+  humanNotes?: MidRunNote[];
+  canvas?: CanvasDiagnosis;
+  runtimeInfo?: RuntimeInfo;
   decisionMap?: SharedDecisionMap | DecisionMapData | null;
   humanOpinions?: Array<HumanOpinion | SharedHumanOpinion>;
   rebuttals?: SeatRebuttalRecord<SeatId>[];

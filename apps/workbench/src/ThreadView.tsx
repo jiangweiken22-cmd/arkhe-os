@@ -4,16 +4,21 @@ import {
   type AudienceDraft,
   type AudienceMode,
   type CoreSeat,
+  type ForkPremise,
   type PersonaSample,
+  type RuntimeInfo,
   type SeatId,
   type SeatSpec,
   type SeatUtterance,
+  type SessionMode,
 } from '@arkhe/shared-contracts';
 import type { ProcessItem, StopLossItem, Thread } from './thread';
 import type { ChallengeRecord } from './m18Types';
 import { copy } from './shellCopy';
 import { formatCny } from './format';
+import { formatModelBadge } from './m19Helpers';
 import { AudienceChip } from './AudienceChip';
+import { GuideCard, StreamingGuideCard } from './GuideCard';
 import { ProcessCard } from './ProcessCard';
 import { SEAT_PRESETS, type GuestDraft, type SeatPreset } from './SeatsConfigPanel';
 import { VerdictCard } from './VerdictCard';
@@ -27,6 +32,10 @@ import { plainBlockerReason, plainSuspendReason } from './plainCopy';
  */
 export interface ThreadViewProps {
   thread: Thread;
+  mode?: SessionMode;
+  runtimeInfo?: RuntimeInfo | null;
+  guideStreamText?: string;
+  busy?: boolean;
   seats?: readonly SeatSpec[];
   answersCount?: number;
   audienceDraft?: AudienceDraft | null;
@@ -39,7 +48,10 @@ export interface ThreadViewProps {
     draft?: Partial<AudienceDraft>;
     importedSamples?: Array<Partial<PersonaSample>>;
   }): Promise<boolean>;
-  onStartRun?(): void;
+  onStartRun?(skipGrill?: boolean): void;
+  onQuickGuideReply?(text: string): void;
+  onFork?(premise: ForkPremise): void;
+  onExcerpt?(label: string, text: string): void;
   /** 责任人被拒时总管的那句解释（服务端 owner 红线原文）；兼容旧调用方，优先取 OwnerAskItem.reason */
   ownerRetryReason: string | null;
   /** 快照里的清晰度（0–1）；兼容旧调用方，优先取 ReadyItem.clarity */
@@ -77,6 +89,10 @@ function activePresetId(seats: readonly SeatSpec[]): string {
 
 export function ThreadView({
   thread,
+  mode = 'business_pitch',
+  runtimeInfo = null,
+  guideStreamText = '',
+  busy = false,
   seats = [],
   answersCount = 0,
   audienceDraft = null,
@@ -86,6 +102,9 @@ export function ThreadView({
   onOpenSeatsDrawer,
   onConfigureAudience,
   onStartRun,
+  onQuickGuideReply,
+  onFork,
+  onExcerpt,
   ownerRetryReason,
   clarity,
   elapsedMs,
@@ -111,9 +130,17 @@ export function ThreadView({
   const processItem = items.find((it): it is ProcessItem => it.kind === 'process') ?? null;
   const hasProcess = processItem !== null;
   const isBlocked = items.some((it) => it.kind === 'blocked');
-  const showPreRunCapsules = answersCount >= 1 && !hasProcess && !isBlocked;
+  const isOpenInquiry = mode === 'open_inquiry';
+  const showPreRunCapsules = !isOpenInquiry && answersCount >= 1 && !hasProcess && !isBlocked;
   const currentPreset = activePresetId(seats);
   const metaLine = (...parts: Array<string | null>) => parts.filter(Boolean).join(' · ');
+  const isOfflineReplay = Boolean(runtimeInfo?.isOfflineReplay);
+  const defaultModelLabel = runtimeInfo
+    ? formatModelBadge(runtimeInfo.defaultModel, { isOfflineReplay })
+    : null;
+  const guideItems = items.filter((it) => it.kind === 'guide');
+  const lastGuideId = guideItems.at(-1)?.id ?? null;
+  const waitingFirstGuide = isOpenInquiry && guideItems.length === 0 && !hasProcess;
 
   const applyQuickPreset = (preset: SeatPreset | 'standard') => {
     if (!onSaveSeats || savingSeats) return;
@@ -137,9 +164,33 @@ export function ThreadView({
                 <div className="bubble">{item.text}</div>
               </div>
             );
+          case 'guide':
+            return (
+              <GuideCard
+                key={item.id}
+                turn={item.turn}
+                isLatest={item.id === lastGuideId}
+                hasProcess={hasProcess}
+                busy={busy}
+                isOfflineReplay={isOfflineReplay}
+                onQuickReply={(txt) => onQuickGuideReply?.(txt)}
+                onStartDebate={() => onStartRun?.(true)}
+                onExcerpt={onExcerpt}
+              />
+            );
+          case 'human_note':
+            return (
+              <div className="msg human-note-msg" key={item.id}>
+                <div className="human-note-pill">
+                  <span className="human-note-tag">中途插话 · {item.note.author}</span>
+                  <span><RichText text={item.note.text} /></span>
+                </div>
+              </div>
+            );
           case 'grill_q': {
             const meta = [
               copy.thread.steward,
+              defaultModelLabel,
               copy.thread.question(item.index, item.total),
               item.clarity !== null ? copy.thread.clarity(Math.round(item.clarity * 100)) : null,
             ]
@@ -198,7 +249,7 @@ export function ThreadView({
                       type="button"
                       className="btn primary"
                       disabled={audienceDraft?.mode === 'draft'}
-                      onClick={onStartRun}
+                      onClick={() => onStartRun?.(false)}
                     >
                       开始推演
                     </button>
@@ -225,6 +276,11 @@ export function ThreadView({
                   <button className="btn primary" onClick={onRestart}>
                     {copy.thread.restart}
                   </button>
+                  {onStartRun && (
+                    <button type="button" className="btn ghost" onClick={() => onStartRun(true)}>
+                      跳过剩余校验，直接开辩
+                    </button>
+                  )}
                 </div>
               </div>
             );
@@ -251,6 +307,7 @@ export function ThreadView({
                 key={item.id}
                 item={item}
                 seats={seats}
+                isOfflineReplay={isOfflineReplay}
                 elapsedMs={elapsedMs}
                 selectedUtteranceId={selectedUtteranceId}
                 onSelect={onOpenSeat}
@@ -264,9 +321,12 @@ export function ThreadView({
                 process={processItem}
                 audience={thread.audience}
                 seats={seats}
+                isOfflineReplay={isOfflineReplay}
                 challenges={challenges}
                 challengingId={challengingId}
                 onChallenge={onChallenge}
+                onFork={onFork}
+                onExcerpt={onExcerpt}
                 onOpenSeat={onOpenSeat}
                 onOpenMap={onOpenMap}
                 onOpenLedger={onOpenLedger}
@@ -280,6 +340,14 @@ export function ThreadView({
             return null;
         }
       })}
+
+      {/* 开放式分诊 / 追问流式生成预览卡（实时渲染 guide.delta） */}
+      {(waitingFirstGuide || (isOpenInquiry && guideStreamText.length > 0 && !hasProcess)) && (
+        <StreamingGuideCard
+          rawDelta={guideStreamText}
+          modelLabel={defaultModelLabel ?? 'claude-opus-5-5'}
+        />
+      )}
 
       {/* 开跑前极简口语胶囊栏（班子 + 目标客户探风开关，零复杂表单） */}
       {showPreRunCapsules && (

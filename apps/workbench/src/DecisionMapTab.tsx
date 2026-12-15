@@ -1,13 +1,19 @@
 import { useState } from 'react';
+import type { CanvasDiagnosis, DecisionMap as SharedDecisionMap, ForkPremise } from '@arkhe/shared-contracts';
 import type { DecisionDimensionId, DecisionMapBranch, DecisionMapData, HumanOpinion, HumanStance } from './m18Types';
-import { inferDimensionFromText } from './decisionMap';
+import { buildMermaidMindmap, inferDimensionFromText } from './decisionMap';
+import { CanvasView } from './CanvasView';
 import { ChevronRightIcon, PlusIcon } from './icons';
 import { RichText } from './RichText';
 
 export interface DecisionMapTabProps {
   mapData: DecisionMapData;
+  serverMap?: SharedDecisionMap | null;
+  canvas?: CanvasDiagnosis | null;
   humanOpinions: readonly HumanOpinion[];
   onOpenSeat(utteranceId: string): void;
+  onFork?(premise: ForkPremise): void;
+  onExcerpt?(label: string, text: string): void;
   onAddHumanOpinion(payload: {
     author: string;
     stance: HumanStance;
@@ -42,11 +48,17 @@ function shortText(text: string, max: number): string {
 
 export function DecisionMapTab({
   mapData,
+  serverMap = null,
+  canvas = null,
   humanOpinions,
   onOpenSeat,
+  onFork,
+  onExcerpt,
   onAddHumanOpinion,
   onRemoveHumanOpinion,
 }: DecisionMapTabProps) {
+  const [subView, setSubView] = useState<'mindmap' | 'canvas'>('mindmap');
+  const [mermaidCopied, setMermaidCopied] = useState(false);
   const [formOpen, setFormOpen] = useState(false);
   const [author, setAuthor] = useState('');
   const [stance, setStance] = useState<HumanStance>('oppose');
@@ -87,6 +99,8 @@ export function DecisionMapTab({
   };
 
   const activeBranches = mapData.branches;
+  const hasUtteranceNodes = activeBranches.some((b) => b.nodes.length > 0);
+  const preRunDimensions = !hasUtteranceNodes && serverMap?.root?.children?.length ? serverMap.root.children : null;
   const W = 372;
   const H = 204;
   const rootX = 8;
@@ -98,9 +112,46 @@ export function DecisionMapTab({
   const branchH = 38;
   const branchYs = [12, 60, 108, 156];
 
+  const handleCopyMermaid = () => {
+    const code = serverMap?.mermaid || buildMermaidMindmap(mapData);
+    void navigator.clipboard?.writeText(code).then(() => {
+      setMermaidCopied(true);
+      setTimeout(() => setMermaidCopied(false), 1600);
+    });
+  };
+
   return (
     <div className="rp-dmap">
-      {/* 顶部：三方盲投对照入口 + 分歧焦点汇总 */}
+      {/* 顶部分段切换：交锋脑图 | 体检画布 */}
+      {canvas && (
+        <div className="dmap-subswitch" role="tablist" aria-label="脑图与画布视图切换">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subView === 'mindmap'}
+            className={`dmap-sub-btn${subView === 'mindmap' ? ' on' : ''}`}
+            onClick={() => setSubView('mindmap')}
+          >
+            交锋脑图
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subView === 'canvas'}
+            className={`dmap-sub-btn${subView === 'canvas' ? ' on' : ''}`}
+            onClick={() => setSubView('canvas')}
+          >
+            体检画布
+            {canvas.blindSpotCount > 0 && <span className="tab-badge num">{canvas.cells.length}</span>}
+          </button>
+        </div>
+      )}
+
+      {subView === 'canvas' && canvas ? (
+        <CanvasView canvas={canvas} onOpenSeat={onOpenSeat} onFork={onFork} onExcerpt={onExcerpt} />
+      ) : (
+        <>
+      {/* 顶部：三方盲投对照入口 + 复制 Mermaid + 分歧焦点汇总 */}
       <div className="dmap-toolbar">
         <button
           type="button"
@@ -110,6 +161,9 @@ export function DecisionMapTab({
         >
           <PlusIcon width={13} height={13} />
           <span>记一笔队友/合伙人看法（盲投对照）</span>
+        </button>
+        <button type="button" className="rp-link-btn" onClick={handleCopyMermaid}>
+          {mermaidCopied ? '已复制 Mermaid' : '复制 Mermaid'}
         </button>
         {mapData.conflictCount > 0 && (
           <span className="dmap-conflict-pill num">⚡ {mapData.conflictCount} 处三方分歧焦点</span>
@@ -292,6 +346,37 @@ export function DecisionMapTab({
         </svg>
       </div>
 
+      {/* Co-STORM 追问阶段实时生长的知识图谱分支 */}
+      {preRunDimensions && (
+        <div className="dmap-prerun-tree" aria-label="追问期实时决策知识图">
+          <div className="rp-group-title">实时生长的决策知识图（追问期）</div>
+          {preRunDimensions.map((dim) => (
+            <div key={dim.id} className={`dmap-branch${dim.alignment === 'split' ? ' conflict' : ''}`}>
+              <div className="dmap-branch-head">
+                <span className="dmap-branch-name">{dim.label}</span>
+                <span className="meta num">{dim.children.length}</span>
+              </div>
+              <div className="dmap-branch-body">
+                {dim.children.map((child) => (
+                  <div key={child.id} className="dmap-node-btn static">
+                    <div className="dmap-node-claim">{child.label}</div>
+                    {onExcerpt && (
+                      <button
+                        type="button"
+                        className="excerpt-btn"
+                        onClick={() => onExcerpt(dim.label, child.label)}
+                      >
+                        摘录进笔记
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
       {/* 可展开/折叠的结构化分支树 */}
       <div className="dmap-branches">
         {activeBranches.map((branch) => (
@@ -302,9 +387,13 @@ export function DecisionMapTab({
             focused={focusedBranch === branch.id}
             onToggle={() => toggleBranch(branch.id)}
             onOpenSeat={onOpenSeat}
+            onFork={onFork}
+            onExcerpt={onExcerpt}
           />
         ))}
       </div>
+        </>
+      )}
     </div>
   );
 }
@@ -315,12 +404,16 @@ function BranchCard({
   focused,
   onToggle,
   onOpenSeat,
+  onFork,
+  onExcerpt,
 }: {
   branch: DecisionMapBranch;
   open: boolean;
   focused: boolean;
   onToggle(): void;
   onOpenSeat(utteranceId: string): void;
+  onFork?(premise: ForkPremise): void;
+  onExcerpt?(label: string, text: string): void;
 }) {
   const count = branch.nodes.length + (branch.audienceNote ? 1 : 0) + branch.humanNotes.length;
   return (
@@ -361,23 +454,52 @@ function BranchCard({
                   : '有条件';
 
             return node.utteranceId ? (
-              <button
-                key={node.id}
-                type="button"
-                className="dmap-node-btn"
-                onClick={() => onOpenSeat(node.utteranceId!)}
-              >
-                <div className="dmap-node-top">
-                  <b>{node.seatLabel}</b>
-                  <span className={`stance ${stanceCls}`}>{stanceTxt}</span>
-                </div>
-                <div className="dmap-node-claim">
-                  <RichText text={node.claim} />
-                </div>
-                {node.flipCondition && (
-                  <div className="dmap-node-flip">改口条件：{shortText(node.flipCondition, 46)}</div>
+              <div key={node.id} className="dmap-node-wrap">
+                <button
+                  type="button"
+                  className="dmap-node-btn"
+                  onClick={() => onOpenSeat(node.utteranceId!)}
+                >
+                  <div className="dmap-node-top">
+                    <b>{node.seatLabel}</b>
+                    <span className={`stance ${stanceCls}`}>{stanceTxt}</span>
+                  </div>
+                  <div className="dmap-node-claim">
+                    <RichText text={node.claim} />
+                  </div>
+                  {node.flipCondition && (
+                    <div className="dmap-node-flip">改口条件：{shortText(node.flipCondition, 46)}</div>
+                  )}
+                </button>
+                {(onFork || onExcerpt) && (
+                  <div className="dmap-node-actions">
+                    {onFork && node.flipCondition && (
+                      <button
+                        type="button"
+                        className="excerpt-btn"
+                        onClick={() =>
+                          onFork({
+                            kind: 'flip',
+                            fromSeat: node.seat,
+                            text: `假设成立：${node.flipCondition}`,
+                          })
+                        }
+                      >
+                        分叉重推
+                      </button>
+                    )}
+                    {onExcerpt && (
+                      <button
+                        type="button"
+                        className="excerpt-btn"
+                        onClick={() => onExcerpt(node.seatLabel, node.claim)}
+                      >
+                        摘录
+                      </button>
+                    )}
+                  </div>
                 )}
-              </button>
+              </div>
             ) : (
               <div key={node.id} className="dmap-node-btn static">
                 <div className="dmap-node-top">

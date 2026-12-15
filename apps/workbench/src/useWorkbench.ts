@@ -3,25 +3,30 @@ import type {
   AudienceDraft,
   AudienceMode,
   CoreSeat,
+  ForkPremise,
   ModelChannelBinding,
   PersonaSample,
   SeatId,
   SeatRebuttalRecord,
   SeatSpec,
   SeatUtterance,
+  SessionMode,
   StoredPersona,
 } from '@arkhe/shared-contracts';
 import {
   challengeSeat,
   createSession,
   distillPersona,
+  forkSession,
   getAudienceCalibration,
   getSession,
   grill,
   listSessions,
+  postMidRunNote,
   resume,
   run,
   saveSessionSeats,
+  sendGuideMessage,
   streamEvents,
   submitHumanOpinion,
   updateAudience,
@@ -44,6 +49,7 @@ import { distillPersonaLocal, evaluateLocalChallenge } from './challenge';
 import { normalizeHumanOpinion } from './decisionMap';
 import { extractStopLoss } from './stopLoss';
 import { buildVerdictMarkdown } from './exportMarkdown';
+import { appendSnippetToNote, loadThinkingNote, saveThinkingNote } from './m19Helpers';
 import type { SeatDetailView } from './RightPanel';
 import type { GuestDraft } from './SeatsConfigPanel';
 import { loadSeatBindings, resetSeatBindings, toServerSeatModels, updateSeatBinding, type SeatModelChoice } from './seatModels';
@@ -119,6 +125,13 @@ export interface ComposerState {
 export interface Workbench {
   title: string;
   view: 'empty' | 'session';
+  newSessionMode: SessionMode;
+  setNewSessionMode(mode: SessionMode): void;
+  guideStreamText: string;
+  thinkingNote: string;
+  setThinkingNote(next: string): void;
+  excerptToNote(label: string, text: string): void;
+  forkWithPremise(premise: ForkPremise): Promise<boolean>;
   sessions: readonly SessionSummary[];
   currentId: string | null;
   seats: readonly SeatSpec[];
@@ -159,7 +172,7 @@ export interface Workbench {
     draft?: Partial<AudienceDraft>;
     importedSamples?: Array<Partial<PersonaSample>>;
   }): Promise<boolean>;
-  startRun(): void;
+  startRun(skipGrill?: boolean): void;
   calibrateAudience(payload: { observedRate: number; predictedUpper: number; n: number }): Promise<{ k: number; n: number } | null>;
   restartWithSameIdea(): void;
   resume(): void;
@@ -193,12 +206,34 @@ function notifyVerdict(idea: string, verdictName: string): void {
   }
 }
 
-function composerState(inSession: boolean, mode: Thread['composer']['mode'] | undefined, busy: boolean): ComposerState {
-  if (!inSession) return { visible: true, disabled: false, placeholder: copy.composer.newIdea, busy };
+function composerState(
+  inSession: boolean,
+  mode: Thread['composer']['mode'] | undefined,
+  busy: boolean,
+  newSessionMode: SessionMode,
+): ComposerState {
+  if (!inSession) {
+    return {
+      visible: true,
+      disabled: false,
+      placeholder:
+        newSessionMode === 'open_inquiry'
+          ? '抛出你正在纠结的任何真实问题（战略、股权、定价、立项、团队）——专家团先帮你诊断盲点，不问废话'
+          : copy.composer.newIdea,
+      busy,
+    };
+  }
   switch (mode) {
     case undefined:
       // 快照还没到，先不让发
       return { visible: true, disabled: true, placeholder: '', busy: true };
+    case 'guide':
+      return {
+        visible: true,
+        disabled: false,
+        placeholder: '补充背景、点上方快捷选项，或输入「直接开始」让专家团开辩',
+        busy,
+      };
     case 'answer':
       return { visible: true, disabled: false, placeholder: copy.composer.answering, busy };
     case 'stop_loss':
@@ -206,19 +241,31 @@ function composerState(inSession: boolean, mode: Thread['composer']['mode'] | un
     case 'owner':
       return { visible: true, disabled: false, placeholder: copy.composer.owner, busy };
     case 'running':
-      return { visible: true, disabled: true, placeholder: copy.composer.running, busy: true };
+      // M1.9：推演进行中底部输入框保持可用，发出去走 POST /api/sessions/:id/notes 中途插话
+      return {
+        visible: true,
+        disabled: false,
+        placeholder: '想插一句？发出去后，顾问团下一轮会直接回应你',
+        busy,
+      };
     case 'suspended':
       return { visible: true, disabled: true, placeholder: copy.composer.suspended, busy: true };
     case 'blocked':
-      // 本期没有“修改第 k 问回答”的接口，输入框不假装能补充（thread-spec.md §6.3）
       return { visible: true, disabled: true, placeholder: copy.composer.blocked, busy: true };
     case 'rerun':
-      // 出结论后恢复可输入：发送 = 换个前提再推一次（design.md §4.2、§4.6）
-      return { visible: true, disabled: false, placeholder: copy.composer.rerun, busy };
+      return {
+        visible: true,
+        disabled: false,
+        placeholder: '想换个假设验证？点任意一条改主意条件即可一键分叉，或直接输入新前提重推',
+        busy,
+      };
   }
 }
 
 export function useWorkbench(): Workbench {
+  const [newSessionMode, setNewSessionMode] = useState<SessionMode>('open_inquiry');
+  const [guideStreamText, setGuideStreamText] = useState('');
+  const [thinkingNote, setThinkingNoteState] = useState('');
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [currentId, setCurrentId] = useState<string | null>(null);
   const [snapshot, setSnapshot] = useState<ExtendedSessionSnapshot | null>(null);
@@ -279,13 +326,31 @@ export function useWorkbench(): Workbench {
               setDeltas((prev) => ({ ...prev, [ev.seat]: ((prev[ev.seat] ?? '') + ev.text).slice(-600) }));
               return;
             }
+            if (ev.type === 'guide.delta') {
+              setGuideStreamText((prev) => prev + ev.text);
+              return;
+            }
             if (evId === null) return;
             // 重连边界可能把同一条事件重放一遍：已经收过的 evId 不再追加也不重复触发副作用
             if (seenIdsRef.current.has(evId)) return;
             seenIdsRef.current.add(evId);
             lastIdRef.current = Math.max(lastIdRef.current, evId);
             setRecords((prev) => (prev.some((r) => r.id === evId) ? prev : [...prev, { id: evId, ev }]));
-            if (ev.type === 'seat.done') {
+            if (ev.type === 'guide.turn') {
+              setGuideStreamText('');
+              void getSession(id).then((snap) => {
+                if (currentRef.current === id) setSnapshot(snap);
+              }).catch(() => {});
+              void refreshList();
+            } else if (ev.type === 'human.note') {
+              const note = ev.note;
+              setSnapshot((prev) => {
+                if (!prev) return prev;
+                const prevNotes = prev.humanNotes ?? [];
+                if (prevNotes.some((n) => n.id === note.id)) return prev;
+                return { ...prev, humanNotes: [...prevNotes, note] };
+              });
+            } else if (ev.type === 'seat.done') {
               const seat = ev.utterance.seat;
               setDeltas((prev) => {
                 if (!(seat in prev)) return prev;
@@ -340,6 +405,8 @@ export function useWorkbench(): Workbench {
       setSnapshot(null);
       setRecords([]);
       setDeltas({});
+      setGuideStreamText('');
+      setThinkingNoteState(loadThinkingNote(id));
       setDetailUtteranceId(null);
       setCalibrationOverride(null);
       setCalibrationHistory([]);
@@ -379,6 +446,8 @@ export function useWorkbench(): Workbench {
     setSnapshot(null);
     setRecords([]);
     setDeltas({});
+    setGuideStreamText('');
+    setThinkingNoteState('');
     setDetailUtteranceId(null);
     setCalibrationOverride(null);
     setCalibrationHistory([]);
@@ -491,6 +560,48 @@ export function useWorkbench(): Workbench {
     [snapshot, bindings, openSession, refreshList, pushToast],
   );
 
+  const setThinkingNote = useCallback((next: string) => {
+    setThinkingNoteState(next);
+    const id = currentRef.current;
+    if (id) saveThinkingNote(id, next);
+  }, []);
+
+  const excerptToNote = useCallback(
+    (label: string, text: string) => {
+      const id = currentRef.current;
+      setThinkingNoteState((prev) => {
+        const next = appendSnippetToNote(prev, label, text);
+        if (id) saveThinkingNote(id, next);
+        return next;
+      });
+      pushToast(`已摘录「${label}」进思考笔记`);
+    },
+    [pushToast],
+  );
+
+  const forkWithPremise = useCallback(
+    async (premise: ForkPremise): Promise<boolean> => {
+      const id = currentRef.current;
+      if (!id || busyRef.current) return false;
+      busyRef.current = true;
+      setBusy(true);
+      try {
+        const res = await forkSession(id, { premise, autoRun: true });
+        openSession(res.id);
+        void refreshList();
+        pushToast('已按新假设分叉重推');
+        return true;
+      } catch (e) {
+        pushToast(errorText(e));
+        return false;
+      } finally {
+        busyRef.current = false;
+        setBusy(false);
+      }
+    },
+    [openSession, refreshList, pushToast],
+  );
+
   const send = useCallback(
     async (raw: string): Promise<boolean> => {
       const text = raw.trim();
@@ -498,7 +609,59 @@ export function useWorkbench(): Workbench {
       const id = currentRef.current;
       const mode = thread?.composer.mode;
       if (id && mode === 'rerun') return rerun(text);
+      if (id && mode === 'running') {
+        busyRef.current = true;
+        setBusy(true);
+        try {
+          const res = await postMidRunNote(id, { text: text.slice(0, 300) });
+          setSnapshot((prev) => (prev ? { ...prev, humanNotes: res.humanNotes } : prev));
+          pushToast('已插话，顾问团将在下一轮正面回应');
+          return true;
+        } catch (e) {
+          pushToast(errorText(e));
+          return false;
+        } finally {
+          busyRef.current = false;
+          setBusy(false);
+        }
+      }
+      if (id && mode === 'guide') {
+        busyRef.current = true;
+        setBusy(true);
+        setGuideStreamText('');
+        try {
+          const res = await sendGuideMessage(id, { message: text });
+          await refreshSnapshot(id);
+          if (res.autoStarted) {
+            pushToast('信息已足够，顾问团已开始讨论');
+          }
+          void refreshList();
+          return true;
+        } catch (e) {
+          pushToast(errorText(e));
+          return false;
+        } finally {
+          busyRef.current = false;
+          setBusy(false);
+        }
+      }
       if (id && mode !== 'answer' && mode !== 'stop_loss' && mode !== 'owner') return false;
+      // 立项模式下用户主动输入「直接开始」也可放行跳过剩余固定问答，避免死锁
+      if (id && /^(直接开始|直接开辩|跳过追问)[!！。.\s]*$/.test(text)) {
+        busyRef.current = true;
+        setBusy(true);
+        try {
+          await run(id, { skipGrill: true });
+          void refreshList();
+          return true;
+        } catch (e) {
+          pushToast(errorText(e));
+          return false;
+        } finally {
+          busyRef.current = false;
+          setBusy(false);
+        }
+      }
       let stopLossCny: number | null = null;
       if (mode === 'stop_loss') {
         const guess = extractStopLoss(text);
@@ -517,6 +680,8 @@ export function useWorkbench(): Workbench {
             locale: 'zh-CN',
             idea: text,
             seatModels: toServerSeatModels(bindings),
+            mode: newSessionMode,
+            ...(newSessionMode === 'open_inquiry' ? { asyncGuide: true } : {}),
           });
           openSession(created.id);
           void refreshList();
@@ -537,7 +702,7 @@ export function useWorkbench(): Workbench {
         setBusy(false);
       }
     },
-    [thread, bindings, openSession, refreshList, refreshSnapshot, pushToast, rerun],
+    [thread, bindings, newSessionMode, openSession, refreshList, refreshSnapshot, pushToast, rerun],
   );
 
   const confirmStopLoss = useCallback(
@@ -633,14 +798,14 @@ export function useWorkbench(): Workbench {
     [savingAudience, refreshSnapshot, pushToast],
   );
 
-  const startRun = useCallback(() => {
+  const startRun = useCallback((skipGrill = false) => {
     const id = currentRef.current;
     if (!id || runAsked.current.has(id)) return;
     runAsked.current.add(id);
     void (async () => {
       try {
         askNotificationPermission();
-        await run(id);
+        await run(id, { skipGrill });
         void refreshList();
       } catch (e) {
         runAsked.current.delete(id);
@@ -934,6 +1099,7 @@ export function useWorkbench(): Workbench {
         thread,
         snapshot,
         humanOpinions,
+        thinkingNote,
       });
       const url = URL.createObjectURL(new Blob([md], { type: 'text/markdown;charset=utf-8' }));
       const link = document.createElement('a');
@@ -995,6 +1161,13 @@ export function useWorkbench(): Workbench {
   return {
     title,
     view: currentId ? 'session' : 'empty',
+    newSessionMode,
+    setNewSessionMode,
+    guideStreamText,
+    thinkingNote,
+    setThinkingNote,
+    excerptToNote,
+    forkWithPremise,
     sessions,
     currentId,
     seats: snapshot?.seats ?? [],
@@ -1017,7 +1190,7 @@ export function useWorkbench(): Workbench {
     ownerRetryReason,
     clarity: snapshot ? snapshot.grill.clarity : null,
     elapsedMs,
-    composer: composerState(currentId !== null, currentId ? thread?.composer.mode : undefined, busy),
+    composer: composerState(currentId !== null, currentId ? thread?.composer.mode : undefined, busy, newSessionMode),
     send,
     newSession,
     openSession,

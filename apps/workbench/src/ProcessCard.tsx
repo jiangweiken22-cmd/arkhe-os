@@ -3,6 +3,7 @@ import type { SeatId, SeatSpec } from '@arkhe/shared-contracts';
 import type { NoteEntry, ProcessItem, SeatEntry } from './thread';
 import { copy, seatName } from './shellCopy';
 import { formatDuration, formatSecondsShort, formatTimer } from './format';
+import { formatModelBadge } from './m19Helpers';
 import { CheckIcon, ChevronRightIcon } from './icons';
 import { RichText } from './RichText';
 import { plainMissingFactors } from './plainCopy';
@@ -10,6 +11,7 @@ import { plainMissingFactors } from './plainCopy';
 export interface ProcessCardProps {
   item: ProcessItem;
   seats?: readonly SeatSpec[];
+  isOfflineReplay?: boolean;
   /** 运行中的已用时间（已扣掉暂停）；只有 status === 'running' 时有意义 */
   elapsedMs: number;
   selectedUtteranceId: string | null;
@@ -46,7 +48,7 @@ function noteText(note: NoteEntry, seats?: readonly SeatSpec[]): string {
   }
 }
 
-export function ProcessCard({ item, seats, elapsedMs, selectedUtteranceId, onSelect }: ProcessCardProps) {
+export function ProcessCard({ item, seats, isOfflineReplay, elapsedMs, selectedUtteranceId, onSelect }: ProcessCardProps) {
   const [open, setOpen] = useState(false);
   const prevStatus = useRef(item.status);
   useEffect(() => {
@@ -96,6 +98,7 @@ export function ProcessCard({ item, seats, elapsedMs, selectedUtteranceId, onSel
                     key={entry.id}
                     entry={entry}
                     seats={seats}
+                    isOfflineReplay={isOfflineReplay}
                     members={members}
                     selected={entry.utterance !== null && entry.utterance.id === selectedUtteranceId}
                     onSelect={onSelect}
@@ -129,12 +132,13 @@ export function ProcessCard({ item, seats, elapsedMs, selectedUtteranceId, onSel
 interface SeatRowProps {
   entry: SeatEntry;
   seats?: readonly SeatSpec[];
+  isOfflineReplay?: boolean;
   members: number;
   selected: boolean;
   onSelect(utteranceId: string): void;
 }
 
-function SeatRow({ entry, seats, members, selected, onSelect }: SeatRowProps) {
+function SeatRow({ entry, seats, isOfflineReplay, members, selected, onSelect }: SeatRowProps) {
   const u = entry.utterance;
   const speaking = entry.status === 'running' || entry.status === 'rewriting';
   const tag = u ? (
@@ -176,16 +180,23 @@ function SeatRow({ entry, seats, members, selected, onSelect }: SeatRowProps) {
 
   const ms = entry.latencyMs !== null ? <span className="ms num">{formatSecondsShort(entry.latencyMs)}</span> : <span className="ms" />;
   const name = seatName(entry.seat, seats);
+  const modelHint = u ? formatModelBadge(u.model, { isOfflineReplay }) : null;
+  const seatLabel = (
+    <span className="seat-name-col">
+      <span className="seat-name-txt">{name}</span>
+      {modelHint && <span className="seat-model-sub" title={`${u!.model} · ${u!.channel}`}>{modelHint}</span>}
+    </span>
+  );
   return u ? (
     <button className={`seat${selected ? ' sel' : ''}`} onClick={() => onSelect(u.id)}>
-      {name}
+      {seatLabel}
       {tag}
       <span className={cls}>{claim}</span>
       {ms}
     </button>
   ) : (
     <div className="seat">
-      {name}
+      {seatLabel}
       {tag}
       <span className={cls}>{claim}</span>
       {ms}

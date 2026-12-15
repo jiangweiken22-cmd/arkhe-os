@@ -6,17 +6,24 @@ import type {
   AudienceDraft,
   AudienceMode,
   AuditReport,
+  CanvasDiagnosis,
+  ChannelHealth,
   CoreSeat,
   DecisionMap as SharedDecisionMap,
   Edition,
+  ForkPremise,
+  GuideTurn,
   HumanOpinion as SharedHumanOpinion,
   Locale,
+  MidRunNote,
   PersonaCard,
   PersonaSample,
+  RuntimeInfo,
   SeatId,
   SeatRebuttalRecord,
   SeatSpec,
   ServerEvent,
+  SessionMode,
   SessionState,
   StoredPersona,
   Verdict,
@@ -34,6 +41,9 @@ export interface SessionSummary {
   /** 毫秒；服务端按它倒序返回，前端不重排 */
   updatedAt: number;
   verdict: Verdict | null;
+  mode?: SessionMode;
+  parentId?: string;
+  premise?: ForkPremise;
 }
 
 export class ApiError extends Error {
@@ -84,8 +94,46 @@ export function createSession(body: {
   locale: Locale;
   idea: string;
   seatModels: Partial<Record<SeatId, SeatModelChoice>>;
-}): Promise<{ id: string; state: SessionState }> {
+  mode?: SessionMode;
+  asyncGuide?: boolean;
+}): Promise<{ id: string; state: SessionState; mode?: SessionMode; guide?: GuideTurn[]; runtimeInfo?: RuntimeInfo }> {
   return request('/api/sessions', body);
+}
+
+/** M1.9 开放式动态专家引导：提交回答、快捷选项或“直接开始” */
+export function sendGuideMessage(
+  id: string,
+  body: { message: string },
+): Promise<{
+  turn: GuideTurn;
+  guide: GuideTurn[];
+  seats: SeatSpec[];
+  autoStarted: boolean;
+  canvas: CanvasDiagnosis;
+  decisionMap?: SharedDecisionMap;
+  runtimeInfo: RuntimeInfo;
+}> {
+  return request(session(id) + '/guide', body);
+}
+
+/** M1.9 推演中途插话：持久化并让下一轮席位正面回应 */
+export function postMidRunNote(
+  id: string,
+  body: { text: string; author?: string },
+): Promise<{ note: MidRunNote; humanNotes: MidRunNote[] }> {
+  return request(session(id) + '/notes', body);
+}
+
+/** M1.9 反事实分叉重推：复制原会话上下文并绑定新假设，免重答问题 */
+export function forkSession(
+  id: string,
+  body: { premise: ForkPremise; autoRun?: boolean },
+): Promise<{ id: string; parentId: string; premise: ForkPremise; state: SessionState; started: boolean }> {
+  return request(session(id) + '/fork', body);
+}
+
+export function getChannelsHealth(): Promise<ChannelHealth[]> {
+  return request<ChannelHealth[]>('/api/channels/health');
 }
 
 /** 提交一个回答，或同步止损线 / 责任人。返回后调用方重新取快照，不在前端拼回答。 */
@@ -145,8 +193,8 @@ export function updateAudienceCalibration(body: {
   return request<AudienceCalibration>('/api/audience/calibration', body);
 }
 
-export function run(id: string): Promise<unknown> {
-  return request(session(id) + '/run', {});
+export function run(id: string, body: { skipGrill?: boolean } = {}): Promise<unknown> {
+  return request(session(id) + '/run', body);
 }
 
 export function resume(id: string): Promise<unknown> {

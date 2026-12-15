@@ -19,6 +19,7 @@ const staticDir = resolve(repoRoot, 'apps/workbench/dist');
 const screenshotDir = process.env.E2E_SCREENSHOT_DIR ?? resolve(repoRoot, 'docs/m2-shell/screenshots');
 const goldenGo = JSON.parse(readFileSync(resolve(repoRoot, 'fixtures/golden/golden-01-go.json'), 'utf8'));
 const advSycophancy = JSON.parse(readFileSync(resolve(repoRoot, 'fixtures/adversarial/adv-01-sycophancy.json'), 'utf8'));
+const m19Equity = JSON.parse(readFileSync(resolve(repoRoot, 'fixtures/m19/m19-equity-open.json'), 'utf8'));
 
 mkdirSync(screenshotDir, { recursive: true });
 
@@ -153,8 +154,19 @@ async function typeAndEnter(page, text) {
   await input.press('Enter');
 }
 
+/** 空状态下切到「立项深度评估」模式（验证既有 13 条 5 问立项回归路径）。 */
+async function selectBusinessPitchMode(page) {
+  const tab = page.locator('.empty-mode-switch [data-mode="business_pitch"]');
+  await tab.waitFor({ state: 'visible', timeout: 10_000 });
+  await tab.click();
+}
+
 /** 仅用键盘走完一个点子的全部 Grill（点子 → 5 问 → 止损金额 → 责任人）。 */
 async function driveGrillKeyboardOnly(page, fixture, { stopLossInput = String(fixture.stopLossCny), ownerInput = fixture.owner } = {}) {
+  const modeTab = page.locator('.empty-mode-switch [data-mode="business_pitch"]');
+  if (await modeTab.isVisible().catch(() => false)) {
+    await modeTab.click();
+  }
   await typeAndEnter(page, fixture.idea);
   for (let i = 0; i < 5; i++) {
     await page.locator(`.msg.bot .meta:has-text("第 ${i + 1}/5 问")`).waitFor({ state: 'visible', timeout: 10_000 });
@@ -384,7 +396,9 @@ test('路径 (b)：推演中途刷新，页面恢复原状并继续跑到裁决�
       assert.equal(await page.locator('.msg.user').count(), 7, '刷新后应恢复 1 条点子 + 5 条回答 + 1 条责任人共 7 条用户消息');
       const headText = await page.locator('.card.process .p-head').textContent();
       assert.ok(headText && !headText.includes('讨论了'), `刷新时推演尚未结束，过程卡应为运行中，实际：${headText}`);
-      assert.equal(await page.locator('.composer textarea').isDisabled(), true, '推演中刷新后输入框应保持禁用');
+      assert.equal(await page.locator('.composer textarea').isDisabled(), false, 'M1.9 推演中刷新后底部输入框应保持可用以支持中途插话');
+      const runningPh = (await page.locator('.composer textarea').getAttribute('placeholder')) ?? '';
+      assert.ok(runningPh.includes('想插一句'), `推演中输入框占位提示应引导中途插话，实际：${runningPh}`);
 
       // 放行 cto，页面应通过 SSE 自动走到裁决卡
       releaseCto();
@@ -461,6 +475,7 @@ test('补充路径：blocked 条目“换个说法重来”用同一原始点子
   try {
     await withFailureShot(page, 'path-blocked-restart', async () => {
       await page.goto(srv.url, { waitUntil: 'networkidle' });
+      await selectBusinessPitchMode(page);
       const shortIdea = '社区宠物寄养小程序试点方案';
       await typeAndEnter(page, shortIdea);
       for (let i = 0; i < 5; i++) {
@@ -552,6 +567,7 @@ test('质检回归：止损确认片“改一下”支持中文金额，且责�
   try {
     await withFailureShot(page, 'confirm-chip-cn-amount', async () => {
       await page.goto(srv.url, { waitUntil: 'networkidle' });
+      await selectBusinessPitchMode(page);
       await typeAndEnter(page, goldenGo.idea);
       for (let i = 0; i < 5; i++) {
         await page.locator(`.msg.bot .meta:has-text("第 ${i + 1}/5 问")`).waitFor({ state: 'visible', timeout: 10_000 });
@@ -648,17 +664,17 @@ test('用例 9（M1.5+ 常驻右侧栏与账本 SVG 专项）：1440 常驻、�
       const reopened = await page.locator('aside.drawer').evaluate((el) => !el.classList.contains('closed'));
       assert.equal(reopened, true, '再次按 Ctrl+. 应重新展开右侧栏');
 
-      // 7) 切到 1280×800 验证浮层抽屉降级（position: fixed + scrim）
-      await page.setViewportSize({ width: 1280, height: 800 });
+      // 7) 切到 1100×800（<1180px）验证浮层抽屉降级（position: fixed + scrim）
+      await page.setViewportSize({ width: 1100, height: 800 });
       await page.locator('.topbar .rp-toggle-btn').click();
       await page.locator('aside.drawer:not(.closed)').waitFor({ state: 'visible', timeout: 5_000 });
       const overlayStyle = await page.locator('aside.drawer').evaluate((el) => {
         const cs = getComputedStyle(el);
         return { position: cs.position, boxShadow: cs.boxShadow };
       });
-      assert.equal(overlayStyle.position, 'fixed', '1280×800 下右栏应降级为 fixed 浮层抽屉');
-      assert.notEqual(overlayStyle.boxShadow, 'none', '1280×800 浮层抽屉应有阴影');
-      assert.equal(await page.locator('.scrim').count(), 1, '1280×800 展开抽屉应出现遮罩');
+      assert.equal(overlayStyle.position, 'fixed', '1100×800 下右栏应降级为 fixed 浮层抽屉');
+      assert.notEqual(overlayStyle.boxShadow, 'none', '1100×800 浮层抽屉应有阴影');
+      assert.equal(await page.locator('.scrim').count(), 1, '1100×800 展开抽屉应出现遮罩');
       await page.keyboard.press('Escape');
       const closedOnNarrow = await page.locator('aside.drawer').evaluate((el) => el.classList.contains('closed'));
       assert.equal(closedOnNarrow, true, '窄屏按 Esc 应关闭浮层抽屉');
@@ -689,6 +705,7 @@ test('用例 10（M1.7 列席顾问模板 + 目标人群模拟全链路）：预
       await page.goto(srv.url, { waitUntil: 'networkidle' });
 
       // 1) 输入点子并答完 5 问（绝无第 6 问）
+      await selectBusinessPitchMode(page);
       await typeAndEnter(page, goldenGo.idea);
       for (let i = 0; i < 5; i++) {
         await page.locator(`.msg.bot .meta:has-text("第 ${i + 1}/5 问")`).waitFor({ state: 'visible', timeout: 10_000 });
@@ -794,7 +811,8 @@ test('用例 11（M1.8 零学习成本首屏胶囊 + 决策脑图回溯原话 + 
     await withFailureShot(page, 'm18-decision-map-and-challenge', async () => {
       await page.goto(srv.url, { waitUntil: 'networkidle' });
 
-      // 1) 首屏 3 个一键示例胶囊可见，点击直接填入输入框
+      // 1) 立项模式首屏 3 个一键示例胶囊可见，点击直接填入输入框
+      await selectBusinessPitchMode(page);
       const exampleBtns = page.locator('.examples .ex');
       assert.equal(await exampleBtns.count(), 3, '空状态应展示 3 个一键示例胶囊');
       await exampleBtns.first().click();
@@ -987,6 +1005,7 @@ test('用例 13（M1.8 全栈真接口联调）：真人蒸馏+留出校验入�
       await page.goto(srv.url, { waitUntil: 'networkidle' });
 
       // 1) 输入点子并完成 5 问 Grill
+      await selectBusinessPitchMode(page);
       await typeAndEnter(page, goldenGo.idea);
       for (let i = 0; i < 5; i++) {
         await page.locator(`.msg.bot .meta:has-text("第 ${i + 1}/5 问")`).waitFor({ state: 'visible', timeout: 10_000 });
@@ -1008,7 +1027,7 @@ test('用例 13（M1.8 全栈真接口联调）：真人蒸馏+留出校验入�
       ]);
       assert.equal(distillRes.status(), 201, `蒸馏接口应返回 201，实际 ${distillRes.status()}`);
       const distilled = await distillRes.json();
-      assert.ok(distilled.id && Array.isArray(distilled.holdoutQuestions) && distilled.holdoutQuestions.length === 5);
+      assert.ok(distilled.id && Array.isArray(distilled.holdoutQuestions) && distilled.holdoutQuestions.length >= 5);
 
       // 留出题一致率校验面板自动弹出，提交真实 /verify
       await page.locator('aside.drawer .rp-verify-box').waitFor({ state: 'visible', timeout: 5_000 });
@@ -1111,6 +1130,117 @@ test('用例 13（M1.8 全栈真接口联调）：真人蒸馏+留出校验入�
       assert.ok(apiHits.some((h) => h.includes('/verify -> 200')));
       assert.ok(apiHits.some((h) => h.includes('/challenge -> 200')));
       assert.ok(apiHits.some((h) => h.includes('/human-opinions -> 201')));
+    });
+  } finally {
+    await context.close();
+    await srv.close();
+  }
+});
+
+test('用例 14（M1.9 开放性问题端到端 + Orca 三栏工作台 + 连续 2 次无关自动开跑 + 摘录进笔记 + 一键分叉 + 390px 窄屏无横向滚动）', async () => {
+  const verifyShotDir = '/tmp/arkhe-m19-verify';
+  mkdirSync(verifyShotDir, { recursive: true });
+  const srv = await startRealServer('fixtures/m19/m19-equity-open.json');
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await context.newPage();
+  const pageErrors = [];
+  const consoleErrors = [];
+  const failedApiOrAsset = [];
+  page.on('pageerror', (e) => pageErrors.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text()); });
+  page.on('response', (res) => { if (res.status() >= 400) failedApiOrAsset.push(`${res.status()} ${res.url()}`); });
+
+  try {
+    await withFailureShot(page, 'm19-open-inquiry-orca-ui', async () => {
+      await page.goto(srv.url, { waitUntil: 'networkidle' });
+
+      // 1) 空状态默认「开放式专家思考」+ 4 张场景起步卡
+      assert.equal(
+        await page.locator('.empty-mode-switch [data-mode="open_inquiry"]').getAttribute('aria-selected'),
+        'true',
+        '空状态默认应为开放式专家思考模式',
+      );
+      assert.equal(await page.locator('.starter-grid .starter-card').count(), 4, '开放模式应展示 4 张场景起步卡');
+
+      // 2) 输入截图同款技术合伙人激励开放问题
+      await typeAndEnter(page, m19Equity.idea);
+
+      // 3) 核验零固定 5 问、展示首轮复述 + 初步看法 + 2 个盲点 + 单题追问 + 快捷选项 + 诚实离线回放模型名
+      const firstGuide = page.locator('.guide-card[data-guide-turn="1"]');
+      await firstGuide.waitFor({ state: 'visible', timeout: 10_000 });
+      assert.equal(await page.locator('.msg.bot .meta:has-text("第 1/5 问")').count(), 0, '开放模式绝不能出现固定第 1/5 问');
+
+      const guideText = (await firstGuide.textContent()) ?? '';
+      assert.ok(guideText.includes('你真正要决定的是'), '首轮应包含一句话复述');
+      assert.ok(guideText.includes('初步看法'), '首轮应包含初步看法');
+      assert.ok(guideText.includes('利润分成') && guideText.includes('股份与分红权分开'), '盲点应命中利润分成与股份分红分离');
+      assert.ok(guideText.includes('离线回放（claude-opus-5-5）'), `AI 发言头部应诚实显示模型与离线回放标识，实际：${guideText.slice(0, 120)}`);
+      assert.equal(await firstGuide.locator('.guide-opt-btn').count(), 3, '首轮单题应展示 3 个快捷选项');
+
+      // 顶栏短标题不超过 24 字 + 离线回放引擎徽章
+      const topTitle = ((await page.locator('.topbar .title-btn').textContent()) ?? '').trim();
+      assert.ok([...topTitle].length <= 24, `顶栏标题应提炼为 ≤24 字短语，实际(${[...topTitle].length})：${topTitle}`);
+      const engineText = (await page.locator('.topbar .engine-badge').textContent()) ?? '';
+      assert.ok(engineText.includes('离线回放模式'), `Cassette 模式下顶栏引擎徽章应明确标示离线回放，实际：${engineText}`);
+
+      // 右侧活体工作区默认展开（不再大片空白！），动态席位含 CPA 与法务、不含跨境法务
+      await page.locator('aside.drawer:not(.closed)').waitFor({ state: 'visible', timeout: 5_000 });
+      const seatsText = (await page.locator('aside.drawer .rp-body').textContent()) ?? '';
+      assert.ok(seatsText.includes('财税合规官') && seatsText.includes('法务与知识产权'), '专家团应包含 CPA 与法务');
+      assert.ok(seatsText.includes('技术合伙人代表') && seatsText.includes('早期投资人'), '专家团应包含动态列席顾问');
+      assert.ok(!seatsText.includes('跨境法务官'), 'equity 议题动态选席不应包含跨境法务官');
+
+      // 切到「脑图与画布」核验追问期实时知识图 + 6 维体检画布
+      await page.locator('aside.drawer [data-tab="map"]').click();
+      await page.locator('aside.drawer .dmap-prerun-tree').waitFor({ state: 'visible', timeout: 5_000 });
+      await page.locator('aside.drawer .dmap-sub-btn:has-text("体检画布")').click();
+      assert.equal(await page.locator('aside.drawer .canvas-cell').count(), 6, 'equity 议题应自动渲染 6 维体检画布');
+
+      // 保存第 1 张桌面端验收截图（开放引导 + 体检画布三栏态）
+      await page.screenshot({ path: join(verifyShotDir, '01-open-inquiry-guide-desktop.png') });
+
+      // 4) 连续两次回复“你的问题和我的问题无关” → 绝不出现“回答太短”，第 2 次后自动停止追问并立即开跑出结论
+      await typeAndEnter(page, '你的问题和我的问题无关');
+      const secondGuide = page.locator('.guide-card[data-guide-turn="2"]');
+      await secondGuide.waitFor({ state: 'visible', timeout: 10_000 });
+      const g2Text = (await secondGuide.textContent()) ?? '';
+      assert.ok(g2Text.includes('明白，这个问题不适用'), `第 1 次无关应温和换角度，实际：${g2Text.slice(0, 120)}`);
+      assert.ok(!g2Text.includes('回答太短'), '绝不能出现“回答太短”');
+
+      await typeAndEnter(page, '你的问题和我的问题无关');
+      await page.locator('.card.verdict').waitFor({ state: 'visible', timeout: 20_000 });
+      const bodyAll = (await page.locator('.main .scroll').textContent()) ?? '';
+      assert.ok(!bodyAll.includes('回答太短'), '全程绝不能出现“回答太短”');
+      assert.ok(bodyAll.includes('前提缺口提醒'), '提前自动开跑后裁决卡应标明前提缺口提醒');
+
+      // 5) 摘录进笔记 → 切「笔记」页签验证实时写入
+      await page.locator('.card.verdict button.excerpt-btn:has-text("摘录进笔记")').first().click();
+      await page.locator('aside.drawer [data-tab="notes"]').click();
+      const noteVal = await page.locator('aside.drawer textarea.rp-notes-editor').inputValue();
+      assert.ok(noteVal.includes('### 摘录与思考'), `点击摘录进笔记后编辑器应实时追加内容，实际：${noteVal}`);
+
+      // 保存第 2 张桌面端验收截图（完整结论 + 笔记/三栏态）
+      await page.screenshot({ path: join(verifyShotDir, '02-open-inquiry-verdict-and-notes.png') });
+
+      // 6) 一键分叉重推 → 自动切到子会话、侧栏缩进挂载并跑出新裁决
+      const parentHash = await page.evaluate(() => location.hash);
+      await page.locator('.card.verdict button.excerpt-btn:has-text("假设成立，分叉重推")').first().click();
+      await page.waitForFunction(
+        (prev) => location.hash !== prev && /^#s=[\w-]+$/.test(location.hash),
+        parentHash,
+        { timeout: 10_000 },
+      );
+      await page.locator('.card.verdict').waitFor({ state: 'visible', timeout: 20_000 });
+      assert.ok(await page.locator('.sidebar .item.child').count() >= 1, '侧栏应把分叉子会话缩进挂在父会话下方');
+
+      // 7) 390×844 移动端窄屏验证单栏与零横向滚动
+      await page.setViewportSize({ width: 390, height: 844 });
+      const overflowX = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      assert.ok(overflowX <= 1, `390px 窄屏不应有横向滚动，实际溢出 ${overflowX}px`);
+
+      assert.deepEqual(failedApiOrAsset, [], `M1.9 存在 4xx/5xx 请求：${failedApiOrAsset.join('; ')}`);
+      assert.deepEqual(pageErrors, [], `M1.9 页面未捕获异常：${pageErrors.join('; ')}`);
+      assert.deepEqual(consoleErrors, [], `M1.9 控制台报错：${consoleErrors.join('; ')}`);
     });
   } finally {
     await context.close();

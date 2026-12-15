@@ -458,7 +458,7 @@ export function SeatsConfigPanel({
                 <div className="rp-verify-box" aria-label="留出题一致率校验">
                   <div className="rp-verify-head">
                     <b>留出题一致率校验 · {pendingVerify.guestName}</b>
-                    <span className="meta">按真人平时会怎么拍板选 5 题，低于 70% 自动标低保真提醒</span>
+                    <span className="meta">按真人平时会怎么拍板选 {pendingVerify.questions.length} 题，低于 70% 自动标低保真提醒</span>
                   </div>
                   {pendingVerify.questions.map((q, qIdx) => (
                     <div key={q.id} className="rp-verify-q">

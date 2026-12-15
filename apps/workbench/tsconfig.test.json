@@ -22,6 +22,8 @@
     "src/m18Types.ts",
     "src/decisionMap.ts",
     "src/decisionMap.test.ts",
-    "src/challenge.ts"
+    "src/challenge.ts",
+    "src/m19Helpers.ts",
+    "src/m19Helpers.test.ts"
   ]
 }

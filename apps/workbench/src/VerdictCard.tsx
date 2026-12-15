@@ -1,10 +1,11 @@
 import { useState } from 'react';
-import type { AudiencePanelSummary, SeatId, SeatSpec, SeatUtterance } from '@arkhe/shared-contracts';
+import type { AudiencePanelSummary, ForkPremise, SeatId, SeatSpec, SeatUtterance } from '@arkhe/shared-contracts';
 import type { ProcessItem, VerdictItem } from './thread';
 import type { ChallengeRecord } from './m18Types';
 import { derive48hAction } from './decisionMap';
 import { copy, seatName } from './shellCopy';
 import { formatCny, formatMonthDay } from './format';
+import { formatModelBadge } from './m19Helpers';
 import { ChevronRightIcon } from './icons';
 import { RichText } from './RichText';
 import { plainThinkingHeadline } from './plainCopy';
@@ -15,9 +16,12 @@ export interface VerdictCardProps {
   process?: ProcessItem | null;
   audience?: AudiencePanelSummary | null;
   seats?: readonly SeatSpec[];
+  isOfflineReplay?: boolean;
   challenges?: Readonly<Record<string, ChallengeRecord[]>>;
   challengingId?: string | null;
   onChallenge?(utterance: SeatUtterance<SeatId>, question: string, newEvidence: string): Promise<ChallengeRecord | null>;
+  onFork?(premise: ForkPremise): void;
+  onExcerpt?(label: string, text: string): void;
   onOpenSeat(utteranceId: string): void;
   onOpenMap?(): void;
   onOpenLedger?(): void;
@@ -51,9 +55,12 @@ export function VerdictCard({
   process,
   audience,
   seats,
+  isOfflineReplay,
   challenges = {},
   challengingId = null,
   onChallenge,
+  onFork,
+  onExcerpt,
   onOpenSeat,
   onOpenMap,
   onOpenLedger,
@@ -87,10 +94,19 @@ export function VerdictCard({
   const topFlips = item.flips.slice(0, 4);
   const extraFlips = item.flips.slice(4);
   const hasCashflow = item.order.cashflow != null;
+  const stewardChannel = item.audit.channels.find((c) => c.seat === 'steward') ?? item.audit.channels[0];
+  const verdictModelLabel = stewardChannel
+    ? formatModelBadge(stewardChannel.model, { isOfflineReplay })
+    : null;
+  const premiseGaps = item.order.premiseGaps ?? item.audit.premiseGaps ?? [];
 
   return (
     <article className={`card verdict${blocked ? ' blocked' : ''}`}>
-      {/* 顶行：清晰的大白话方向建议（不放分心大号分数） */}
+      {/* 顶行：清晰的大白话方向建议 + 真实模型透明标注 */}
+      <div className="v-head-meta">
+        <span>总管汇总</span>
+        {verdictModelLabel && <span className="model-tag">· {verdictModelLabel}</span>}
+      </div>
       <div className="v-line">
         <span className={`v-word v-${item.verdict}`}>{copy.verdict.names[item.verdict]}</span>
         {headline && (
@@ -99,6 +115,12 @@ export function VerdictCard({
           </span>
         )}
       </div>
+
+      {premiseGaps.length > 0 && (
+        <div className="v-gaps-box" role="note" aria-label="前提缺口提醒">
+          <b>前提缺口提醒</b>：本次提前开辩，尚未补齐「{premiseGaps.join('、')}」，以下结论均建立在对应假设之上。
+        </div>
+      )}
 
       {blocked && veto && (
         <div className="veto-box">
@@ -145,8 +167,36 @@ export function VerdictCard({
                   return (
                     <div className="v-dissent-item" key={d.utteranceId}>
                       <button type="button" className="dissent-btn" onClick={() => onOpenSeat(d.utteranceId)}>
-                        <b>{seatName(d.seat, seats)}</b>：<RichText text={d.claim} />
+                        <b>{seatName(d.seat, seats)}</b>
+                        {u && <span className="model-tag"> · {formatModelBadge(u.model, { isOfflineReplay })}</span>}
+                        ：<RichText text={d.claim} />
                       </button>
+                      <div className="v-inline-actions">
+                        {onExcerpt && (
+                          <button
+                            type="button"
+                            className="excerpt-btn"
+                            onClick={() => onExcerpt(seatName(d.seat, seats), d.claim)}
+                          >
+                            摘录进笔记
+                          </button>
+                        )}
+                        {onFork && (
+                          <button
+                            type="button"
+                            className="excerpt-btn"
+                            onClick={() =>
+                              onFork({
+                                kind: 'assumption',
+                                fromSeat: d.seat,
+                                text: `假设已化解「${seatName(d.seat, seats)}」的核心顾虑：${d.claim.slice(0, 80)}`,
+                              })
+                            }
+                          >
+                            假设解决，分叉重推
+                          </button>
+                        )}
+                      </div>
                       {u && onChallenge && (
                         <ChallengePanel
                           utterance={u}
@@ -207,15 +257,44 @@ export function VerdictCard({
         ) : (
           <div className="v-flips-list">
             {(allFlipsOpen ? item.flips : topFlips).map((f, i) => (
-              <button
-                type="button"
-                className="v-flip-row"
-                key={`${f.utteranceId}:${i}`}
-                onClick={() => onOpenSeat(f.utteranceId)}
-              >
-                <b>{seatName(f.seat, seats)}</b>
-                <span><RichText text={f.condition} /></span>
-              </button>
+              <div className="v-flip-item" key={`${f.utteranceId}:${i}`}>
+                <button
+                  type="button"
+                  className="v-flip-row"
+                  onClick={() => onOpenSeat(f.utteranceId)}
+                >
+                  <b>{seatName(f.seat, seats)}</b>
+                  <span><RichText text={f.condition} /></span>
+                </button>
+                {(onFork || onExcerpt) && (
+                  <div className="v-flip-actions">
+                    {onFork && (
+                      <button
+                        type="button"
+                        className="excerpt-btn"
+                        onClick={() =>
+                          onFork({
+                            kind: 'flip',
+                            fromSeat: f.seat,
+                            text: `假设成立：${f.condition}`,
+                          })
+                        }
+                      >
+                        假设成立，分叉重推
+                      </button>
+                    )}
+                    {onExcerpt && (
+                      <button
+                        type="button"
+                        className="excerpt-btn"
+                        onClick={() => onExcerpt(`${seatName(f.seat, seats)}·改主意条件`, f.condition)}
+                      >
+                        摘录进笔记
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
             ))}
           </div>
         )}
