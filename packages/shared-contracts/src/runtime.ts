@@ -3,6 +3,107 @@ import type { EffortLevel, SeatModelId } from './index.js';
 export type Edition = 'executive' | 'spark';
 export type Locale = 'zh-CN' | 'zh-TW' | 'en-US';
 export type SessionSource = 'web' | 'mcp';
+export type SessionMode = 'open_inquiry' | 'business_pitch';
+export type InquiryKind =
+  | 'venture'
+  | 'equity'
+  | 'hire'
+  | 'pricing'
+  | 'strategy'
+  | 'personal'
+  | 'other';
+export type InquiryTopicType = InquiryKind;
+
+export interface GuideQuestion {
+  id: string;
+  seatLabel: string;
+  question: string;
+  whyItMatters: string;
+  quickOptions: string[];
+}
+
+export interface GuideTurn {
+  id: string;
+  turn: number;
+  kind: InquiryKind;
+  topicLabel: string;
+  restated: string;
+  preliminaryTake?: string;
+  diagnosis: string;
+  assumptions: string[];
+  blindSpots: string[];
+  nextQuestion: GuideQuestion | null;
+  requiredElements: string[];
+  filled: string[];
+  missing: string[];
+  premiseGaps?: string[];
+  skipStreak: number;
+  selectedSeats: SeatId[];
+  suggestedGuests?: SeatSpec[];
+  recommendedRoleSummary: string;
+  autoStart?: boolean;
+  userInput?: string;
+  modelUsed: string;
+  channelUsed: string;
+  latencyMs?: number;
+  liveModel: boolean;
+  createdAt: number;
+}
+
+export interface ForkPremise {
+  kind: 'flip' | 'assumption';
+  fromSeat?: SeatId;
+  text: string;
+  revenueDeltaPct?: number;
+  costDeltaPct?: number;
+}
+
+export interface MidRunNote {
+  id: string;
+  author: string;
+  text: string;
+  createdAt: number;
+}
+
+export type CanvasCellStatus = 'green' | 'yellow' | 'red' | 'blindspot';
+
+export interface CanvasCell {
+  id: string;
+  title: string;
+  subtitle: string;
+  status: CanvasCellStatus;
+  summary: string;
+  points: string[];
+  utteranceIds: string[];
+}
+
+export interface CanvasConflict {
+  from: string;
+  to: string;
+  summary: string;
+}
+
+export interface CanvasDiagnosis {
+  template: 'business_model_9' | 'decision_6';
+  title: string;
+  topicType: InquiryTopicType;
+  cells: CanvasCell[];
+  conflicts: CanvasConflict[];
+  blindSpotCount: number;
+}
+
+export interface RuntimeChannelInfo {
+  id: ChannelId;
+  model: string;
+  state: BreakerState;
+  isReplay: boolean;
+}
+
+export interface RuntimeInfo {
+  liveChannels: RuntimeChannelInfo[];
+  defaultModel: string;
+  isOfflineReplay: boolean;
+}
 export type ChannelId = 'claude-cli' | 'dsh' | 'minimax-api' | 'gemini-web'; // M1 只实现前两个
 export const CORE_SEATS = [
   'steward', 'ceo', 'hrd', 'cost_analyst',
@@ -403,6 +504,7 @@ export interface VerdictOrder<S extends SeatId = SeatRole> {
   cashflow?: CashflowProjection | null;
   audience?: AudiencePanelSummary | null;
   decisionMap?: DecisionMap;
+  premiseGaps?: string[];
 }
 export type SessionState = 'draft' | 'grilling' | 'anonymizing' | 'decomposing' | 'deliberating'
   | 'veto_review' | 'scoring' | 'summarizing' | 'issued' | 'suspended';
@@ -419,6 +521,7 @@ export interface AuditReport<S extends SeatId = SeatRole> {
   evidence?: EvidenceRef[];
   rebuttalBlocks?: number;
   rebuttals?: SeatRebuttalRecord<S>[];
+  premiseGaps?: string[];
 }
 export type ServerEvent<S extends SeatId = SeatRole> =
   | { type: 'state'; from: SessionState; to: SessionState; at: number }
@@ -431,6 +534,9 @@ export type ServerEvent<S extends SeatId = SeatRole> =
   | { type: 'gate.reject'; seat: S; attempt: number; reasons: string[]; uiReasons?: string[] }
   | { type: 'channel.degraded'; seat: S; from: ChannelId | SeatModelId; to: ChannelId | null; reason: string; userReason?: string }
   | { type: 'verdict'; order: VerdictOrder<S>; audit: AuditReport<S> }
+  | { type: 'guide.delta'; turn: number; text: string }
+  | { type: 'guide.turn'; turn: GuideTurn }
+  | { type: 'human.note'; note: MidRunNote }
   | { type: 'error'; code: string; message: string };
 
 export const SEAT_DISPLAY_NAMES: Record<Edition, Record<Locale, Record<SeatRole, string>>> = {

@@ -3,9 +3,9 @@ import { createHash } from 'node:crypto';
 import {
   dutyOf, isCoreSeat, isGuestSeat, seatDisplayName, verdictDisplayName,
   type AudiencePanelSummary, type AuditReport, type CashflowProjection, type ChannelId, type CoreSeat, type Edition,
-  type EvidenceRef, type Factor, type Locale, type Prediction, type QuantResult, type Regime, type SeatCallRequest,
+  type EvidenceRef, type Factor, type ForkPremise, type Locale, type MidRunNote, type Prediction, type QuantResult, type Regime, type SeatCallRequest,
   type SeatCallResult, type SeatId, type SeatModelId, type SeatSpec, type SeatUtterance, type ServerEvent,
-  type SessionState, type Verdict, type VerdictOrder,
+  type SessionMode, type SessionState, type Verdict, type VerdictOrder,
 } from '@arkhe/shared-contracts';
 import { formatAudienceBrief, formatAudienceOpponentsBrief } from './audience.js';
 import { buildDecisionMap } from './decisionMap.js';
@@ -28,6 +28,7 @@ export type OrchestrationInput =
   }
   | { type: 'seat_result'; seat: SeatId; round: 1 | 2; attempt: 0 | 1 | 2; result: SeatCallResult; degradedFrom?: ChannelId | SeatModelId; now: number }
   | { type: 'seat_failed'; seat: SeatId; round: 1 | 2; attempt: 0 | 1 | 2; reason: string; allChannelsOpen: boolean; now: number }
+  | { type: 'human_note'; note: MidRunNote; now: number }
   | { type: 'resume'; now: number };
 
 type PromptArgs = Parameters<typeof seatPrompt>[0];
@@ -39,6 +40,10 @@ export interface Orchestration {
   state: SessionState; path: SessionState[];
   idea: string; context: string[]; anonId: `ANON-PROP-${string}` | null; proposal: string;
   stopLossCny: number; owner: string;
+  mode?: SessionMode;
+  premise?: ForkPremise;
+  premiseGaps?: string[];
+  humanNotes?: MidRunNote[];
   seats?: SeatSpec[];
   audience?: AudiencePanelSummary | null;
   audiencePredictions?: Prediction<SeatId>[];
@@ -65,6 +70,10 @@ export function initOrchestration(p: {
   sessionId: string; edition: Edition; locale: Locale; idea: string;
   stopLossCny: number; owner: string; grillAnswers?: readonly string[];
   seats?: readonly SeatSpec[];
+  mode?: SessionMode;
+  premise?: ForkPremise | null;
+  premiseGaps?: readonly string[];
+  humanNotes?: readonly MidRunNote[];
   audience?: AudiencePanelSummary | null;
   audiencePredictions?: readonly Prediction<SeatId>[];
   audienceEvidence?: readonly EvidenceRef[];
@@ -74,6 +83,10 @@ export function initOrchestration(p: {
     sessionId: p.sessionId, edition: p.edition, locale: p.locale, state: 'grilling', path: ['grilling'],
     idea: p.idea, context: [...(p.grillAnswers ?? [])], anonId: null, proposal: '',
     stopLossCny: p.stopLossCny, owner: p.owner,
+    ...(p.mode ? { mode: p.mode } : {}),
+    ...(p.premise ? { premise: { ...p.premise } } : {}),
+    ...(p.premiseGaps?.length ? { premiseGaps: [...p.premiseGaps] } : {}),
+    ...(p.humanNotes?.length ? { humanNotes: p.humanNotes.map(n => ({ ...n })) } : {}),
     ...(p.seats?.length ? { seats: p.seats.map(s => ({ ...s, ...(s.persona ? { persona: { ...s.persona } } : {}), ...(s.model ? { model: { ...s.model } } : {}) })) } : {}),
     ...(p.audience ? { audience: structuredClone(p.audience) } : {}),
     ...(p.audiencePredictions?.length ? { audiencePredictions: p.audiencePredictions.map(x => ({ ...x })) } : {}),
@@ -93,6 +106,21 @@ const SOURCE: Record<string, CoreSeat> = {
   demand: 'ceo', moat: 'ceo', regime: 'ceo', org_fit: 'hrd',
   cash_safety: 'cost_analyst', odds: 'cost_analyst', kelly: 'cost_analyst', cash: 'cost_analyst',
 };
+
+function activeChainOrder(s: Orchestration): CoreSeat[] {
+  if (s.mode !== 'open_inquiry' || !s.seats?.length) return [...CHAIN_ORDER];
+  const seated = new Set<string>(s.seats.map(x => x.id));
+  const filtered = CHAIN_ORDER.filter(seat => seated.has(seat));
+  return filtered.length ? filtered : ['ceo'];
+}
+
+function activeParallelSeats(s: Orchestration): SeatId[] {
+  const guests = (s.seats ?? []).filter(x => isGuestSeat(x.id)).map(x => x.id);
+  if (s.mode !== 'open_inquiry' || !s.seats?.length) return [...PARALLEL_SEATS, ...guests];
+  const seated = new Set<string>(s.seats.map(x => x.id));
+  const cores = PARALLEL_SEATS.filter(seat => seated.has(seat));
+  return [...cores, ...guests];
+}
 
 class Ctx {
   effects: Effect[] = [];
@@ -125,6 +153,15 @@ class Ctx {
       .map(({ id, seat, stance, claim, flipCondition }) => ({ id, seat, stance, claim, flipCondition }));
     const parts: string[] = [];
     if (extra) parts.push(extra);
+    if (s.premise) {
+      parts.push(`【反事实假设前提】本次推演基于以下假设前提：${s.premise.text}`);
+    }
+    if (s.premiseGaps?.length) {
+      parts.push(`【前提缺口提醒】以下信息尚未完全补齐：${s.premiseGaps.join('、')}。请在分析中标明该假设边界，不要编造事实。`);
+    }
+    if (s.humanNotes?.length) {
+      parts.push('【用户中途插话（本轮必须正面回应）】\n' + s.humanNotes.map(n => `- ${n.author}：${n.text}`).join('\n'));
+    }
     if (s.preMortemActive && s.round === 2) {
       parts.push('全票一致警报（事前验尸红队）：假设 18 个月后该项目彻底失败，请结合各自职责指出最致命的隐含假设与死因。');
     }
@@ -156,7 +193,15 @@ export function step(s0: Orchestration, input: OrchestrationInput): { next: Orch
     s.anonId = m.anonymousMaskId as `ANON-PROP-${string}`;
     s.proposal = [m.neutralizedProposal, ...s.context.map(a => `补充：${a}`)].join('\n');
     c.go('decomposing');
-    c.callFresh('ceo', '请先把提案拆成 3–5 个子问题，填入 subQuestions。');
+    const firstSeat = activeChainOrder(s)[0] ?? 'ceo';
+    c.callFresh(firstSeat, firstSeat === 'ceo' ? '请先把提案拆成 3–5 个子问题，填入 subQuestions。' : undefined);
+    return { next: s, effects: c.effects };
+  }
+
+  if (input.type === 'human_note') {
+    if (s.state === 'issued') return reject('session_issued', '已出结论的会话不能中途插话，请使用分叉重推');
+    s.humanNotes = [...(s.humanNotes ?? []), { ...input.note }];
+    c.emit({ type: 'human.note', note: input.note });
     return { next: s, effects: c.effects };
   }
 
@@ -259,11 +304,14 @@ function advance(c: Ctx) {
   if (s.state !== 'decomposing' && s.state !== 'deliberating') return;
   if (s.state === 'decomposing') c.go('deliberating');
   s.phase++;
-  if (s.phase < CHAIN_ORDER.length) return c.callFresh(CHAIN_ORDER[s.phase]);
-  if (s.phase === CHAIN_ORDER.length) {
-    const guests = (s.seats ?? []).filter(x => isGuestSeat(x.id)).map(x => x.id);
-    for (const seat of [...PARALLEL_SEATS, ...guests]) c.callFresh(seat);
-    return;
+  const chain = activeChainOrder(s);
+  if (s.phase < chain.length) return c.callFresh(chain[s.phase]);
+  if (s.phase === chain.length) {
+    const parallels = activeParallelSeats(s);
+    if (parallels.length > 0) {
+      for (const seat of parallels) c.callFresh(seat);
+      return;
+    }
   }
   vetoReview(c);
 }
@@ -276,15 +324,17 @@ function vetoReview(c: Ctx) {
     s.verdict = 'blocked';
     return summarize(c);
   }
-  if (s.round === 1 && cur.some(u => u.stance === 'support') && cur.some(u => u.stance === 'oppose')) {
+  const hasHumanNotes = (s.humanNotes?.length ?? 0) > 0;
+  const firstSeat = activeChainOrder(s)[0] ?? 'ceo';
+  if (s.round === 1 && (hasHumanNotes || (cur.some(u => u.stance === 'support') && cur.some(u => u.stance === 'oppose')))) {
     s.round = 2; s.phase = 0;
     c.go('deliberating');
-    return c.callFresh('ceo');
+    return c.callFresh(firstSeat);
   }
   if (s.round === 1 && s.autoPreMortem && cur.length > 0 && cur.every(u => u.stance === 'support')) {
     s.round = 2; s.phase = 0; s.preMortemActive = true;
     c.go('deliberating');
-    return c.callFresh('ceo');
+    return c.callFresh(firstSeat);
   }
   scoring(c);
 }
@@ -316,6 +366,22 @@ function scoring(c: Ctx) {
   if (!kelly) missing.push('kelly');
 
   if (missing.length || !regime || !kelly) {
+    // 开放模式下按分诊动态选席位，可能故意未拉入 cost_analyst 等量化席位：优雅按参会席位立场归纳方向，不发 missing_factors 报错
+    const seatedIds = new Set<string>((s.seats ?? []).map(x => x.id));
+    const missingDueToDynamicSeats = s.mode === 'open_inquiry'
+      && Boolean(s.seats?.length)
+      && missing.some(k => SOURCE[k] && !seatedIds.has(SOURCE[k]));
+    if (missingDueToDynamicSeats) {
+      const latestBySeat = new Map<SeatId, SeatUtterance<SeatId>>();
+      for (const u of passed) latestBySeat.set(u.seat, u);
+      const nonVeto = [...latestBySeat.values()].filter(u => !dutyOf(u.seat).veto || u.stance === 'oppose');
+      const supports = nonVeto.filter(u => u.stance === 'support').length;
+      const opposes = nonVeto.filter(u => u.stance === 'oppose').length;
+      s.verdict = opposes > supports ? 'graveyard' : supports > 0 && opposes === 0 ? 'go' : 'pilot';
+      s.quant = null;
+      s.notes.push('开放式议题按动态精简席位讨论，跳过固定财务量化打分');
+      return summarize(c);
+    }
     // M1_SEAT_REPLY §5：数据不足观望，不用 0 分判 graveyard
     s.verdict = 'watch'; s.quant = null;
     s.notes.push(`缺少因子：${missing.join('、')}，裁决降为 watch，仓位 0%`);
@@ -352,6 +418,8 @@ function summarize(c: Ctx) {
     anonId: s.anonId!, proposal: s.proposal, subQuestions: s.subQuestions, prior, round: s.round,
     extra: [
       `结论倾向：${verdictLabel}${s.quant ? `，综合得分 ${s.quant.score.toFixed(1)}/100` : ''}`,
+      ...(s.premiseGaps?.length ? [`前提缺口（请在结论中明示尚未补齐的前提）：${s.premiseGaps.join('、')}`] : []),
+      ...(s.humanNotes?.length ? [`用户中途插话：${s.humanNotes.map(n => `${n.author}：${n.text}`).join('；')}`] : []),
       '对外不要提评分机制、内部流程或角色代号的名字。',
       `可引用的发言 id：${s.utterances.map(u => u.id).join(', ')}`,
     ].join('\n'),
@@ -425,6 +493,7 @@ function finish(c: Ctx, stewardText: string | null, redactMap: Record<string, st
     stopLossCny: s.stopLossCny,
     cashflow,
     ...(s.audienceEvidence?.length ? { evidence: s.audienceEvidence } : {}),
+    ...(s.premiseGaps?.length ? { premiseGaps: [...s.premiseGaps] } : {}),
   };
   const iso = (ms: number) => new Date(ms).toISOString().slice(0, 10);
   const hashPayload = {
@@ -448,6 +517,7 @@ function finish(c: Ctx, stewardText: string | null, redactMap: Record<string, st
     cashflow,
     ...(s.audience ? { audience: s.audience } : {}),
     decisionMap,
+    ...(s.premiseGaps?.length ? { premiseGaps: [...s.premiseGaps] } : {}),
   };
   s.audit = audit; s.order = order;
   c.emit({ type: 'verdict', order, audit });

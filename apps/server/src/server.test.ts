@@ -1040,3 +1040,163 @@ test('M1.8 真人专家蒸馏与盲测基线扣减校验（/api/personas）+ 团
     await s.close();
   }
 });
+
+test('M1.9 开放提问全链路：Opus 分诊回放、连续 2 次无关自动开跑（无回答太短）、动态席位不含跨境法务、/notes 插话与 /fork 分叉', async () => {
+  const m19Fixture = JSON.parse(readFileSync(fileURLToPath(new URL('../../../fixtures/m19/m19-equity-open.json', import.meta.url)), 'utf8')) as CaseFixture;
+  const calledSeats: string[] = [];
+  const tape = new CassetteChannel(m19Fixture);
+  const spyChannel: SeatChannel = {
+    id: 'claude-cli',
+    call: (req, model, signal, onDelta) => {
+      calledSeats.push(`${req.seat}@${req.round}`);
+      return tape.call(req, model, signal, onDelta);
+    },
+  };
+  const s = await boot(spyChannel);
+  try {
+    // 1) 创建开放式会话：立即走分诊并返回 kind=equity、preliminaryTake、2 条盲点、单题 nextQuestion
+    const created = await s.api('POST', '/api/sessions', {
+      edition: 'executive',
+      locale: 'zh-CN',
+      mode: 'open_inquiry',
+      idea: m19Fixture.idea,
+    });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    const sid = created.body.id as string;
+    assert.equal(created.body.mode, 'open_inquiry');
+    assert.equal(created.body.guide.length, 1);
+    const t1 = created.body.guide[0];
+    assert.equal(t1.kind, 'equity');
+    assert.ok(t1.preliminaryTake && t1.preliminaryTake.length > 50);
+    assert.ok(t1.blindSpots.some((x: string) => x.includes('利润分成')));
+    assert.ok(t1.blindSpots.some((x: string) => x.includes('股份与分红权分开')));
+    assert.ok(t1.nextQuestion && t1.nextQuestion.quickOptions.length === 3);
+    assert.ok(!('followUps' in t1), 'GuideTurn 严格只问 1 题，不应存在 followUps 数组');
+
+    // 动态席位验证：含 cpa 与 legal_ip + 2 位列席，不含 intl_trade_legal
+    const seatIds = (created.body.seats as Array<{ id: string }>).map(x => x.id);
+    assert.ok(seatIds.includes('cpa'));
+    assert.ok(seatIds.includes('legal_ip'));
+    assert.ok(!seatIds.includes('intl_trade_legal'), 'equity 动态选席绝不能拉入跨境法务');
+    assert.ok(seatIds.some(id => id.startsWith('guest:')), '应包含列席顾问');
+
+    // 快照立即返回追问期实时 decisionMap、canvas 与 runtimeInfo
+    const snap1 = await s.api('GET', `/api/sessions/${sid}`);
+    assert.equal(snap1.status, 200);
+    assert.equal(snap1.body.mode, 'open_inquiry');
+    assert.ok(snap1.body.decisionMap && snap1.body.decisionMap.root.children.length >= 3, '追问期即应生成实时知识图');
+    assert.equal(snap1.body.canvas.template, 'decision_6');
+    assert.ok(snap1.body.runtimeInfo && Array.isArray(snap1.body.runtimeInfo.liveChannels));
+
+    // 2) 连续 2 次回复“你的问题和我的问题无关” → 无“回答太短”，第 2 次后自动停止追问并立即开跑
+    const g1 = await s.api('POST', `/api/sessions/${sid}/guide`, { message: '你的问题和我的问题无关' });
+    assert.equal(g1.status, 200, JSON.stringify(g1.body));
+    assert.equal(g1.body.turn.skipStreak, 1);
+    assert.equal(g1.body.autoStarted, false);
+    assert.ok(g1.body.turn.diagnosis.includes('明白，这个问题不适用'));
+    assert.ok(!JSON.stringify(g1.body).includes('回答太短'));
+
+    const g2 = await s.api('POST', `/api/sessions/${sid}/guide`, { message: '你的问题和我的问题无关' });
+    assert.equal(g2.status, 200, JSON.stringify(g2.body));
+    assert.equal(g2.body.turn.skipStreak, 2);
+    assert.equal(g2.body.turn.nextQuestion, null);
+    assert.equal(g2.body.autoStarted, true, '连续 2 次无关必须立即自动开跑');
+    assert.ok((g2.body.turn.premiseGaps?.length ?? 0) > 0, '未齐要素必须写入 premiseGaps');
+    assert.ok(!JSON.stringify(g2.body).includes('回答太短'));
+
+    // 等待自动开跑出最终裁决
+    const evs = await s.events(sid, e => e.type === 'verdict');
+    const verdictEv = evs.at(-1)![1];
+    assert.ok(verdictEv.type === 'verdict');
+    assert.ok((verdictEv.order.premiseGaps?.length ?? 0) > 0, 'premiseGaps 应带入最终裁决令');
+    // 核验全程从未呼叫 intl_trade_legal
+    assert.equal(calledSeats.some(x => x.startsWith('intl_trade_legal')), false, `不应呼叫跨境法务，实际：${calledSeats.join(',')}`);
+    assert.ok(calledSeats.some(x => x.startsWith('cpa@')));
+    assert.ok(calledSeats.some(x => x.startsWith('legal_ip@')));
+
+    // 3) 已完结会话发 /notes 必须返回 409 引导使用 /fork
+    const noteAfterIssued = await s.api('POST', `/api/sessions/${sid}/notes`, { text: '已经出结论后的插话' });
+    assert.equal(noteAfterIssued.status, 409);
+
+    // 4) /fork 反事实分叉：无需重答 5 问，绑定 parentId 与 premise 并自动跑出新裁决
+    const forked = await s.api('POST', `/api/sessions/${sid}/fork`, {
+      premise: { kind: 'flip', fromSeat: 'cost_analyst', text: '假设首期报名预收款已覆盖 6 个月固定工资' },
+    });
+    assert.equal(forked.status, 201, JSON.stringify(forked.body));
+    assert.equal(forked.body.parentId, sid);
+    assert.equal(forked.body.started, true);
+    const forkId = forked.body.id as string;
+    const forkEvs = await s.events(forkId, e => e.type === 'verdict');
+    assert.equal(forkEvs.at(-1)![1].type, 'verdict');
+    const list = (await s.api('GET', '/api/sessions')).body as Array<{ id: string; parentId?: string; mode?: string }>;
+    assert.equal(list.find(x => x.id === forkId)?.parentId, sid);
+    assert.equal(list.find(x => x.id === sid)?.mode, 'open_inquiry');
+  } finally {
+    await s.close();
+  }
+});
+
+test('M1.9 中途插话 POST /api/sessions/:id/notes 脱敏落库并推动二轮回应，以及无 cost_analyst 动态精简席位优雅出结论', async () => {
+  const m19Fixture = JSON.parse(readFileSync(fileURLToPath(new URL('../../../fixtures/m19/m19-equity-open.json', import.meta.url)), 'utf8')) as CaseFixture;
+  const tape = new CassetteChannel(m19Fixture);
+  let releaseHrd!: () => void;
+  let hrdEntered!: () => void;
+  const hrdGate = new Promise<void>(r => { releaseHrd = r; });
+  const hrdHit = new Promise<void>(r => { hrdEntered = r; });
+  const promptsSeenRound2: string[] = [];
+
+  const gated: SeatChannel = {
+    id: 'claude-cli',
+    call: async (req, model, signal, onDelta) => {
+      if (req.seat === 'hrd' && req.round === 1) {
+        hrdEntered();
+        await hrdGate;
+      }
+      if (req.round === 2) promptsSeenRound2.push(req.prompt);
+      // 模拟不选 cost_analyst 的精简 equity 分诊
+      if (req.seat === 'guest:guide') {
+        const parsed = JSON.parse(m19Fixture.replies['guide:1:0']);
+        parsed.seats = ['ceo', 'hrd', 'cpa', 'legal_ip'];
+        const text = JSON.stringify(parsed);
+        return { channel: 'claude-cli', model, text, latencyMs: 1 };
+      }
+      return tape.call(req, model, signal, onDelta);
+    },
+  };
+  const s = await boot(gated);
+  try {
+    const created = await s.api('POST', '/api/sessions', {
+      edition: 'executive',
+      locale: 'zh-CN',
+      mode: 'open_inquiry',
+      idea: m19Fixture.idea,
+    });
+    assert.equal(created.status, 201);
+    const sid = created.body.id as string;
+    // 确认无 cost_analyst
+    assert.equal((created.body.seats as Array<{ id: string }>).some(x => x.id === 'cost_analyst'), false);
+
+    // 免 5 问直接开辩
+    assert.equal((await s.api('POST', `/api/sessions/${sid}/run`, {})).status, 202);
+    await hrdHit;
+
+    // 推演中途插话（含手机号应自动脱敏）
+    const noteRes = await s.api('POST', `/api/sessions/${sid}/notes`, {
+      author: '创始人',
+      text: '补充说明：首期已确认家长预报名，联系 13800138000 核实过意愿',
+    });
+    assert.equal(noteRes.status, 201, JSON.stringify(noteRes.body));
+    assert.ok(!noteRes.body.note.text.includes('13800138000'), '中途插话必须先脱敏');
+
+    releaseHrd();
+    const evs = await s.events(sid, e => e.type === 'verdict');
+    const verdictEv = evs.at(-1)![1];
+    assert.ok(verdictEv.type === 'verdict');
+    assert.equal(verdictEv.audit.rounds, 2, '中途插话后应推动进入 Round 2 让全席位正面回应');
+    assert.ok(promptsSeenRound2.some(p => p.includes('用户中途插话')), 'Round 2 提示词必须带入用户中途插话');
+    assert.equal(evs.some(([, e]) => e.type === 'error' && e.code === 'missing_factors'), false, '动态精简席位缺 cost_analyst 时不应报 missing_factors 错误');
+  } finally {
+    releaseHrd?.();
+    await s.close();
+  }
+});

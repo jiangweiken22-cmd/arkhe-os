@@ -4,9 +4,9 @@ import { calibrateK, DEFAULT_CALIBRATION_K } from '@arkhe/core-engine';
 import type { Orchestration } from '@arkhe/core-engine/orchestrator';
 import {
   defaultCoreSeats,
-  type AudienceDraft, type Edition, type HumanOpinion, type Locale, type PersonaCard,
-  type PersonaSeatTier, type Prediction, type SeatId, type SeatRebuttalRecord, type SeatSpec,
-  type ServerEvent, type SessionSource, type SessionState, type Verdict,
+  type AudienceDraft, type Edition, type ForkPremise, type GuideTurn, type HumanOpinion, type Locale,
+  type MidRunNote, type PersonaCard, type PersonaSeatTier, type Prediction, type SeatId, type SeatRebuttalRecord,
+  type SeatSpec, type ServerEvent, type SessionMode, type SessionSource, type SessionState, type Verdict,
 } from '@arkhe/shared-contracts';
 import type { SeatModelChoice } from '@arkhe/seat-runtime';
 import type {
@@ -28,6 +28,16 @@ export interface SessionRow {
   audience: AudienceDraft | null;
   /** 团队真人同场盲投意见列表 */
   humanOpinions: HumanOpinion[];
+  /** 会话模式：business_pitch（默认兼容）或 open_inquiry（开放式专家思考） */
+  mode: SessionMode;
+  /** 开放模式 Co-STORM 动态引导记录 */
+  guide: GuideTurn[];
+  /** 反事实分叉来源父会话 ID */
+  parentId: string | null;
+  /** 反事实分叉前提 */
+  premise: ForkPremise | null;
+  /** 推演中真人插话记录 */
+  humanNotes: MidRunNote[];
 }
 
 export interface AudienceCalibrationEntry {
@@ -54,6 +64,9 @@ export interface SessionSummary {
   updatedAt: number;
   verdict: Verdict | null;
   source: SessionSource;
+  mode?: SessionMode;
+  parentId?: string;
+  premise?: ForkPremise;
 }
 
 const SCHEMA = `
@@ -62,7 +75,9 @@ CREATE TABLE IF NOT EXISTS sessions(
   stop_loss REAL NOT NULL DEFAULT 0, owner TEXT NOT NULL DEFAULT '', answers TEXT NOT NULL DEFAULT '[]',
   state TEXT NOT NULL DEFAULT 'grilling', orch TEXT, seat_models TEXT NOT NULL DEFAULT '{}',
   updated_at INTEGER NOT NULL DEFAULT 0, source TEXT NOT NULL DEFAULT 'web', seats TEXT NOT NULL DEFAULT '[]',
-  audience TEXT, human_opinions_json TEXT NOT NULL DEFAULT '[]');
+  audience TEXT, human_opinions_json TEXT NOT NULL DEFAULT '[]',
+  mode TEXT NOT NULL DEFAULT 'business_pitch', guide_json TEXT NOT NULL DEFAULT '[]',
+  parent_id TEXT, premise_json TEXT, human_notes_json TEXT NOT NULL DEFAULT '[]');
 DROP TRIGGER IF EXISTS sessions_frozen;
 CREATE TRIGGER sessions_frozen BEFORE UPDATE OF edition, locale, idea, stop_loss, owner, answers, state, orch, seat_models, source, seats, audience ON sessions WHEN OLD.state = 'issued'
   BEGIN SELECT RAISE(ABORT, 'session issued: snapshot frozen'); END;
@@ -102,6 +117,11 @@ export class Store {
     try { this.db.exec("ALTER TABLE sessions ADD COLUMN seats TEXT NOT NULL DEFAULT '[]'"); } catch {}
     try { this.db.exec('ALTER TABLE sessions ADD COLUMN audience TEXT'); } catch {}
     try { this.db.exec("ALTER TABLE sessions ADD COLUMN human_opinions_json TEXT NOT NULL DEFAULT '[]'"); } catch {}
+    try { this.db.exec("ALTER TABLE sessions ADD COLUMN mode TEXT NOT NULL DEFAULT 'business_pitch'"); } catch {}
+    try { this.db.exec("ALTER TABLE sessions ADD COLUMN guide_json TEXT NOT NULL DEFAULT '[]'"); } catch {}
+    try { this.db.exec('ALTER TABLE sessions ADD COLUMN parent_id TEXT'); } catch {}
+    try { this.db.exec('ALTER TABLE sessions ADD COLUMN premise_json TEXT'); } catch {}
+    try { this.db.exec("ALTER TABLE sessions ADD COLUMN human_notes_json TEXT NOT NULL DEFAULT '[]'"); } catch {}
     try { this.db.exec("ALTER TABLE audience_calibration ADD COLUMN history TEXT NOT NULL DEFAULT '[]'"); } catch {}
     try { this.db.exec("ALTER TABLE personas ADD COLUMN option_swap_json TEXT NOT NULL DEFAULT '{}'"); } catch {}
     try { this.db.exec('ALTER TABLE personas ADD COLUMN verification_meta_json TEXT'); } catch {}
@@ -113,20 +133,49 @@ export class Store {
   }
 
   create(
-    r: Omit<SessionRow, 'answers' | 'orch' | 'source' | 'seats' | 'audience' | 'humanOpinions'> & { source?: SessionSource; seats?: SeatSpec[]; audience?: AudienceDraft | null },
+    r: Omit<SessionRow, 'answers' | 'orch' | 'source' | 'seats' | 'audience' | 'humanOpinions' | 'mode' | 'guide' | 'parentId' | 'premise' | 'humanNotes'> & {
+      source?: SessionSource;
+      seats?: SeatSpec[];
+      audience?: AudienceDraft | null;
+      mode?: SessionMode;
+      guide?: GuideTurn[];
+      parentId?: string | null;
+      premise?: ForkPremise | null;
+      humanNotes?: MidRunNote[];
+      answers?: string[];
+    },
     updatedAt = Date.now(),
   ) {
     const seats = r.seats?.length ? r.seats : defaultCoreSeats(r.locale, r.edition);
-    this.db.prepare('INSERT INTO sessions(id, edition, locale, idea, stop_loss, owner, seat_models, updated_at, source, seats, audience) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(r.id, r.edition, r.locale, r.idea, r.stopLossCny, r.owner, JSON.stringify(r.seatModels), updatedAt, r.source ?? 'web', JSON.stringify(seats), r.audience ? JSON.stringify(r.audience) : null);
+    this.db.prepare(
+      'INSERT INTO sessions(id, edition, locale, idea, stop_loss, owner, answers, seat_models, updated_at, source, seats, audience, mode, guide_json, parent_id, premise_json, human_notes_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    ).run(
+      r.id, r.edition, r.locale, r.idea, r.stopLossCny, r.owner,
+      JSON.stringify(r.answers ?? []),
+      JSON.stringify(r.seatModels),
+      updatedAt,
+      r.source ?? 'web',
+      JSON.stringify(seats),
+      r.audience ? JSON.stringify(r.audience) : null,
+      r.mode ?? 'business_pitch',
+      JSON.stringify(r.guide ?? []),
+      r.parentId ?? null,
+      r.premise ? JSON.stringify(r.premise) : null,
+      JSON.stringify(r.humanNotes ?? []),
+    );
   }
 
   list(): SessionSummary[] {
-    const rows = this.db.prepare('SELECT id, idea, state, updated_at, orch, source FROM sessions ORDER BY updated_at DESC, rowid DESC').all() as {
+    const rows = this.db.prepare('SELECT id, idea, state, updated_at, orch, source, mode, parent_id, premise_json FROM sessions ORDER BY updated_at DESC, rowid DESC').all() as {
       id: string; idea: string; state: SessionState; updated_at: number; orch: string | null; source: SessionSource;
+      mode?: SessionMode; parent_id?: string | null; premise_json?: string | null;
     }[];
     return rows.map(r => {
       const orch = r.orch ? JSON.parse(r.orch) as Orchestration : null;
+      let premise: ForkPremise | undefined;
+      if (r.premise_json) {
+        try { premise = JSON.parse(r.premise_json) as ForkPremise; } catch {}
+      }
       return {
         id: r.id,
         idea: r.idea,
@@ -134,6 +183,9 @@ export class Store {
         updatedAt: r.updated_at,
         verdict: orch?.order?.verdict ?? null,
         source: r.source ?? 'web',
+        ...(r.mode && r.mode !== 'business_pitch' ? { mode: r.mode } : {}),
+        ...(r.parent_id ? { parentId: r.parent_id } : {}),
+        ...(premise ? { premise } : {}),
       };
     });
   }
@@ -150,6 +202,24 @@ export class Store {
         if (Array.isArray(parsed)) humanOpinions = parsed as HumanOpinion[];
       } catch {}
     }
+    let guide: GuideTurn[] = [];
+    if (r.guide_json) {
+      try {
+        const parsed = JSON.parse(r.guide_json);
+        if (Array.isArray(parsed)) guide = parsed as GuideTurn[];
+      } catch {}
+    }
+    let premise: ForkPremise | null = null;
+    if (r.premise_json) {
+      try { premise = JSON.parse(r.premise_json) as ForkPremise; } catch {}
+    }
+    let humanNotes: MidRunNote[] = [];
+    if (r.human_notes_json) {
+      try {
+        const parsed = JSON.parse(r.human_notes_json);
+        if (Array.isArray(parsed)) humanNotes = parsed as MidRunNote[];
+      } catch {}
+    }
     return {
       id: r.id, edition: r.edition, locale: r.locale, idea: r.idea, stopLossCny: r.stop_loss, owner: r.owner,
       answers: JSON.parse(r.answers), orch: r.orch ? JSON.parse(r.orch) : null, seatModels: JSON.parse(r.seat_models),
@@ -157,7 +227,36 @@ export class Store {
       seats,
       audience: r.audience ? (JSON.parse(r.audience) as AudienceDraft) : null,
       humanOpinions,
+      mode: r.mode === 'open_inquiry' ? 'open_inquiry' : 'business_pitch',
+      guide,
+      parentId: typeof r.parent_id === 'string' && r.parent_id ? r.parent_id : null,
+      premise,
+      humanNotes,
     };
+  }
+
+  saveGuide(id: string, guide: readonly GuideTurn[], updatedAt = Date.now()) {
+    this.db.prepare('UPDATE sessions SET guide_json = ?, updated_at = ? WHERE id = ?')
+      .run(JSON.stringify(guide), updatedAt, id);
+  }
+
+  addHumanNote(id: string, note: MidRunNote, updatedAt = Date.now()): MidRunNote[] {
+    const cur = this.getHumanNotes(id);
+    const next = [...cur, note];
+    this.db.prepare('UPDATE sessions SET human_notes_json = ?, updated_at = ? WHERE id = ?')
+      .run(JSON.stringify(next), updatedAt, id);
+    return next;
+  }
+
+  getHumanNotes(id: string): MidRunNote[] {
+    const row = this.db.prepare('SELECT human_notes_json FROM sessions WHERE id = ?').get(id) as { human_notes_json?: string } | undefined;
+    if (!row?.human_notes_json) return [];
+    try {
+      const parsed = JSON.parse(row.human_notes_json);
+      return Array.isArray(parsed) ? (parsed as MidRunNote[]) : [];
+    } catch {
+      return [];
+    }
   }
 
   addHumanOpinion(sessionId: string, opinion: HumanOpinion): HumanOpinion[] {

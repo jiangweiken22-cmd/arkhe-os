@@ -7,11 +7,20 @@ import { extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { AddressInfo } from 'node:net';
 import {
+  buildCanvasDiagnosis,
   buildDecisionMap,
+  buildDynamicSeatsForInquiry,
+  buildFallbackGuideTurn,
+  buildGuideDecisionMap,
+  buildGuidePrompt,
+  buildSeatsFromGuideTurn,
   deriveAudienceDraft,
   evaluateProblemCharter,
   extractJson,
+  isSkipOrIrrelevant,
+  isStartNowCommand,
   isValidDedicatedOwner,
+  parseGuideReply,
   redact,
   restore,
   runRebuttalGate,
@@ -41,13 +50,17 @@ import {
   type Edition,
   type EvidenceRef,
   type FermiStep,
+  type ForkPremise,
   type GuestId,
+  type GuideTurn,
   type HumanOpinion,
   type Locale,
+  type MidRunNote,
   type PersonaCard,
   type PersonaSample,
   type Prediction,
   type PurchaseIntent,
+  type RuntimeInfo,
   type SeatCallRequest,
   type SeatChannel,
   type SeatId,
@@ -55,6 +68,7 @@ import {
   type SeatRole,
   type SeatSpec,
   type ServerEvent,
+  type SessionMode,
   type SessionSource,
   type Stance,
 } from '@arkhe/shared-contracts';
@@ -83,8 +97,10 @@ export type {
 const EDITIONS: readonly Edition[] = ['executive', 'spark'];
 const LOCALES: readonly Locale[] = ['zh-CN', 'zh-TW', 'en-US'];
 const SOURCES: readonly SessionSource[] = ['web', 'mcp'];
+const SESSION_MODES: readonly SessionMode[] = ['open_inquiry', 'business_pitch'];
 const SEATS: readonly SeatRole[] = ['steward', 'ceo', 'hrd', 'cost_analyst', 'cpa', 'legal_ip', 'industry_compliance', 'intl_trade_legal', 'cto'];
 const MAX_TEXT = 4000;
+const GUIDE_TIMEOUT_MS = 45_000;
 
 /** Grill Me 固定题库，等权；答满且止损线、责任人有效后清晰度才能到 85%。 */
 const GRILL: Record<Locale, string>[] = [
@@ -311,29 +327,197 @@ export function createApp(o: AppOptions): Server {
     return r;
   };
 
-  function computeLiveDecisionMap(r: SessionRow, rebuttals: readonly SeatRebuttalRecord<SeatId>[]): DecisionMap | undefined {
-    if (!r.orch?.order) return undefined;
-    return buildDecisionMap({
-      idea: r.idea,
-      subQuestions: r.orch.subQuestions,
-      utterances: r.orch.utterances,
-      audience: r.orch.audience,
-      humanOpinions: r.humanOpinions,
-      seats: r.seats,
-      rebuttals,
-      locale: r.locale,
+  function computeRuntimeInfo(): RuntimeInfo {
+    const liveChannels = router.channelRuntimeInfo();
+    const first = liveChannels.find((c) => c.state !== 'open') ?? liveChannels[0];
+    return {
+      liveChannels,
+      defaultModel: first?.model ?? bindings[0]?.model ?? 'claude-opus-5-5',
+      isOfflineReplay: liveChannels.length > 0 && liveChannels.every((c) => c.isReplay),
+    };
+  }
+
+  function startSessionRun(r: SessionRow, skipGrill: boolean) {
+    if (r.orch) throw new HttpError(409, `already ${r.orch.state}`);
+    if (!skipGrill) {
+      const st = grillStatus(r);
+      if (st.blockers.length) return st;
+    }
+    const latestGuide = r.guide.at(-1);
+    const guideContext = r.guide
+      .map((g) => (g.userInput && !isSkipOrIrrelevant(g.userInput) ? `用户补充：${g.userInput}` : ''))
+      .filter(Boolean);
+    const premiseGaps = r.mode === 'open_inquiry'
+      ? (latestGuide?.premiseGaps?.length ? latestGuide.premiseGaps : latestGuide?.missing)
+      : undefined;
+    const owner = r.owner || (r.locale === 'en-US' ? 'Decision Owner' : '发起人');
+    store.saveOrch(r.id, initOrchestration({
+      sessionId: r.id,
       edition: r.edition,
-    });
+      locale: r.locale,
+      idea: r.idea,
+      stopLossCny: r.stopLossCny,
+      owner,
+      grillAnswers: [...r.answers, ...guideContext],
+      seats: r.seats,
+      mode: r.mode,
+      premise: r.premise,
+      ...(premiseGaps?.length ? { premiseGaps } : {}),
+      ...(r.humanNotes.length ? { humanNotes: r.humanNotes } : {}),
+    }), now());
+    if (r.audience?.mode === 'simulate') {
+      void startWithAudienceSimulation(r);
+    } else {
+      drive(r.id, { type: 'start', now: now() });
+    }
+    return null;
+  }
+
+  async function generateGuideTurn(
+    sessionId: string,
+    userInput: string | undefined,
+    opts: { customSeatsProvided?: boolean } = {},
+  ): Promise<{ turn: GuideTurn; autoStarted: boolean }> {
+    const r = session(sessionId);
+    const turnNum = r.guide.length + 1;
+    const rt = computeRuntimeInfo();
+    const targetCh = rt.liveChannels.find((c) => c.state !== 'open');
+    const prevSkipStreak = r.guide.at(-1)?.skipStreak ?? 0;
+    const nextSkipStreak = userInput && isSkipOrIrrelevant(userInput) ? prevSkipStreak + 1 : 0;
+    const hardStop = Boolean(
+      (userInput && isStartNowCommand(userInput))
+      || nextSkipStreak >= 2
+      || turnNum >= 4,
+    );
+
+    let turn: GuideTurn | null = null;
+    if (hardStop) {
+      turn = parseGuideReply('{}', r.idea, turnNum, {
+        modelUsed: targetCh?.model ?? rt.defaultModel,
+        channelUsed: targetCh ? (targetCh.isReplay ? 'offline-replay' : targetCh.id) : 'local-fallback',
+        liveModel: Boolean(targetCh && !targetCh.isReplay),
+        now: now(),
+        userInput,
+        history: r.guide,
+      }).turn;
+    } else if (targetCh) {
+      let rewriteReason: string | undefined;
+      for (let attempt = 0 as 0 | 1; attempt <= 1; attempt = (attempt + 1) as 0 | 1) {
+        const { system, prompt } = buildGuidePrompt(r.idea, r.guide, r.locale, userInput, rewriteReason);
+        try {
+          const out = await router.rawCall(
+            targetCh.id,
+            {
+              sessionId: r.id,
+              seat: 'guest:guide',
+              system,
+              prompt,
+              model: targetCh.model,
+              timeoutMs: GUIDE_TIMEOUT_MS,
+              round: (turnNum >= 2 ? 2 : 1) as 1 | 2,
+              attempt,
+            },
+            abort.signal,
+            (delta) => publish(r.id, null, { type: 'guide.delta', turn: turnNum, text: delta }),
+          );
+          const parsed = parseGuideReply(out.text, r.idea, turnNum, {
+            modelUsed: out.model,
+            channelUsed: targetCh.isReplay ? 'offline-replay' : out.channel,
+            latencyMs: out.latencyMs,
+            liveModel: !targetCh.isReplay,
+            now: now(),
+            userInput,
+            history: r.guide,
+          });
+          if (parsed.termGatePassed || attempt === 1) {
+            turn = parsed.turn;
+            break;
+          }
+          rewriteReason = parsed.termGateReason;
+        } catch {
+          break;
+        }
+      }
+    }
+
+    if (!turn) {
+      turn = buildFallbackGuideTurn(r.idea, turnNum, {
+        modelUsed: targetCh?.model ?? rt.defaultModel,
+        channelUsed: targetCh?.isReplay ? 'offline-replay' : 'offline-fallback',
+        liveModel: false,
+        now: now(),
+        userInput,
+        history: r.guide,
+      });
+    }
+
+    const fresh = store.get(sessionId);
+    if (!fresh || fresh.orch) {
+      return { turn, autoStarted: false };
+    }
+    const nextGuide = [...fresh.guide, turn];
+    store.saveGuide(fresh.id, nextGuide, now());
+    if (turnNum === 1 && !opts.customSeatsProvided) {
+      const dynamicSeats = buildSeatsFromGuideTurn(turn, fresh.locale, fresh.edition);
+      store.saveSeats(fresh.id, dynamicSeats, fresh.seatModels, now());
+    }
+    record(fresh.id, { type: 'guide.turn', turn });
+
+    let autoStarted = false;
+    if (turn.autoStart) {
+      const updated = store.get(fresh.id)!;
+      if (!updated.orch) {
+        startSessionRun(updated, true);
+        autoStarted = true;
+      }
+    }
+    return { turn, autoStarted };
+  }
+
+  function computeLiveDecisionMap(r: SessionRow, rebuttals: readonly SeatRebuttalRecord<SeatId>[]): DecisionMap | undefined {
+    if (r.orch?.utterances.length) {
+      return buildDecisionMap({
+        idea: r.idea,
+        subQuestions: r.orch.subQuestions,
+        utterances: r.orch.utterances,
+        audience: r.orch.audience,
+        humanOpinions: r.humanOpinions,
+        seats: r.seats,
+        rebuttals,
+        locale: r.locale,
+        edition: r.edition,
+      });
+    }
+    if (r.guide.length > 0) {
+      return buildGuideDecisionMap(r.idea, r.guide, r.humanOpinions);
+    }
+    return undefined;
   }
 
   function buildSnapshot(r: SessionRow) {
     const rebuttals = store.getRebuttals(r.id);
     const decisionMap = computeLiveDecisionMap(r, rebuttals);
+    const canvas = buildCanvasDiagnosis({
+      idea: r.idea,
+      utterances: r.orch?.utterances ?? [],
+      audience: r.orch?.audience ?? null,
+      humanOpinions: r.humanOpinions,
+      guideTurns: r.guide,
+      seats: r.seats,
+      rebuttals,
+      locale: r.locale,
+      edition: r.edition,
+    });
     return {
       id: r.id,
       edition: r.edition,
       locale: r.locale,
       idea: r.idea,
+      mode: r.mode,
+      guide: r.guide,
+      ...(r.parentId ? { parentId: r.parentId } : {}),
+      ...(r.premise ? { premise: r.premise } : {}),
+      humanNotes: r.humanNotes,
       questions: GRILL.map(q => q[r.locale]),
       answers: r.answers,
       stopLossCny: r.stopLossCny,
@@ -345,6 +529,8 @@ export function createApp(o: AppOptions): Server {
       grill: grillStatus(r),
       rebuttals,
       humanOpinions: r.humanOpinions,
+      canvas,
+      runtimeInfo: computeRuntimeInfo(),
       ...(decisionMap ? { decisionMap } : {}),
     };
   }
@@ -364,12 +550,109 @@ export function createApp(o: AppOptions): Server {
       if (!EDITIONS.includes(b.edition) || !LOCALES.includes(b.locale)) throw new HttpError(400, 'edition / locale invalid');
       const source: SessionSource = b.source === undefined ? 'web' : b.source;
       if (!SOURCES.includes(source)) throw new HttpError(400, 'source invalid');
+      const mode: SessionMode = b.mode === undefined ? 'business_pitch' : b.mode;
+      if (!SESSION_MODES.includes(mode)) throw new HttpError(400, 'mode must be open_inquiry | business_pitch');
       const idea = text(b.idea, 'idea');
-      const { seats, guestModels } = parseSessionSeats(b, b.locale, b.edition, store);
-      const seatModels = { ...parseSeatModels(b.seatModels, seats), ...guestModels };
+      const hasCustomSeats = b.seats !== undefined || b.guests !== undefined || b.coreFocus !== undefined || b.corePersonas !== undefined;
+      const { seats: parsedSeats, guestModels } = hasCustomSeats || mode === 'business_pitch'
+        ? parseSessionSeats(b, b.locale, b.edition, store)
+        : { seats: buildDynamicSeatsForInquiry(idea, b.locale, b.edition), guestModels: {} };
+      const seatModels = { ...parseSeatModels(b.seatModels, parsedSeats), ...guestModels };
       const id = randomUUID();
-      store.create({ id, edition: b.edition, locale: b.locale, idea, stopLossCny: 0, owner: '', seatModels, source, seats }, now());
-      return json(201, { id, state: 'grilling', source, seats });
+      store.create({ id, edition: b.edition, locale: b.locale, idea, stopLossCny: 0, owner: '', seatModels, source, seats: parsedSeats, mode }, now());
+      if (mode === 'open_inquiry') {
+        if (b.asyncGuide === true) {
+          void generateGuideTurn(id, undefined, { customSeatsProvided: hasCustomSeats });
+          return json(201, { id, state: 'grilling', source, seats: parsedSeats, mode, guide: [], runtimeInfo: computeRuntimeInfo() });
+        }
+        await generateGuideTurn(id, undefined, { customSeatsProvided: hasCustomSeats });
+        const fresh = store.get(id)!;
+        return json(201, { id, state: 'grilling', source, seats: fresh.seats, mode, guide: fresh.guide, runtimeInfo: computeRuntimeInfo() });
+      }
+      return json(201, { id, state: 'grilling', source, seats: parsedSeats });
+    }
+    if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/guide$/))) {
+      const b = await body(req);
+      const r = session(g[1]);
+      if (r.orch) throw new HttpError(409, 'guide closed: session already running');
+      const message = text(b.message, 'message');
+      const { turn, autoStarted } = await generateGuideTurn(r.id, message, { customSeatsProvided: true });
+      const fresh = store.get(r.id)!;
+      const snap = buildSnapshot(fresh);
+      return json(200, { turn, guide: fresh.guide, seats: fresh.seats, autoStarted, canvas: snap.canvas, decisionMap: snap.decisionMap, runtimeInfo: snap.runtimeInfo });
+    }
+    if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/notes$/))) {
+      const b = await body(req);
+      const r = session(g[1]);
+      if (r.orch?.state === 'issued') {
+        throw new HttpError(409, 'session issued: please use /fork to test a new premise');
+      }
+      const rawText = text(b.text, 'text', 300);
+      const author = typeof b.author === 'string' && b.author.trim() ? b.author.trim().slice(0, 40) : '我';
+      const note: MidRunNote = {
+        id: randomUUID(),
+        author,
+        text: redact(rawText).text,
+        createdAt: now(),
+      };
+      const humanNotes = store.addHumanNote(r.id, note, now());
+      if (r.orch) {
+        drive(r.id, { type: 'human_note', note, now: now() });
+      } else {
+        record(r.id, { type: 'human.note', note });
+      }
+      return json(201, { note, humanNotes });
+    }
+    if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/fork$/))) {
+      const b = await body(req);
+      const r = session(g[1]);
+      if (!b.premise || typeof b.premise !== 'object' || Array.isArray(b.premise)) {
+        throw new HttpError(400, 'premise must be an object');
+      }
+      const kind = b.premise.kind === 'flip' ? 'flip' : b.premise.kind === 'assumption' ? 'assumption' : null;
+      if (!kind) throw new HttpError(400, 'premise.kind must be flip | assumption');
+      const premiseText = text(b.premise.text, 'premise.text', 1000);
+      const premise: ForkPremise = {
+        kind,
+        text: premiseText,
+        ...(typeof b.premise.fromSeat === 'string' && b.premise.fromSeat.trim() ? { fromSeat: b.premise.fromSeat.trim() as SeatId } : {}),
+        ...(typeof b.premise.revenueDeltaPct === 'number' && Number.isFinite(b.premise.revenueDeltaPct) ? { revenueDeltaPct: b.premise.revenueDeltaPct } : {}),
+        ...(typeof b.premise.costDeltaPct === 'number' && Number.isFinite(b.premise.costDeltaPct) ? { costDeltaPct: b.premise.costDeltaPct } : {}),
+      };
+      const newId = randomUUID();
+      store.create({
+        id: newId,
+        edition: r.edition,
+        locale: r.locale,
+        idea: r.idea,
+        stopLossCny: r.stopLossCny,
+        owner: r.owner,
+        answers: r.answers,
+        seatModels: r.seatModels,
+        source: r.source,
+        seats: r.seats,
+        audience: r.audience,
+        mode: r.mode,
+        guide: r.guide,
+        parentId: r.id,
+        premise,
+        humanNotes: [],
+      }, now());
+      const forked = store.get(newId)!;
+      const shouldRun = b.autoRun !== false;
+      let started = false;
+      if (shouldRun) {
+        const blocked = startSessionRun(forked, true);
+        started = blocked === null;
+      }
+      const fresh = store.get(newId)!;
+      return json(201, {
+        id: newId,
+        parentId: r.id,
+        premise,
+        state: fresh.orch?.state ?? 'grilling',
+        started,
+      });
     }
     if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/grill$/))) {
       const b = await body(req); // 先读完请求体，再同步读库-校验-写回，中间不让出事件循环
@@ -463,20 +746,11 @@ export function createApp(o: AppOptions): Server {
       return json(200, store.updateAudienceCalibration(kObs, rawN, scope, now(), predictionId));
     }
     if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/run$/))) {
+      const b = await body(req);
       const r = session(g[1]);
-      if (r.orch) throw new HttpError(409, `already ${r.orch.state}`);
-      const st = grillStatus(r);
-      if (st.blockers.length) return json(409, st);
-      store.saveOrch(r.id, initOrchestration({
-        sessionId: r.id, edition: r.edition, locale: r.locale, idea: r.idea,
-        stopLossCny: r.stopLossCny, owner: r.owner, grillAnswers: r.answers,
-        seats: r.seats,
-      }), now());
-      if (r.audience?.mode === 'simulate') {
-        void startWithAudienceSimulation(r);
-      } else {
-        drive(r.id, { type: 'start', now: now() });
-      }
+      const skipGrill = r.mode === 'open_inquiry' || Boolean(b.skipGrill);
+      const blocked = startSessionRun(r, skipGrill);
+      if (blocked) return json(409, blocked);
       return json(202, { id: r.id });
     }
     if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/resume$/))) {

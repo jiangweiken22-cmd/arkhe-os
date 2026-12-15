@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import {
   isGuestSeat,
   type BreakerState, type ChannelBinding, type ChannelHealth, type ChannelId, type EffortLevel, type Edition, type Locale,
-  type SeatCallRequest, type SeatCallResult, type SeatChannel, type SeatId, type SeatModelId, type Verdict,
+  type RuntimeChannelInfo, type SeatCallRequest, type SeatCallResult, type SeatChannel, type SeatId, type SeatModelId, type Verdict,
 } from '@arkhe/shared-contracts';
 import { validateSeatModelBinding } from '@arkhe/core-engine';
 
@@ -161,6 +161,21 @@ export class CassetteChannel implements SeatChannel {
     if (text !== undefined) {
       onDelta?.(text);
       return { channel: this.id, model, text, latencyMs: 0 };
+    }
+    if (req.seat === 'guest:guide') {
+      const gKey = `guide:${req.round}:${req.attempt}`;
+      const gFail = this.fixture.failChannels?.[gKey];
+      if (gFail) throw new ChannelError(gFail, `cassette ${gKey}: ${gFail}`);
+      const gText = this.fixture.replies[gKey] ?? this.fixture.replies[`guide:${req.round}:0`];
+      if (gText !== undefined) {
+        // 分片模拟流式 delta，验证前端 guide.delta 实时渲染链路
+        const chunkSize = Math.max(24, Math.ceil(gText.length / 4));
+        for (let i = 0; i < gText.length; i += chunkSize) {
+          onDelta?.(gText.slice(i, i + chunkSize));
+        }
+        return { channel: this.id, model, text: gText, latencyMs: 0 };
+      }
+      throw new ChannelError('exit', `cassette miss ${gKey}`);
     }
     if (req.seat === 'guest:audience') {
       const synth = buildOfflineAudienceBatchReply(req.prompt);
@@ -388,14 +403,42 @@ export class Router {
     return [...this.channels.keys()];
   }
 
+  /** 透明返回每个已注册通道的模型、熔断状态与是否为离线回放（Cassette）。 */
+  channelRuntimeInfo(): RuntimeChannelInfo[] {
+    const t = this.now();
+    const out: RuntimeChannelInfo[] = [];
+    for (const [id, ch] of this.channels.entries()) {
+      const br = this.breakers.get(id);
+      const binding = this.bindings.find((b) => b.primary === id);
+      const model = binding?.model ?? this.fallbackModels[id] ?? id;
+      out.push({
+        id,
+        model,
+        state: br ? br.health(t).state : 'closed',
+        isReplay: ch instanceof CassetteChannel,
+      });
+    }
+    return out;
+  }
+
   /**
-   * 供目标人群批量扮演使用的直连通道调用：使用独立的 limiter(4)，不挤占席位通道 limiter(2)，
-   * 并与 Router.call 共用通道熔断器纪律（allow / success / failure / cancel）。
+   * 供目标人群批量扮演与开放引导分诊使用的直连通道调用：使用独立的 limiter(4)，不挤占席位通道 limiter(2)，
+   * 并与 Router.call 共用通道熔断器纪律（allow / success / failure / cancel）。支持可选 onDelta 流式回调。
    */
   async rawCall(
     channelId: ChannelId,
-    req: { sessionId?: string; seat?: SeatId; system: string; prompt: string; model?: string; timeoutMs?: number },
+    req: {
+      sessionId?: string;
+      seat?: SeatId;
+      system: string;
+      prompt: string;
+      model?: string;
+      timeoutMs?: number;
+      round?: 1 | 2;
+      attempt?: 0 | 1 | 2;
+    },
     signal: AbortSignal,
+    onDelta?: (t: string) => void,
   ): Promise<SeatCallResult> {
     const ch = this.channels.get(channelId);
     const lim = this.audienceLimits.get(channelId);
@@ -410,11 +453,11 @@ export class Router {
       anonProposalId: 'ANON-PROP-AUDIENCE',
       system: req.system,
       prompt: req.prompt,
-      round: 1,
-      attempt: 0,
+      round: req.round ?? 1,
+      attempt: req.attempt ?? 0,
     };
     try {
-      const result = await lim(() => ch.call(synthReq, model, AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])));
+      const result = await lim(() => ch.call(synthReq, model, AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]), onDelta));
       br.success(this.now());
       return result;
     } catch (e: any) {

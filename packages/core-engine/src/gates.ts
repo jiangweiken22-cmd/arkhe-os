@@ -187,7 +187,7 @@ function stripNegatedEvidence(text: string): string {
   return text.replace(NEGATED_EVIDENCE_CLAUSE_RE, ' ');
 }
 
-function extractTerms(text: string): { numbers: Set<string>; terms: Set<string> } {
+export function extractTerms(text: string): { numbers: Set<string>; terms: Set<string> } {
   const norm = text.toLowerCase();
   const numbers = new Set<string>();
   for (const m of norm.matchAll(/\d+(?:\.\d+)?/g)) {
