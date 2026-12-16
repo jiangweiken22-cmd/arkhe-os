@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { DecisionMap as SharedDecisionMap, ForkPremise } from '@arkhe/shared-contracts';
 import type { DecisionDimensionId, DecisionMapBranch, DecisionMapData, HumanOpinion, HumanStance } from './m18Types';
 import type { BmcNineGridDiagnosis } from './bmcCanvas';
@@ -11,6 +11,8 @@ export interface DecisionMapTabProps {
   mapData: DecisionMapData;
   serverMap?: SharedDecisionMap | null;
   bmc: BmcNineGridDiagnosis;
+  preferredSubView?: 'mindmap' | 'canvas';
+  preferredSubViewTick?: number;
   humanOpinions: readonly HumanOpinion[];
   onOpenSeat(utteranceId: string): void;
   onFork?(premise: ForkPremise): void;
@@ -52,6 +54,8 @@ export function DecisionMapTab({
   mapData,
   serverMap = null,
   bmc,
+  preferredSubView = 'mindmap',
+  preferredSubViewTick = 0,
   humanOpinions,
   onOpenSeat,
   onFork,
@@ -60,7 +64,10 @@ export function DecisionMapTab({
   onAddHumanOpinion,
   onRemoveHumanOpinion,
 }: DecisionMapTabProps) {
-  const [subView, setSubView] = useState<'mindmap' | 'canvas'>('mindmap');
+  const [subView, setSubView] = useState<'mindmap' | 'canvas'>(preferredSubView);
+  useEffect(() => {
+    if (preferredSubViewTick > 0) setSubView(preferredSubView);
+  }, [preferredSubView, preferredSubViewTick]);
   const [mermaidCopied, setMermaidCopied] = useState(false);
   const [formOpen, setFormOpen] = useState(false);
   const [author, setAuthor] = useState('');

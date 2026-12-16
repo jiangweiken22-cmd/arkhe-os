@@ -67,6 +67,8 @@ export interface RightPanelProps {
   overlay: boolean;
   activeTab: RightPanelTab;
   onTabChange(tab: RightPanelTab): void;
+  mapSubView?: 'mindmap' | 'canvas';
+  mapSubViewTick?: number;
   onClose(): void;
   detail: SeatDetailView | null;
   onBackFromDetail(): void;
@@ -160,6 +162,8 @@ export function RightPanel({
   overlay,
   activeTab,
   onTabChange,
+  mapSubView = 'mindmap',
+  mapSubViewTick = 0,
   onClose,
   detail,
   onBackFromDetail,
@@ -330,6 +334,8 @@ export function RightPanel({
             mapData={mapData}
             serverMap={serverDecisionMap}
             bmc={bmc}
+            preferredSubView={mapSubView}
+            preferredSubViewTick={mapSubViewTick}
             humanOpinions={humanOpinions}
             onOpenSeat={onOpenSeat}
             onFork={onFork}

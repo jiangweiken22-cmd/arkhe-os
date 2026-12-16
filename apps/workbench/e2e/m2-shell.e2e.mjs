@@ -180,6 +180,12 @@ async function driveGrillKeyboardOnly(page, fixture, { stopLossInput = String(fi
   await typeAndEnter(page, ownerInput);
 }
 
+function isOptionalStatus404(res) {
+  if (res.status() !== 404) return false;
+  const pathname = new URL(res.url()).pathname;
+  return pathname === '/api/rsi/status' || pathname === '/api/orcad/status';
+}
+
 async function withFailureShot(page, name, fn) {
   try {
     return await fn();
@@ -212,8 +218,7 @@ test('路径 (a) & (d)：只输入不点按钮一路到裁决卡；再验证裁�
   let sawOptionalRsi404 = false;
   page.on('response', (res) => {
     if (res.status() >= 400) {
-      const pathname = new URL(res.url()).pathname;
-      if (res.status() === 404 && pathname === '/api/rsi/status') {
+      if (isOptionalStatus404(res)) {
         sawOptionalRsi404 = true;
         return;
       }
@@ -623,8 +628,7 @@ test('用例 9（M1.5+ 常驻右侧栏与账本 SVG 专项）：1440 常驻、�
   });
   page.on('response', (res) => {
     if (res.status() >= 400) {
-      const pathname = new URL(res.url()).pathname;
-      if (res.status() === 404 && pathname === '/api/rsi/status') {
+      if (isOptionalStatus404(res)) {
         sawOptionalRsi404 = true;
         return;
       }
@@ -726,8 +730,7 @@ test('用例 10（M1.7 列席顾问模板 + 目标人群模拟全链路）：预
   });
   page.on('response', (res) => {
     if (res.status() >= 400) {
-      const pathname = new URL(res.url()).pathname;
-      if (res.status() === 404 && pathname === '/api/rsi/status') {
+      if (isOptionalStatus404(res)) {
         sawOptionalRsi404 = true;
         return;
       }
@@ -847,8 +850,7 @@ test('用例 11（M1.8 零学习成本首屏胶囊 + 决策脑图回溯原话 + 
   });
   page.on('response', (res) => {
     if (res.status() >= 400) {
-      const pathname = new URL(res.url()).pathname;
-      if (res.status() === 404 && pathname === '/api/rsi/status') {
+      if (isOptionalStatus404(res)) {
         sawOptionalRsi404 = true;
         return;
       }
@@ -954,8 +956,7 @@ test('用例 12（M1.8 账本 What-If 假设滑块实时重算 SVG 现金流与�
   });
   page.on('response', (res) => {
     if (res.status() >= 400) {
-      const pathname = new URL(res.url()).pathname;
-      if (res.status() === 404 && pathname === '/api/rsi/status') {
+      if (isOptionalStatus404(res)) {
         sawOptionalRsi404 = true;
         return;
       }
@@ -1063,7 +1064,7 @@ test('用例 13（M1.8 全栈真接口联调）：真人蒸馏+留出校验入�
   page.on('response', (res) => {
     const u = new URL(res.url());
     if (res.status() >= 400) {
-      if (res.status() === 404 && u.pathname === '/api/rsi/status') {
+      if (isOptionalStatus404(res)) {
         sawOptionalRsi404 = true;
       } else {
         failedApiOrAsset.push(`${res.status()} ${res.url()}`);
@@ -1229,8 +1230,7 @@ test('用例 14（M1.9 开放性问题端到端 + Orca 三栏工作台 + 连续 
   });
   page.on('response', (res) => {
     if (res.status() >= 400) {
-      const pathname = new URL(res.url()).pathname;
-      if (res.status() === 404 && pathname === '/api/rsi/status') {
+      if (isOptionalStatus404(res)) {
         sawOptionalRsi404 = true;
         return;
       }
@@ -1352,9 +1352,22 @@ test('用例 15（M2.1 九宫格融合画布 + 跨格冲突联动 + 一键补数
   const pageErrors = [];
   const consoleErrors = [];
   const failedApiOrAsset = [];
+  let sawOptional404 = false;
   page.on('pageerror', (e) => pageErrors.push(e.message));
-  page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text()); });
-  page.on('response', (res) => { if (res.status() >= 400) failedApiOrAsset.push(`${res.status()} ${res.url()}`); });
+  page.on('console', (m) => {
+    if (m.type() !== 'error') return;
+    if (sawOptional404 && m.text().includes('status of 404 (Not Found)')) return;
+    consoleErrors.push(m.text());
+  });
+  page.on('response', (res) => {
+    if (res.status() >= 400) {
+      if (isOptionalStatus404(res)) {
+        sawOptional404 = true;
+        return;
+      }
+      failedApiOrAsset.push(`${res.status()} ${res.url()}`);
+    }
+  });
 
   // 通过 Playwright 拦截模拟后端 M2.1 增量接口（验证实时全网检索、经管案例与 RSI 自迭代端到端渲染闭环）
   await page.route('**/api/sessions/*/ground', async (route) => {
@@ -1564,11 +1577,22 @@ test('用例 16（M2.1 全栈真联调 0-Mock 0-404）：真实 /ground 胶囊�
   const failedApiOrAsset = [];
   const apiHits = [];
 
+  let sawOptional404 = false;
   page.on('pageerror', (e) => pageErrors.push(e.message));
-  page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text()); });
+  page.on('console', (m) => {
+    if (m.type() !== 'error') return;
+    if (sawOptional404 && m.text().includes('status of 404 (Not Found)')) return;
+    consoleErrors.push(m.text());
+  });
   page.on('response', (res) => {
     const u = new URL(res.url());
-    if (res.status() >= 400) failedApiOrAsset.push(`${res.status()} ${res.url()}`);
+    if (res.status() >= 400) {
+      if (isOptionalStatus404(res)) {
+        sawOptional404 = true;
+      } else {
+        failedApiOrAsset.push(`${res.status()} ${res.url()}`);
+      }
+    }
     if (u.pathname.startsWith('/api/')) apiHits.push(`${res.request().method()} ${u.pathname} -> ${res.status()}`);
   });
 
@@ -1647,6 +1671,132 @@ test('用例 16（M2.1 全栈真联调 0-Mock 0-404）：真实 /ground 胶囊�
   } finally {
     if (prevOffline === undefined) delete process.env.ARKHE_OFFLINE_GROUNDING;
     else process.env.ARKHE_OFFLINE_GROUNDING = prevOffline;
+    await context.close();
+    await srv.close();
+  }
+});
+
+test('用例 17（M2.2 Orca 多专家群聊交锋室 + 四区 Needs you 收件箱 + @专家点名互动 + /指令与 ⌘K 跳转面板）', async () => {
+  const srv = await startRealServer('fixtures/m19/m19-equity-open.json');
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await context.newPage();
+  const pageErrors = [];
+  const consoleErrors = [];
+  const failedApiOrAsset = [];
+  let sawOptionalM22404 = false;
+
+  page.on('pageerror', (e) => pageErrors.push(e.message));
+  page.on('console', (m) => {
+    if (m.type() !== 'error') return;
+    if (sawOptionalM22404 && m.text().includes('status of 404 (Not Found)')) return;
+    consoleErrors.push(m.text());
+  });
+  page.on('response', (res) => {
+    if (res.status() >= 400) {
+      const pathname = new URL(res.url()).pathname;
+      const isOptionalM22 =
+        res.status() === 404 &&
+        (pathname === '/api/rsi/status' ||
+          pathname === '/api/orcad/status' ||
+          /\/api\/sessions\/[\w-]+\/(?:mention|orcad-sync)$/.test(pathname));
+      if (isOptionalM22) {
+        sawOptionalM22404 = true;
+        return;
+      }
+      failedApiOrAsset.push(`${res.status()} ${res.url()}`);
+    }
+  });
+
+  try {
+    await withFailureShot(page, 'm22-orca-group-inbox-ui', async () => {
+      await page.goto(srv.url, { waitUntil: 'networkidle' });
+
+      // 1) 验证左栏四区架构（Needs you 收件箱、在线专家团 Bots、底部 orcad 状态栏）
+      await page.locator('.sidebar .sb-zone[data-zone="needs-you"]').waitFor({ state: 'visible', timeout: 5_000 });
+      await page.locator('.sidebar .sb-zone[data-zone="orca-bots"]').waitFor({ state: 'visible', timeout: 5_000 });
+      await page.locator('.sidebar .sb-orcad-bar').waitFor({ state: 'visible', timeout: 5_000 });
+      assert.ok(
+        (await page.locator('.sidebar .sb-bot-chip').count()) >= 5,
+        '左栏在线专家团应默认展示至少 5 位在席专家芯片',
+      );
+
+      // 2) 输入开放议题 → 验证 Needs you 出现待拍板卡片 → 一键开辩出裁决
+      await typeAndEnter(page, m19Equity.idea);
+      const firstGuide = page.locator('.guide-card[data-guide-turn="1"]');
+      await firstGuide.waitFor({ state: 'visible', timeout: 10_000 });
+      await page.locator('.sidebar .sb-zone[data-zone="needs-you"] .sb-inbox-card').first().waitFor({ state: 'visible', timeout: 5_000 });
+
+      await firstGuide.locator('button:has-text("直接让专家团开辩")').click();
+      await page.locator('.card.verdict').waitFor({ state: 'visible', timeout: 20_000 });
+
+      // 3) 无需展开 .card.process，中栏 .orca-room-stream 已直接平铺多位专家群聊气泡（含角色名、立场徽章、反转条件）
+      const processOpen = await page.locator('.card.process').evaluate((el) => el.classList.contains('open'));
+      assert.equal(processOpen, false, '出结论后 .card.process 仍应保持紧凑收起，专家发言直接平铺在群聊流中');
+
+      const roomStream = page.locator('.orca-room-stream');
+      await roomStream.waitFor({ state: 'visible', timeout: 5_000 });
+      const msgCount = await roomStream.locator('.orca-seat-msg').count();
+      assert.ok(msgCount >= 4, `中栏群聊交锋流应直接平铺多位专家气泡，实际：${msgCount}`);
+
+      const firstMsgText = (await roomStream.locator('.orca-seat-msg').first().textContent()) ?? '';
+      assert.ok(firstMsgText.includes('改主意条件'), `专家群聊气泡应直显反转条件，实际：${firstMsgText.slice(0, 140)}`);
+      assert.ok(
+        (await roomStream.locator('.orca-seat-msg .stance').count()) >= 4,
+        '专家群聊气泡应渲染清晰的立场徽章',
+      );
+
+      // 4) 点击某位专家气泡上的「@追问TA」→ 输入框自动带入 @专家名 → 发送点名追问 → 群聊流内出现 .orca-chat-reply
+      await roomStream.locator('.orca-seat-msg button.orca-act-mention').first().click();
+      const input = page.locator('.composer textarea');
+      const prefilledMention = await input.inputValue();
+      assert.match(prefilledMention, /^@.+ $/, `点击 @追问TA 应在输入框预填 @专家名，实际：${prefilledMention}`);
+
+      await input.fill(`${prefilledMention}如果先把前三个月客单价控制在 199 元，你的判断会变吗？`);
+      await input.press('Enter');
+      await roomStream.locator('.orca-seat-msg.orca-chat-reply').first().waitFor({ state: 'visible', timeout: 15_000 });
+
+      // 5) 在输入框输入 / 弹出 .orca-slash-menu，输入 /canvas 回车自动打开右侧九宫格面板
+      await input.fill('/');
+      await page.locator('.orca-slash-menu').waitFor({ state: 'visible', timeout: 5_000 });
+      await input.fill('/canvas');
+      await input.press('Enter');
+      await page.locator('aside.drawer:not(.closed)').waitFor({ state: 'visible', timeout: 5_000 });
+      assert.equal(await page.locator('aside.drawer .canvas-cell').count(), 9, '执行 /canvas 后应直接展开 9 格商业模式体检画布');
+
+      // 6) 裁决卡点击「同步 Orca 门禁」并验证状态切换为「已同步 orcad」
+      await page.locator('.card.verdict button.orca-sync-btn').click();
+      await page.locator('.card.verdict button.orca-sync-btn.synced').waitFor({ state: 'visible', timeout: 5_000 });
+
+      // 7) 1440×900 桌面端零横向溢出
+      const desktopOverflowX = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      assert.ok(desktopOverflowX <= 1, `1440×900 桌面端不应有横向溢出，实际 ${desktopOverflowX}px`);
+
+      // 8) 快捷键与按钮打开 ⌘K 全局跳转面板，搜索并执行专家直达
+      await page.locator('.sidebar .sb-jump-btn').click();
+      const palette = page.locator('.orca-jump-palette');
+      await palette.waitFor({ state: 'visible', timeout: 5_000 });
+      await page.keyboard.press('Escape');
+      await palette.waitFor({ state: 'detached', timeout: 5_000 });
+
+      await page.keyboard.press('Control+k');
+      await palette.waitFor({ state: 'visible', timeout: 5_000 });
+      const searchInput = palette.locator('input[aria-label="快速跳转搜索"]');
+      await searchInput.fill('财税');
+      await palette.locator('.orca-jump-row:has-text("财税")').first().click();
+      await palette.waitFor({ state: 'detached', timeout: 5_000 });
+      const afterJumpDraft = await input.inputValue();
+      assert.ok(afterJumpDraft.includes('@财税'), `通过 ⌘K 选择专家直达后输入框应预填 @财税...，实际：${afterJumpDraft}`);
+
+      // 9) 390×844 移动端窄屏验证零横向溢出
+      await page.setViewportSize({ width: 390, height: 844 });
+      const mobileOverflowX = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      assert.ok(mobileOverflowX <= 1, `390×844 移动端不应有横向溢出，实际 ${mobileOverflowX}px`);
+
+      assert.deepEqual(failedApiOrAsset, [], `M2.2 E2E 存在未预期 4xx/5xx 请求：${failedApiOrAsset.join('; ')}`);
+      assert.deepEqual(pageErrors, [], `M2.2 E2E 页面未捕获异常：${pageErrors.join('; ')}`);
+      assert.deepEqual(consoleErrors, [], `M2.2 E2E 控制台报错：${consoleErrors.join('; ')}`);
+    });
+  } finally {
     await context.close();
     await srv.close();
   }

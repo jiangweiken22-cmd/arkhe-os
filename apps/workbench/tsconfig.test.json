@@ -26,6 +26,8 @@
     "src/m19Helpers.ts",
     "src/m19Helpers.test.ts",
     "src/bmcCanvas.ts",
-    "src/bmcCanvas.test.ts"
+    "src/bmcCanvas.test.ts",
+    "src/orcaWorkbench.ts",
+    "src/orcaWorkbench.test.ts"
   ]
 }

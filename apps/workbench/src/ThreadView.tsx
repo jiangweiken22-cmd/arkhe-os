@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 import {
   isGuestSeat,
   type AudienceDraft,
@@ -15,10 +15,12 @@ import {
 import type { ProcessItem, StopLossItem, Thread } from './thread';
 import type {
   ChallengeRecord,
+  ChatRoomReplyRecord,
   ExtendedGuideTurn,
   ExtendedSessionSnapshot,
   GroundingBrief,
   MatchedFramework,
+  OrcadSessionLink,
   ReferenceCase,
 } from './m18Types';
 import { copy } from './shellCopy';
@@ -26,6 +28,7 @@ import { formatCny } from './format';
 import { formatModelBadge } from './m19Helpers';
 import { AudienceChip } from './AudienceChip';
 import { GuideCard, StreamingGuideCard } from './GuideCard';
+import { OrcaGroupStream } from './OrcaGroupStream';
 import { ProcessCard } from './ProcessCard';
 import { SEAT_PRESETS, type GuestDraft, type SeatPreset } from './SeatsConfigPanel';
 import { VerdictCard } from './VerdictCard';
@@ -78,6 +81,12 @@ export interface ThreadViewProps {
   challenges?: Readonly<Record<string, ChallengeRecord[]>>;
   challengingId?: string | null;
   onChallenge?(utterance: SeatUtterance<SeatId>, question: string, newEvidence: string): Promise<ChallengeRecord | null>;
+  chatReplies?: readonly ChatRoomReplyRecord[];
+  chatStreams?: Readonly<Partial<Record<SeatId, string>>>;
+  onMentionSeat?(seatDisplayName: string): void;
+  orcadLink?: OrcadSessionLink | null;
+  syncingOrcad?: boolean;
+  onSyncOrcad?(): void;
   onConfirmStopLoss(amount: number): void;
   onQuickOwner(): void;
   onRestart(): void;
@@ -133,6 +142,12 @@ export function ThreadView({
   challenges,
   challengingId,
   onChallenge,
+  chatReplies = [],
+  chatStreams = {},
+  onMentionSeat,
+  orcadLink = null,
+  syncingOrcad = false,
+  onSyncOrcad,
   onConfirmStopLoss,
   onQuickOwner,
   onRestart,
@@ -326,15 +341,29 @@ export function ThreadView({
             );
           case 'process':
             return (
-              <ProcessCard
-                key={item.id}
-                item={item}
-                seats={seats}
-                isOfflineReplay={isOfflineReplay}
-                elapsedMs={elapsedMs}
-                selectedUtteranceId={selectedUtteranceId}
-                onSelect={onOpenSeat}
-              />
+              <Fragment key={item.id}>
+                <ProcessCard
+                  item={item}
+                  seats={seats}
+                  isOfflineReplay={isOfflineReplay}
+                  elapsedMs={elapsedMs}
+                  selectedUtteranceId={selectedUtteranceId}
+                  onSelect={onOpenSeat}
+                />
+                <OrcaGroupStream
+                  process={item}
+                  seats={seats}
+                  isOfflineReplay={isOfflineReplay}
+                  chatReplies={chatReplies}
+                  chatStreams={chatStreams}
+                  selectedUtteranceId={selectedUtteranceId}
+                  onMentionSeat={(name) => onMentionSeat?.(name)}
+                  onOpenSeat={onOpenSeat}
+                  onOpenSeatsDrawer={onOpenSeatsDrawer}
+                  onFork={onFork}
+                  onExcerpt={onExcerpt}
+                />
+              </Fragment>
             );
           case 'verdict':
             return (
@@ -357,12 +386,32 @@ export function ThreadView({
                 onRerun={onRerun}
                 onExport={onExport}
                 exporting={exporting}
+                orcadLink={orcadLink}
+                syncingOrcad={syncingOrcad}
+                onSyncOrcad={onSyncOrcad}
               />
             );
           default:
             return null;
         }
       })}
+
+      {/* 开辩前（如开放引导期）用户发起了 @专家 点名互动时，直接展示群聊互动气泡 */}
+      {!hasProcess && (chatReplies.length > 0 || Object.keys(chatStreams).length > 0) && (
+        <OrcaGroupStream
+          process={null}
+          seats={seats}
+          isOfflineReplay={isOfflineReplay}
+          chatReplies={chatReplies}
+          chatStreams={chatStreams}
+          selectedUtteranceId={selectedUtteranceId}
+          onMentionSeat={(name) => onMentionSeat?.(name)}
+          onOpenSeat={onOpenSeat}
+          onOpenSeatsDrawer={onOpenSeatsDrawer}
+          onFork={onFork}
+          onExcerpt={onExcerpt}
+        />
+      )}
 
       {/* 开放式分诊 / 追问流式生成预览卡（实时渲染 guide.delta） */}
       {(waitingFirstGuide || (isOpenInquiry && guideStreamText.length > 0 && !hasProcess)) && (
