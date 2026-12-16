@@ -17,6 +17,7 @@ import { formatVerdictMarkdown } from './format.js';
 const repoRoot = fileURLToPath(new URL('../../..', import.meta.url));
 const mcpEntry = fileURLToPath(new URL('./index.js', import.meta.url));
 const goldenGo: CaseFixture = JSON.parse(readFileSync(join(repoRoot, 'fixtures/golden/golden-01-go.json'), 'utf8'));
+const m19Equity: CaseFixture = JSON.parse(readFileSync(join(repoRoot, 'fixtures/m19/m19-equity-open.json'), 'utf8'));
 
 function getText(res: Awaited<ReturnType<Client['callTool']>>): string {
   const content = res.content as Array<{ type: string; text?: string }>;
@@ -96,8 +97,10 @@ test('MCP stdio：工具说明防宿主代答 + start_decision → 5 次 answer 
       assert.match(desc, /责任人/);
     }
 
-    // 2) start_decision 立即返回会话 id 与第 1/5 问，且会话 source 记为 mcp
-    const startedText = getText(await h.client.callTool({ name: 'start_decision', arguments: { idea: goldenGo.idea } }));
+    // 2) start_decision（显式 business_pitch）立即返回会话 id 与第 1/5 问，且会话 source 记为 mcp
+    const startedText = getText(
+      await h.client.callTool({ name: 'start_decision', arguments: { idea: goldenGo.idea, mode: 'business_pitch' } }),
+    );
     const idMatch = /会话已创建：([\w-]+)/.exec(startedText);
     assert.ok(idMatch, `未返回会话 id：${startedText}`);
     const id = idMatch[1];
@@ -171,7 +174,9 @@ test('MCP stdio：工具说明防宿主代答 + start_decision → 5 次 answer 
 test('MCP stdio：第 5 问抽到金额后支持用户回复“确认”，以及无效责任人拦截重试', async () => {
   const h = await bootHarness(new CassetteChannel(goldenGo));
   try {
-    const started = getText(await h.client.callTool({ name: 'start_decision', arguments: { idea: goldenGo.idea } }));
+    const started = getText(
+      await h.client.callTool({ name: 'start_decision', arguments: { idea: goldenGo.idea, mode: 'business_pitch' } }),
+    );
     const id = /会话已创建：([\w-]+)/.exec(started)![1];
 
     for (let i = 0; i < 4; i++) {
@@ -196,6 +201,74 @@ test('MCP stdio：第 5 问抽到金额后支持用户回复“确认”，以�
     // 换有效责任人后自动开跑
     const okOwner = getText(await h.client.callTool({ name: 'answer', arguments: { id, text: goldenGo.owner } }));
     assert.match(okOwner, /已启动 9 位成员推演/);
+  } finally {
+    await h.close();
+  }
+});
+
+test('MCP stdio：默认 open_inquiry 开放提问动态引导 → 连续 2 次无关触发自动开跑 → 轮询 get_result 拿到含决策地图的 Markdown 裁决卡', async () => {
+  const h = await bootHarness(new CassetteChannel(m19Equity));
+  try {
+    // 1) 不传 mode 调用 start_decision：默认进入 open_inquiry，返回 preliminaryTake、blindSpots 与单题追问（无 第 1/5 问）
+    const startedText = getText(
+      await h.client.callTool({ name: 'start_decision', arguments: { idea: m19Equity.idea } }),
+    );
+    const idMatch = /会话已创建：([\w-]+)/.exec(startedText);
+    assert.ok(idMatch, `未返回会话 id：${startedText}`);
+    const id = idMatch[1];
+
+    assert.ok(!startedText.includes('第 1/5 问'), `默认 open_inquiry 不应输出第 1/5 问：${startedText}`);
+    assert.match(startedText, /复述：/);
+    assert.match(startedText, /初步看法：.*把分钱方式收拢成/);
+    assert.match(startedText, /关键盲点：/);
+    assert.match(startedText, /利润分成/);
+    assert.match(startedText, /股份与分红权分开/);
+    assert.match(startedText, /还差要素/);
+    assert.match(startedText, /当前追问：.*全职投入这个项目/);
+    assert.match(startedText, /快捷选项：.*全部全职/);
+    assert.match(startedText, new RegExp(`网页页面：${h.baseUrl}/#s=${id}`));
+
+    const snapRes = await fetch(`${h.baseUrl}/api/sessions/${id}`, { headers: { 'x-arkhe-token': h.token } });
+    const snap = (await snapRes.json()) as { mode: string; source: string };
+    assert.equal(snap.mode, 'open_inquiry');
+    assert.equal(snap.source, 'mcp');
+
+    // 2) 第 1 次回复“你的问题和我的问题无关”：返回诊断、还差要素轻提示与下一条单题追问，不提前开跑
+    const skip1 = getText(
+      await h.client.callTool({ name: 'answer', arguments: { id, text: '你的问题和我的问题无关' } }),
+    );
+    assert.match(skip1, /明白，这个问题不适用/);
+    assert.match(skip1, /还差要素/);
+    assert.match(skip1, /当前追问：/);
+    assert.match(skip1, /快捷选项：/);
+    assert.ok(!skip1.includes('回答太短'));
+    assert.ok(!skip1.includes('已启动'));
+
+    // 3) 第 2 次回复“你的问题和我的问题无关”：触发自动开跑并返回动态席位推演提示 + get_result 轮询指引
+    const skip2 = getText(
+      await h.client.callTool({ name: 'answer', arguments: { id, text: '你的问题和我的问题无关' } }),
+    );
+    assert.match(skip2, /已启动 .*动态席位推演/);
+    assert.match(skip2, /get_result\(id\)/);
+    assert.match(skip2, new RegExp(`网页页面：${h.baseUrl}/#s=${id}`));
+    assert.ok(!skip2.includes('回答太短'));
+
+    // 4) 轮询 get_result 拿到含决策分歧地图的 Markdown 裁决卡
+    let finalMd = '';
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline) {
+      finalMd = getText(await h.client.callTool({ name: 'get_result', arguments: { id } }));
+      if (finalMd.includes('# 源策裁决卡')) break;
+      await new Promise((r) => setTimeout(r, 30));
+    }
+
+    assert.match(finalMd, /# 源策裁决卡/);
+    assert.match(finalMd, /本卡由对话助手整理/);
+    assert.match(finalMd, /## 核心理由/);
+    assert.match(finalMd, /## 决策分歧地图/);
+    assert.match(finalMd, /```mermaid/);
+    assert.match(finalMd, /flowchart TD/);
+    assert.match(finalMd, new RegExp(`完整过程与审计记录：${h.baseUrl}/#s=${id}`));
   } finally {
     await h.close();
   }

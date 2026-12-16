@@ -1,7 +1,15 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { Edition, Locale, SessionSource, SessionState } from '@arkhe/shared-contracts';
+import type {
+  Edition,
+  GuideTurn,
+  Locale,
+  SeatSpec,
+  SessionMode,
+  SessionSource,
+  SessionState,
+} from '@arkhe/shared-contracts';
 import type { EventRecord, SessionSnapshot } from './format.js';
 
 export interface ArkheClientConfig {
@@ -66,17 +74,33 @@ export class ArkheHttpClient {
     edition?: Edition;
     locale?: Locale;
     source?: SessionSource;
-  }): Promise<{ id: string; state: SessionState; source: SessionSource }> {
+    mode?: SessionMode;
+  }): Promise<{
+    id: string;
+    state: SessionState;
+    source: SessionSource;
+    mode?: SessionMode;
+    seats?: SeatSpec[];
+    guide?: GuideTurn[];
+  }> {
     return this.req('POST', '/api/sessions', {
       edition: body.edition ?? 'executive',
       locale: body.locale ?? 'zh-CN',
       idea: body.idea,
       source: body.source ?? 'mcp',
+      mode: body.mode ?? 'open_inquiry',
     });
   }
 
   getSession(id: string): Promise<SessionSnapshot> {
     return this.req('GET', `/api/sessions/${encodeURIComponent(id)}`);
+  }
+
+  guide(
+    id: string,
+    body: { message: string },
+  ): Promise<{ turn: GuideTurn; guide: GuideTurn[]; seats?: SeatSpec[]; autoStarted: boolean }> {
+    return this.req('POST', `/api/sessions/${encodeURIComponent(id)}/guide`, body);
   }
 
   grill(id: string, body: { answer?: string; stopLossCny?: number; owner?: string }): Promise<SessionSnapshot['grill']> {

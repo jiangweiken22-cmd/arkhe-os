@@ -3,10 +3,12 @@ import {
   verdictDisplayName,
   type AuditReport,
   type Edition,
+  type GuideTurn,
   type Locale,
   type SeatId,
   type SeatSpec,
   type ServerEvent,
+  type SessionMode,
   type SessionSource,
   type SessionState,
   type VerdictOrder,
@@ -19,6 +21,8 @@ export interface SessionSnapshot {
   edition: Edition;
   locale: Locale;
   idea: string;
+  mode?: SessionMode;
+  guide?: GuideTurn[];
   questions: string[];
   answers: string[];
   stopLossCny: number;
@@ -139,9 +143,82 @@ export function sessionLink(baseUrl: string, id: string): string {
   return `${baseUrl.replace(/\/+$/, '')}/#s=${encodeURIComponent(id)}`;
 }
 
+function appendNextQuestionLines(lines: string[], turn: GuideTurn | undefined): void {
+  const nq = turn?.nextQuestion;
+  if (!nq) return;
+  lines.push(`当前追问：${nq.question}`);
+  if (nq.whyItMatters?.trim()) {
+    lines.push(`为什么问这题：${nq.whyItMatters.trim()}`);
+  }
+  if (nq.quickOptions?.length) {
+    lines.push(`快捷选项：${nq.quickOptions.map((opt, idx) => `${idx + 1}. ${opt}`).join(' ｜ ')}`);
+  }
+}
+
+export function formatOpenInquiryStart(snap: SessionSnapshot, baseUrl: string): string {
+  const turn = snap.guide?.at(-1);
+  const lines: string[] = [`会话已创建：${snap.id}`];
+
+  if (turn?.restated?.trim()) {
+    lines.push(`复述：${turn.restated.trim()}`);
+  }
+  const take = turn?.preliminaryTake?.trim() || turn?.diagnosis?.trim();
+  if (take) {
+    lines.push(`初步看法：${take}`);
+  }
+  if (turn?.blindSpots?.length) {
+    lines.push('关键盲点：');
+    for (const spot of turn.blindSpots) {
+      lines.push(`- ${spot}`);
+    }
+  }
+  if (turn?.missing?.length) {
+    lines.push(`还差要素（轻提示）：${turn.missing.join('；')}`);
+  }
+  appendNextQuestionLines(lines, turn);
+  lines.push(
+    '（宿主：把上面的看法与追问原样转给用户，拿到用户原话后再调用 answer(id, text)，不得代答或改写；若用户表示“直接开始”或“立即开跑”，直接传给 answer(id, text) 即可立即开跑。）',
+  );
+  lines.push(`网页页面：${sessionLink(baseUrl, snap.id)}`);
+  return lines.join('\n');
+}
+
+export function formatOpenInquiryFollowUp(
+  snap: SessionSnapshot,
+  turn: GuideTurn | undefined,
+  baseUrl: string,
+): string {
+  const lines: string[] = [];
+  if (turn?.diagnosis?.trim()) {
+    lines.push(`总管诊断：${turn.diagnosis.trim()}`);
+  }
+  if (turn?.missing?.length) {
+    lines.push(`还差要素（轻提示）：${turn.missing.join('；')}`);
+  }
+  appendNextQuestionLines(lines, turn);
+  if (!turn?.nextQuestion) {
+    lines.push('可继续补充背景，或回复“直接开始”立即启动动态席位推演。');
+  }
+  lines.push(
+    '（宿主：把上面的追问原样转给用户，拿到用户原话后再调用 answer(id, text)，不得代答或改写；若用户表示“直接开始”或“立即开跑”，直接传给 answer(id, text) 即可立即开跑。）',
+  );
+  lines.push(`网页页面：${sessionLink(baseUrl, snap.id)}`);
+  return lines.join('\n');
+}
+
 export function formatProgress(snap: SessionSnapshot, records: readonly EventRecord[], baseUrl: string): string {
   const link = sessionLink(baseUrl, snap.id);
   if (snap.state === 'grilling') {
+    if (snap.mode === 'open_inquiry') {
+      const latest = snap.guide?.at(-1);
+      return [
+        `状态：开放提问动态引导中（第 ${snap.guide?.length ?? 0} 轮）`,
+        latest?.nextQuestion
+          ? `当前追问：${latest.nextQuestion.question}`
+          : '可补充说明或回复“直接开始”立即启动动态席位推演。',
+        `完整页面：${link}`,
+      ].join('\n');
+    }
     return [
       `状态：了解情况中（已回答 ${snap.answers.length}/5 问，信息完整度 ${Math.round(snap.grill.clarity * 100)}%）`,
       snap.grill.nextQuestion ? `当前问题：${snap.grill.nextQuestion}` : '请继续确认最多能亏多少钱以及由谁来负责。',

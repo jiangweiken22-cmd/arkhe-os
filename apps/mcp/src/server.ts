@@ -1,9 +1,18 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import type { ArkheHttpClient } from './client.js';
-import { extractStopLoss, formatCny, formatProgress, formatVerdictMarkdown, sessionLink } from './format.js';
+import {
+  extractStopLoss,
+  formatCny,
+  formatOpenInquiryFollowUp,
+  formatOpenInquiryStart,
+  formatProgress,
+  formatVerdictMarkdown,
+  sessionLink,
+} from './format.js';
 
 const CONFIRM_YES_RE = /^(?:对|对的|是的|是|确认|确定|好|好的|没问题|可以|ok|okay|yes|y|confirm)$/i;
+const START_NOW_RE = /(?:直接开始|立即开跑|直接开辩|直接推演|跳过追问|现在开始|先开辩|^(?:开始|开跑|开辩|start|run)[!！。.\s]*$)/i;
 
 function textResult(text: string) {
   return { content: [{ type: 'text' as const, text }] };
@@ -17,15 +26,23 @@ export function createArkheMcpServer(client: ArkheHttpClient): McpServer {
 
   server.tool(
     'start_decision',
-    '发起一个新的源策（ArkheOS）多席位决策推演会话，立即返回会话 id 与第 1/5 问（不阻塞等待推演）。重要约束：后续调用 answer 时，回答必须是用户原话，宿主不得代答或改写；止损线和责任人必须由用户明确确认。',
+    '发起一个新的源策（ArkheOS）多席位决策推演会话（默认 open_inquiry 开放提问动态引导，立即返回复述、初步看法、盲点与单题追问；也可指定 business_pitch 走 5 问流程，不阻塞等待推演）。重要约束：后续调用 answer 时，回答必须是用户原话，宿主不得代答或改写；business_pitch 下的止损线和责任人必须由用户明确确认。',
     {
-      idea: z.string().min(1).describe('用户要评估的原始点子或商业决策（必须为用户原话）'),
+      idea: z.string().min(1).describe('用户要评估的原始点子、难题或商业决策（必须为用户原话）'),
+      mode: z
+        .enum(['open_inquiry', 'business_pitch'])
+        .optional()
+        .describe('引导模式：open_inquiry（默认，开放提问动态引导与初步看法）或 business_pitch（传统商业企划 5 问）'),
       edition: z.enum(['executive', 'spark']).optional().describe('版本：executive（成人版，默认）或 spark（少年版）'),
       locale: z.enum(['zh-CN', 'zh-TW', 'en-US']).optional().describe('语言：默认 zh-CN'),
     },
-    async ({ idea, edition, locale }) => {
-      const created = await client.createSession({ idea, edition, locale, source: 'mcp' });
+    async ({ idea, mode, edition, locale }) => {
+      const resolvedMode = mode ?? 'open_inquiry';
+      const created = await client.createSession({ idea, mode: resolvedMode, edition, locale, source: 'mcp' });
       const snap = await client.getSession(created.id);
+      if ((snap.mode ?? resolvedMode) === 'open_inquiry') {
+        return textResult(formatOpenInquiryStart(snap, client.baseUrl));
+      }
       const q1 = snap.questions[0] ?? snap.grill.nextQuestion ?? '';
       return textResult(
         [
@@ -40,10 +57,10 @@ export function createArkheMcpServer(client: ArkheHttpClient): McpServer {
 
   server.tool(
     'answer',
-    '提交用户对当前追问或确认项的回答，立即返回下一问、待确认的止损线/责任人，或在条件全部满足时自动启动推演并立即返回。重要约束：text 必须是用户原话，宿主不得代答或改写；止损线和责任人必须由用户明确确认。',
+    '提交用户对当前追问或确认项的回答：open_inquiry 模式下继续动态单题引导或在用户说“直接开始”/触发自动开跑时立即启动动态席位推演；business_pitch 模式下返回下一问、待确认的止损线/责任人或在条件满足时启动推演。重要约束：text 必须是用户原话，宿主不得代答或改写；止损线和责任人必须由用户明确确认。',
     {
       id: z.string().min(1).describe('start_decision 返回的会话 id'),
-      text: z.string().min(1).describe('用户的原话回答，或用户明确确认的止损线金额 / 责任人姓名'),
+      text: z.string().min(1).describe('用户的原话回答，或“直接开始”指令，或用户明确确认的止损线金额 / 责任人姓名'),
     },
     async ({ id, text }) => {
       const raw = text.trim();
@@ -52,6 +69,29 @@ export function createArkheMcpServer(client: ArkheHttpClient): McpServer {
       if (snap.state !== 'grilling') {
         const events = await client.getEvents(id);
         return textResult(formatProgress(snap, events, client.baseUrl));
+      }
+
+      if (snap.mode === 'open_inquiry') {
+        const guideRes = await client.guide(id, { message: raw });
+        snap = await client.getSession(id);
+        if (snap.state === 'grilling' && START_NOW_RE.test(raw)) {
+          await client.run(id);
+          snap = await client.getSession(id);
+        }
+        const latestTurn = guideRes.turn ?? snap.guide?.at(-1);
+        if (guideRes.autoStarted || snap.state !== 'grilling') {
+          const seatCount = snap.seats?.length ?? guideRes.seats?.length ?? 0;
+          const seatLabel = seatCount > 0 ? `${seatCount} 位动态席位` : '动态席位';
+          const lines = [
+            latestTurn?.diagnosis?.trim() ? `总管说明：${latestTurn.diagnosis.trim()}` : '',
+            `已启动 ${seatLabel}推演。`,
+            latestTurn?.premiseGaps?.length ? `已记为前提缺口：${latestTurn.premiseGaps.join('；')}` : '',
+            '（宿主：本工具已立即返回，请稍后轮询 get_result(id) 获取最新进度或最终裁决卡。）',
+            `网页页面：${sessionLink(client.baseUrl, id)}`,
+          ].filter(Boolean);
+          return textResult(lines.join('\n'));
+        }
+        return textResult(formatOpenInquiryFollowUp(snap, latestTurn, client.baseUrl));
       }
 
       // 阶段 1：5 道 Grill 追问
