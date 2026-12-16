@@ -385,3 +385,44 @@ test('MCP stdio M2.1：start_decision 展示经管框架/案例/补数提示 + g
     await h.close();
   }
 });
+
+test('MCP stdio M2.2：orcad_status 与 ask_advisor 工具端到端闭环', async () => {
+  const h = await bootHarness(new CassetteChannel(m19Equity));
+  try {
+    // 1) 工具列表应暴露 orcad_status 与 ask_advisor
+    const { tools } = await h.client.listTools();
+    const names = new Set(tools.map((t) => t.name));
+    assert.ok(names.has('orcad_status'), '应暴露 orcad_status MCP 工具');
+    assert.ok(names.has('ask_advisor'), '应暴露 ask_advisor MCP 工具');
+
+    // 2) 调用 orcad_status 查看运行时与通道健康度（Cassette 回放态毫秒级返回）
+    const orcadText = getText(await h.client.callTool({ name: 'orcad_status', arguments: {} }));
+    assert.match(orcadText, /# 源策 orcad 运行时与多模型通道状态/);
+    assert.match(orcadText, /离线回放态/);
+    assert.match(orcadText, /claude-cli/);
+
+    // 3) 创建会话并调用 ask_advisor 直接 @点名 财税与法务专家发言
+    const startedText = getText(
+      await h.client.callTool({ name: 'start_decision', arguments: { idea: m19Equity.idea } }),
+    );
+    const id = /会话已创建：([\w-]+)/.exec(startedText)![1];
+
+    const advisorText = getText(
+      await h.client.callTool({
+        name: 'ask_advisor',
+        arguments: {
+          id,
+          message: '@财税 @法务 四年成熟期与回购条款有哪些必须提前写死的红线？',
+        },
+      }),
+    );
+    assert.match(advisorText, /# 源策专家群聊实时回复/);
+    assert.match(advisorText, /财税合规官（`cpa`）/);
+    assert.match(advisorText, /法务与知识产权（`legal_ip`）/);
+    assert.match(advisorText, /核心判断/);
+    assert.match(advisorText, /改判条件/);
+    assert.match(advisorText, new RegExp(`网页页面：${h.baseUrl}/#s=${id}`));
+  } finally {
+    await h.close();
+  }
+});

@@ -8,6 +8,10 @@ import {
   type RuntimeChannelInfo, type SeatCallRequest, type SeatCallResult, type SeatChannel, type SeatId, type SeatModelId, type Verdict,
 } from '@arkhe/shared-contracts';
 import { validateSeatModelBinding } from '@arkhe/core-engine';
+import { ChannelError } from './errors.js';
+
+export { ChannelError } from './errors.js';
+export * from './orcad.js';
 
 /** docs/M1_SEAT_REPLY.md §3 */
 export interface CaseFixture {
@@ -16,14 +20,6 @@ export interface CaseFixture {
   expect: { verdict: Verdict; rounds: 1 | 2; minRewrites?: number; minFailedGates?: number; suspended?: boolean };
   replies: Record<string, string>;
   failChannels?: Record<string, 'timeout' | 'exit'>;
-}
-
-/** 通道故障（超时 / 非零退出）。只有它计入熔断；门禁失败不经过本包。 */
-export class ChannelError extends Error {
-  constructor(readonly kind: 'timeout' | 'exit', message: string = kind) {
-    super(message);
-    this.name = 'ChannelError';
-  }
 }
 
 const elapsed = (t0: number) => Math.round(performance.now() - t0);
@@ -140,6 +136,20 @@ export class CassetteChannel implements SeatChannel {
   constructor(private fixture: CaseFixture, readonly id: ChannelId = 'claude-cli') {}
 
   async call(req: SeatCallRequest, model: string, _signal: AbortSignal, onDelta?: (t: string) => void): Promise<SeatCallResult> {
+    const isChatMention = req.prompt.includes('【群聊点名发言】');
+    if (isChatMention) {
+      const chatKey = `mention:${req.seat}:${req.attempt}`;
+      const chatFail = this.fixture.failChannels?.[chatKey];
+      if (chatFail) throw new ChannelError(chatFail, `cassette ${chatKey}: ${chatFail}`);
+      const chatText = this.fixture.replies[chatKey];
+      if (chatText !== undefined) {
+        onDelta?.(chatText);
+        return { channel: this.id, model, text: chatText, latencyMs: 0 };
+      }
+      const synth = buildOfflineChatMentionReply(req.seat, req.prompt);
+      onDelta?.(synth);
+      return { channel: this.id, model, text: synth, latencyMs: 0 };
+    }
     const isRebuttal = req.prompt.includes('【用户点名追问】');
     if (isRebuttal) {
       const rebKey = `rebuttal:${req.seat}:${req.attempt}`;
@@ -258,6 +268,37 @@ function buildOfflineFocusGroupReply(prompt: string): string {
     transcript: transcript.length ? transcript : [{ personaId: 'p-1', role: 'skeptic', quote: '替代品够用，先观望真实口碑' }],
     postUpper,
     topObjection: '品质与售后稳定性尚未验证',
+  });
+}
+
+/** 夹具/离线模式下针对群聊点名发言的确定性回包：有数字新证据时可转 conditional/support，否则维持原立场。 */
+function buildOfflineChatMentionReply(seat: SeatId, prompt: string): string {
+  const stanceMatch = /原立场：(support|oppose|conditional)/.exec(prompt);
+  const origStance = (stanceMatch?.[1] as 'support' | 'oppose' | 'conditional') ?? 'conditional';
+  const vetoMatch = /原否决权：是（规则：([^）]+)）/.exec(prompt);
+  const flipMatch = /原改判条件：([^\n]+)/.exec(prompt);
+  const newEvMatch = /【新增事实证据】\n([\s\S]*?)(?:\n【|$)/.exec(prompt);
+  const userMsgMatch = /【用户本条发言】\n([\s\S]*?)(?:\n【|$)/.exec(prompt);
+  const newEv = newEvMatch?.[1]?.trim();
+  const userMsg = userMsgMatch?.[1]?.trim() ?? '';
+  const evidenceCandidate = newEv || userMsg;
+  const flipCondition = flipMatch?.[1]?.trim() || '需补充可核验的真实回款、合同或实测数字才会改判';
+  if (evidenceCandidate && evidenceCandidate.length >= 12 && /\d/.test(evidenceCandidate)) {
+    return JSON.stringify({
+      stance: origStance === 'oppose' ? 'conditional' : 'support',
+      claim: `${seat} 收到群聊补充数据并核验：基于新数字证据，调整为${origStance === 'oppose' ? '有条件推进' : '支持推进'}。`,
+      evidence: [`已核验群聊新证据：${evidenceCandidate.slice(0, 120)}`],
+      flipCondition,
+      confidence: 0.78,
+    });
+  }
+  return JSON.stringify({
+    stance: origStance,
+    claim: `${seat} 群聊回应：当前发言未提供新的可核验数字或实证材料，维持原立场不变。`,
+    evidence: ['本次群聊追问缺少新增可核验数字或合同/回单证据，原风险判断保持有效'],
+    flipCondition,
+    confidence: 0.8,
+    ...(vetoMatch ? { veto: { ruleIds: vetoMatch[1].split(/[,、]/).map((s) => s.trim()).filter(Boolean), reason: '红线证据尚未解除，维持原一票否决' } } : {}),
   });
 }
 
@@ -383,7 +424,13 @@ export class Router {
     private channels: Map<ChannelId, SeatChannel>,
     private bindings: ChannelBinding[],
     private now: () => number = Date.now,
-    private fallbackModels: Partial<Record<ChannelId, string>> = { 'claude-cli': 'claude-opus-5-5', dsh: 'deepseek-account/deepseek-flash' },
+    private fallbackModels: Partial<Record<ChannelId, string>> = {
+      'claude-cli': 'claude-opus-5-5',
+      dsh: 'deepseek-account/deepseek-flash',
+      orcad: 'gemini-4-neon',
+      'gemini-web': 'gemini-carbon-max',
+      'minimax-api': 'minimax-m4',
+    },
     /** 用户自选模型；有选择的席位按「主模型 → 备用模型」走各自的通道，覆盖 bindings 里的通道和模型。 */
     private seatModels: Partial<Record<SeatId, SeatModelChoice>> = {},
   ) {
@@ -401,6 +448,10 @@ export class Router {
 
   availableChannelIds(): ChannelId[] {
     return [...this.channels.keys()];
+  }
+
+  resolveChannelForModel(m: SeatModelId): ChannelId | undefined {
+    return MODEL_CHANNEL[m] ?? (m === 'gemini-4-neon' && this.channels.has('orcad') ? 'orcad' : undefined);
   }
 
   /** 透明返回每个已注册通道的模型、熔断状态与是否为离线回放（Cassette）。 */
@@ -478,8 +529,10 @@ export class Router {
       ?? (isGuestSeat(req.seat) ? (this.bindings.find((x) => x.role === 'ceo') ?? this.bindings[0]) : undefined);
     if (!b) throw new Error(`no channel binding for seat ${req.seat}`);
     const errors: string[] = [];
+    const resolveModelChannel = (m: SeatModelId): ChannelId | undefined =>
+      MODEL_CHANNEL[m] ?? (m === 'gemini-4-neon' && this.channels.has('orcad') ? 'orcad' : undefined);
     const plan: { id?: ChannelId; model?: string }[] = choice
-      ? [...new Set([choice.primaryModel, choice.fallbackModel])].map((m) => ({ id: MODEL_CHANNEL[m], model: m }))
+      ? [...new Set([choice.primaryModel, choice.fallbackModel])].map((m) => ({ id: resolveModelChannel(m), model: m }))
       : [b.primary, ...b.fallbacks].map((id) => ({ id, model: id === b.primary ? b.model : this.fallbackModels[id] }));
     // 主模型没有通道时（如 gemini-4-neon）没有主通道名，degradedFrom 写主模型名。
     const primary = plan[0].id, from = primary ?? (plan[0].model as SeatModelId);

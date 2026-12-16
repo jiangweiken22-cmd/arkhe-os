@@ -2,15 +2,19 @@ import {
   seatDisplayName,
   verdictDisplayName,
   type AuditReport,
+  type ChatRoomReplyRecord,
   type Edition,
   type GuideTurn,
   type Locale,
+  type OrcadRuntimeStatus,
+  type OrcadSessionLink,
   type SeatId,
   type SeatSpec,
   type ServerEvent,
   type SessionMode,
   type SessionSource,
   type SessionState,
+  type Stance,
   type VerdictOrder,
 } from '@arkhe/shared-contracts';
 
@@ -118,6 +122,8 @@ export interface SessionSnapshot {
   state: SessionState;
   source: SessionSource;
   seats?: SeatSpec[];
+  chatReplies?: ChatRoomReplyRecord<SeatId>[];
+  orcadLink?: OrcadSessionLink | null;
   grill: {
     clarity: number;
     nextQuestion: string | null;
@@ -599,5 +605,86 @@ export function formatVerdictMarkdown(
   lines.push('');
   lines.push(`完整过程与审计记录：${link}`);
 
+  return lines.join('\n');
+}
+
+const STANCE_LABELS: Record<Stance, string> = {
+  support: '支持',
+  oppose: '反对',
+  conditional: '有条件推进',
+};
+
+export function formatOrcadStatusReport(status: OrcadRuntimeStatus): string {
+  const stateLabel = status.state === 'ready'
+    ? '已连接（orcad 在线）'
+    : status.state === 'replay'
+      ? '离线回放态（Cassette Replay）'
+      : '未连接（离线降级）';
+
+  const lines: string[] = [
+    '# 源策 orcad 运行时与多模型通道状态',
+    `- 运行状态：${stateLabel}（reachable=${status.reachable}）`,
+    `- 运行时实例：${status.runtimeId ?? '未分配'} ｜ 应用版本：${status.appVersion ?? '未知'}`,
+    `- Arkhe MCP 注册：${status.arkheMcpRegistered ? '已注册' : '未注册'} ｜ 活跃 Worker：${status.activeWorkersCount}`,
+  ];
+
+  lines.push('');
+  lines.push('## 已注册模型通道');
+  if (status.channels.length === 0) {
+    lines.push('- 暂无已注册通道');
+  } else {
+    for (const ch of status.channels) {
+      lines.push(`- **${ch.id}**：模型 \`${ch.model}\` ｜ 熔断状态 \`${ch.state}\`${ch.isReplay ? '（离线回放）' : '（实时通道）'}`);
+    }
+  }
+
+  if (status.agents.length > 0) {
+    lines.push('');
+    lines.push('## 本机已安装 Orca Agents');
+    for (const a of status.agents) {
+      lines.push(`- ${a.name}（\`${a.id}\`${a.default ? '，默认' : ''}）`);
+    }
+  }
+
+  if (status.bots.length > 0) {
+    lines.push('');
+    lines.push('## Orca Bot 席位');
+    for (const b of status.bots) {
+      lines.push(`- **${b.name}**（\`${b.agent}\`${b.paused ? '，已暂停' : ''}）：${b.roleSummary || '暂无职责简介'}`);
+    }
+  }
+
+  if (status.mcpServers.length > 0) {
+    lines.push('');
+    lines.push(`## 已挂载 MCP 服务（${status.mcpServers.length}）`);
+    lines.push(`- ${status.mcpServers.join('、')}`);
+  }
+
+  return lines.join('\n');
+}
+
+export function formatAdvisorMentionReplies(
+  sessionId: string,
+  replies: readonly ChatRoomReplyRecord<SeatId>[],
+  baseUrl: string,
+): string {
+  const lines: string[] = [
+    `# 源策专家群聊实时回复（会话 ${sessionId}）`,
+  ];
+
+  for (const r of replies) {
+    const sycTag = r.blockedSycophancy ? ' ｜ ⚠️ 反阿谀门禁已拦截无证据改口，维持原立场' : '';
+    lines.push('');
+    lines.push(`## ${r.seatName}（\`${r.seatId}\`）· ${STANCE_LABELS[r.stance] ?? r.stance}${sycTag}`);
+    lines.push(`- **核心判断**：${r.claim}`);
+    if (r.evidence.length > 0) {
+      lines.push(`- **依据**：${r.evidence.join('；')}`);
+    }
+    lines.push(`- **改判条件**：${r.flipCondition}`);
+    lines.push(`- **通道与模型**：\`${r.channel}\` / \`${r.model}\``);
+  }
+
+  lines.push('');
+  lines.push(`网页页面：${sessionLink(baseUrl, sessionId)}`);
   return lines.join('\n');
 }

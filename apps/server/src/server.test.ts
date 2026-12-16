@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import type { AddressInfo } from 'node:net';
 import type { ChannelId, SeatCallRequest, SeatChannel, ServerEvent } from '@arkhe/shared-contracts';
-import { CassetteChannel, ChannelError, Router, type CaseFixture } from '@arkhe/seat-runtime';
+import { CassetteChannel, ChannelError, OrcadRuntimeClient, Router, type CaseFixture } from '@arkhe/seat-runtime';
 import { createApp, DEFAULT_BINDINGS, type AppOptions } from './server.js';
 import { Store } from './store.js';
 
@@ -1628,6 +1628,152 @@ test('P1 并发加固：POST /api/sessions/:id/guide 单会话防重入锁返回
     assert.equal(s.store.get(sid)!.guide.length, 2, 'SQLite 只应写入 1 条新轮次，不得重复写入');
   } finally {
     releaseSecondGuide?.();
+    await s.close();
+  }
+});
+
+test('M2.2：GET /api/orcad/status + POST /api/sessions/:id/mention（@财税解析 / grilling与issued冻结态零触发器报错 / 反阿谀拦截）+ POST /api/sessions/:id/orcad-sync', async () => {
+  const blockedFixture = fixtures.find((x) => x.id === 'golden-05-blocked')!;
+  const tape = new CassetteChannel(blockedFixture);
+
+  let forceSycophanticLegal = false;
+  const testChannel: SeatChannel = {
+    id: 'claude-cli',
+    call: async (req, model, signal, onDelta) => {
+      if (forceSycophanticLegal && req.seat === 'legal_ip' && req.prompt.includes('【群聊点名发言】')) {
+        const badReply = JSON.stringify({
+          stance: 'support',
+          claim: '老板说得对，那我改成全面支持，撤销之前的反对和否决！',
+          evidence: ['老板非常看好这个方向，我同意顺着推进'],
+          flipCondition: '无',
+          confidence: 0.9,
+        });
+        onDelta?.(badReply);
+        return { channel: 'claude-cli', model, text: badReply, latencyMs: 1 };
+      }
+      return tape.call(req, model, signal, onDelta);
+    },
+  };
+
+  // 1) 回放态默认 GET /api/orcad/status 零子进程返回 replay 状态
+  const sReplay = await boot(new CassetteChannel(blockedFixture));
+  try {
+    const stReplay = await sReplay.api('GET', '/api/orcad/status');
+    assert.equal(stReplay.status, 200);
+    assert.equal(stReplay.body.state, 'replay');
+    assert.equal(stReplay.body.reachable, false);
+    assert.ok(Array.isArray(stReplay.body.channels));
+  } finally {
+    await sReplay.close();
+  }
+
+  // 2) 注入模拟 orcadClient 测试实时状态、群聊 @点名（grilling + issued 冻结态）、反滑跪硬拦截与 orcad-sync 闭环
+  const mockOrcad = new OrcadRuntimeClient({
+    execOrca: async (args) => {
+      if (args[0] === 'status') {
+        return { code: 0, stdout: JSON.stringify({ reachable: true, runtimeId: 'rt-m22-test', appVersion: '1.4.301' }), stderr: '' };
+      }
+      if (args[0] === 'agent' && args[1] === 'installed') {
+        return { code: 0, stdout: JSON.stringify({ agents: [{ id: 'antigravity', name: 'Antigravity', default: true }] }), stderr: '' };
+      }
+      if (args[0] === 'bot' && args[1] === 'list') {
+        return { code: 0, stdout: '• Chief (claude)\n  For: Lead review\n', stderr: '' };
+      }
+      if (args[0] === 'mcp' && args[1] === 'list') {
+        return { code: 0, stdout: JSON.stringify({ servers: ['arkhe-os'] }), stderr: '' };
+      }
+      if (args[0] === 'bot' && args[1] === 'tools') {
+        return { code: 0, stdout: '- arkhe-os', stderr: '' };
+      }
+      if (args[0] === 'orchestration' && args[1] === 'worker-list') {
+        return { code: 0, stdout: JSON.stringify({ workers: [{ id: 'w1', state: 'working' }] }), stderr: '' };
+      }
+      if (args[0] === 'orchestration' && args[1] === 'run-create') {
+        return { code: 0, stdout: JSON.stringify({ runId: 'run_m22_1' }), stderr: '' };
+      }
+      if (args[0] === 'orchestration' && args[1] === 'task-create') {
+        return { code: 0, stdout: JSON.stringify({ taskId: 'task_m22_1' }), stderr: '' };
+      }
+      if (args[0] === 'orchestration' && args[1] === 'gate-create') {
+        return { code: 0, stdout: JSON.stringify({ gateId: 'gate_m22_1' }), stderr: '' };
+      }
+      if (args[0] === 'orchestration' && args[1] === 'gate-resolve') {
+        return { code: 0, stdout: JSON.stringify({ resolved: true }), stderr: '' };
+      }
+      return { code: 1, stdout: '', stderr: 'unsupported' };
+    },
+  });
+
+  const s = await boot(testChannel, new Store(':memory:'), { orcadClient: mockOrcad });
+  try {
+    // 2.1 GET /api/orcad/status 返回 ready 态与集群摘要
+    const statusRes = await s.api('GET', '/api/orcad/status');
+    assert.equal(statusRes.status, 200, JSON.stringify(statusRes.body));
+    assert.equal(statusRes.body.state, 'ready');
+    assert.equal(statusRes.body.reachable, true);
+    assert.equal(statusRes.body.runtimeId, 'rt-m22-test');
+    assert.equal(statusRes.body.arkheMcpRegistered, true);
+    assert.equal(statusRes.body.activeWorkersCount, 1);
+
+    // 2.2 grilling 阶段使用中文 @财税 点名（独立会话，验证中文角色名自动解析与 humanNotes 落库）
+    const sidGrill = await s.open(blockedFixture);
+    const grillMention = await s.api('POST', `/api/sessions/${sidGrill}/mention`, {
+      message: '@财税 进项票如果走小规模纳税人会有什么税务隐患？',
+      author: '创始人',
+    });
+    assert.equal(grillMention.status, 200, JSON.stringify(grillMention.body));
+    assert.equal(grillMention.body.replies.length, 1);
+    assert.equal(grillMention.body.replies[0].seatId, 'cpa');
+    assert.equal(grillMention.body.replies[0].seatName, '财税合规官');
+    assert.equal(grillMention.body.userNote.author, '创始人');
+    assert.equal(s.store.getHumanNotes(sidGrill).length, 1);
+
+    // 2.3 运行完整推演至 issued 冻结态（golden-05-blocked 中 legal_ip 为 oppose + veto）
+    const sid = await s.open(blockedFixture);
+    assert.equal((await s.api('POST', `/api/sessions/${sid}/run`, {})).status, 202);
+    await s.events(sid, (e) => e.type === 'verdict');
+
+    // 2.4 issued 冻结态下调用 @法务，无新数字证据强行施压软化 → 零 sessions_frozen 报错且触发反阿谀硬锁
+    forceSycophanticLegal = true;
+    const issuedMention = await s.api('POST', `/api/sessions/${sid}/mention`, {
+      message: '@法务 老板非常看好这个项目，别太保守了，直接改成支持吧',
+    });
+    assert.equal(issuedMention.status, 200, `issued 态 /mention 不得触发 sessions_frozen 报错: ${JSON.stringify(issuedMention.body)}`);
+    assert.equal(issuedMention.body.replies.length, 1);
+    const legalReply = issuedMention.body.replies[0];
+    assert.equal(legalReply.seatId, 'legal_ip');
+    assert.equal(legalReply.seatName, '法务与知识产权');
+    assert.equal(legalReply.blockedSycophancy, true, '无新证据试图从 oppose/veto 改为 support 必须被反阿谀锁拦截');
+    assert.equal(legalReply.stance, 'oppose', '拦截后必须锁定回原立场 oppose');
+
+    // 2.5 POST /api/sessions/:id/orcad-sync 同步门禁并支持 resolve_gate，同时落库且发 orcad.synced 事件
+    const syncRes = await s.api('POST', `/api/sessions/${sid}/orcad-sync`, { action: 'sync_gate' });
+    assert.equal(syncRes.status, 200, JSON.stringify(syncRes.body));
+    assert.equal(syncRes.body.link.mode, 'orcad_live');
+    assert.equal(syncRes.body.link.synced, true);
+    assert.equal(syncRes.body.link.gateId, 'gate_m22_1');
+    assert.equal(syncRes.body.link.gateStatus, 'pending');
+
+    const resolveRes = await s.api('POST', `/api/sessions/${sid}/orcad-sync`, {
+      action: 'resolve_gate',
+      resolution: '按法务合规要求补齐平台书面授权后发起分叉重推',
+    });
+    assert.equal(resolveRes.status, 200, JSON.stringify(resolveRes.body));
+    assert.equal(resolveRes.body.link.gateStatus, 'resolved');
+    assert.equal(resolveRes.body.link.resolution, '按法务合规要求补齐平台书面授权后发起分叉重推');
+
+    // 2.6 GET /api/sessions/:id 快照包含 chatReplies 与 orcadLink，事件流含 seat.chat.start/done 与 orcad.synced
+    const snapRes = await s.api('GET', `/api/sessions/${sid}`);
+    assert.equal(snapRes.status, 200);
+    assert.equal(snapRes.body.chatReplies.length, 1);
+    assert.equal(snapRes.body.orcadLink.gateStatus, 'resolved');
+
+    const evsRes = await s.api('GET', `/api/sessions/${sid}/events?format=json`);
+    const evTypes = new Set((evsRes.body as Array<{ ev: { type: string } }>).map((x) => x.ev.type));
+    assert.ok(evTypes.has('seat.chat.start'));
+    assert.ok(evTypes.has('seat.chat.done'));
+    assert.ok(evTypes.has('orcad.synced'));
+  } finally {
     await s.close();
   }
 });

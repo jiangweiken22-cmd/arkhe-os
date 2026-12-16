@@ -52,12 +52,14 @@ import {
   MAX_PERSONA_TOTAL_LEN,
   MAX_SEAT_FOCUS_LEN,
   personaTextLength,
+  seatDisplayName,
   type AudienceDraft,
   type AudienceMode,
   type AudiencePanelSummary,
   type AudienceSegment,
   type ChannelBinding,
   type ChannelId,
+  type ChatRoomReplyRecord,
   type CoreSeat,
   type DecisionMap,
   type Edition,
@@ -69,6 +71,7 @@ import {
   type HumanOpinion,
   type Locale,
   type MidRunNote,
+  type OrcadSessionLink,
   type PersonaCard,
   type PersonaSample,
   type Prediction,
@@ -85,7 +88,25 @@ import {
   type SessionSource,
   type Stance,
 } from '@arkhe/shared-contracts';
-import { AllChannelsDownError, CassetteChannel, ClaudeCliChannel, DshChannel, MODEL_CHANNEL, Router, type CaseFixture, type SeatModelChoice } from '@arkhe/seat-runtime';
+import {
+  AllChannelsDownError,
+  CassetteChannel,
+  ClaudeCliChannel,
+  DshChannel,
+  MODEL_CHANNEL,
+  OrcadChannel,
+  OrcadRuntimeClient,
+  Router,
+  type CaseFixture,
+  type SeatModelChoice,
+} from '@arkhe/seat-runtime';
+import {
+  buildChatMentionCall,
+  deriveOrcadGateSpec,
+  evaluateChatMentionReply,
+  findLatestUtterance,
+  resolveMentionTargets,
+} from './orcadBridge.js';
 import {
   createDefaultHoldoutPredictor,
   distillPersonaFromMaterials,
@@ -154,6 +175,8 @@ export interface AppOptions {
   groundingFetch?: typeof fetch;
   /** 可选 RSI 台账 JSON 落盘目录（不设置时仅持久化至 SQLite） */
   rsiDataDir?: string;
+  /** 可选注入 orcad 运行时客户端（未注入且全部通道为 Cassette 回放时自动走零子进程 replay 态） */
+  orcadClient?: OrcadRuntimeClient;
 }
 
 const MIME: Record<string, string> = {
@@ -187,6 +210,12 @@ export function createApp(o: AppOptions): Server {
   const inFlightGuides = new Set<string>();
   const abort = new AbortController();
   const predictHoldout = o.predictHoldoutAnswers ?? createDefaultHoldoutPredictor(router, abort.signal);
+  const orcadClient = o.orcadClient ?? new OrcadRuntimeClient({ now });
+  const isOrcadReplay = (): boolean => {
+    if (o.orcadClient) return false;
+    const live = router.channelRuntimeInfo();
+    return live.length > 0 && live.every((c) => c.isReplay);
+  };
 
   const getActiveRsiConfig = (): RsiRuntimeConfig => resolveRsiRuntimeConfig(store.listPromotedRsiPatches());
 
@@ -313,8 +342,8 @@ export function createApp(o: AppOptions): Server {
     const row = store.get(sid)!;
     const choice = row.seatModels[req.seat] ?? row.seats.find(s => s.id === req.seat)?.model;
     const locale = row.locale;
-    // 自选了模型的席位，主通道按主模型算；主模型没有通道（如 gemini-4-neon）时写主模型名。
-    const from = choice ? MODEL_CHANNEL[choice.primaryModel] ?? choice.primaryModel : b.primary;
+    // 自选了模型的席位，主通道按主模型算；主模型没有通道（如未注册 orcad 时的 gemini-4-neon）时写主模型名。
+    const from = choice ? (router.resolveChannelForModel(choice.primaryModel) ?? MODEL_CHANNEL[choice.primaryModel] ?? choice.primaryModel) : b.primary;
     const base = { seat: req.seat, round: req.round, attempt: req.attempt } as const;
     record(sid, { type: 'seat.start', seat: req.seat, round: req.round, channel: from });
     try {
@@ -724,6 +753,8 @@ export function createApp(o: AppOptions): Server {
       runtimeInfo: computeRuntimeInfo(),
       matchedFrameworks,
       referenceCases,
+      chatReplies: store.listChatReplies(r.id),
+      orcadLink: store.getOrcadLink(r.id),
       ...(bridgedGrounding ? { groundingBrief: bridgedGrounding } : {}),
       ...(decisionMap ? { decisionMap } : {}),
       capabilities: {
@@ -1517,6 +1548,154 @@ export function createApp(o: AppOptions): Server {
         : `留出集回归门禁通过（${status.holdoutPassedCount}/${status.holdoutTotal}），当前规则已为最优`;
       return json(200, { ...status, report, status, promotedCount, message });
     }
+    if (req.method === 'GET' && url.pathname === '/api/orcad/status') {
+      const forceRefresh = url.searchParams.get('force') === '1' || url.searchParams.get('refresh') === '1';
+      const status = await orcadClient.getStatus(router.channelRuntimeInfo(), {
+        isReplay: isOrcadReplay(),
+        forceRefresh,
+      });
+      return json(200, status);
+    }
+    if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/mention$/))) {
+      const b = await body(req);
+      const r = session(g[1]);
+      if (r.orch?.state === 'suspended') {
+        throw new HttpError(409, 'session suspended');
+      }
+      const message = text(b.message, 'message');
+      const newEvidence = b.newEvidence === undefined
+        ? undefined
+        : typeof b.newEvidence === 'string'
+          ? b.newEvidence.trim().slice(0, MAX_TEXT) || undefined
+          : (() => { throw new HttpError(400, 'newEvidence must be a string'); })();
+      const author = typeof b.author === 'string' && b.author.trim() ? b.author.trim().slice(0, 40) : '我';
+
+      const resolved = resolveMentionTargets(message, b.targetSeats, r.seats, r.guide.at(-1));
+      if (resolved.error) throw new HttpError(400, resolved.error);
+
+      const userNote: MidRunNote = {
+        id: randomUUID(),
+        author,
+        text: redact(message).text,
+        createdAt: now(),
+      };
+      // issued 冻结态严禁 UPDATE sessions 表（避开 sessions_frozen 触发器），仅追加事件流与独立聊天表
+      if (r.orch?.state !== 'issued') {
+        store.addHumanNote(r.id, userNote, now());
+      }
+      record(r.id, { type: 'human.note', note: userNote });
+
+      const replies: ChatRoomReplyRecord<SeatId>[] = [];
+      for (const seatId of resolved.targets) {
+        record(r.id, { type: 'seat.chat.start', seat: seatId, author });
+        const prior = findLatestUtterance(r, seatId);
+        const seatSpec = r.seats.find((s) => s.id === seatId);
+        const choice = r.seatModels[seatId] ?? seatSpec?.model;
+        const { system, prompt, unredact } = buildChatMentionCall({
+          row: r,
+          seatId,
+          message,
+          newEvidence,
+          author,
+          prior,
+        });
+        const reqObj: SeatCallRequest<SeatId> = {
+          sessionId: r.id,
+          seat: seatId,
+          anonProposalId: r.orch?.anonId ?? 'ANON-PROP-MENTION',
+          system,
+          prompt,
+          round: 2,
+          attempt: 0,
+        };
+        let callRes;
+        try {
+          const out = await router.call(
+            reqObj,
+            abort.signal,
+            (delta) => publish(r.id, null, { type: 'seat.chat.delta', seat: seatId, text: delta }),
+            choice,
+          );
+          callRes = out.result;
+        } catch (e: any) {
+          throw new HttpError(503, `mention call failed for ${seatId}: ${String(e?.message ?? e)}`);
+        }
+
+        const evaluated = evaluateChatMentionReply({
+          rawText: callRes.text,
+          unredact,
+          prior,
+          message,
+          newEvidence,
+        });
+        const replyRecord: ChatRoomReplyRecord<SeatId> = {
+          id: randomUUID(),
+          sessionId: r.id,
+          userMessage: message,
+          author,
+          seatId,
+          seatName: seatDisplayName(seatId, r.locale, r.edition, r.seats),
+          stance: evaluated.stance,
+          claim: evaluated.claim,
+          evidence: evaluated.evidence,
+          flipCondition: evaluated.flipCondition,
+          model: callRes.model,
+          channel: callRes.channel,
+          ...(evaluated.blockedSycophancy ? { blockedSycophancy: true } : {}),
+          createdAt: now(),
+        };
+        store.insertChatReply(r.id, replyRecord);
+        record(r.id, { type: 'seat.chat.done', reply: replyRecord });
+        replies.push(replyRecord);
+      }
+
+      return json(200, { userNote, replies });
+    }
+    if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/orcad-sync$/))) {
+      const b = await body(req);
+      const r = session(g[1]);
+      const actionRaw = b.action === undefined ? 'sync_gate' : b.action;
+      if (actionRaw !== 'sync_gate' && actionRaw !== 'resolve_gate' && actionRaw !== 'dispatch_plan') {
+        throw new HttpError(400, 'action must be sync_gate | resolve_gate | dispatch_plan');
+      }
+      const existing = store.getOrcadLink(r.id);
+      let link: OrcadSessionLink;
+      if (actionRaw === 'resolve_gate') {
+        const resolution = text(b.resolution, 'resolution', 1000);
+        let baseLink = existing;
+        if (!baseLink) {
+          const spec = deriveOrcadGateSpec(r, 'sync_gate');
+          baseLink = await orcadClient.syncSessionGate({
+            sessionId: r.id,
+            title: spec.title,
+            state: spec.state,
+            question: spec.question,
+            options: spec.options,
+            existing: null,
+            isReplay: isOrcadReplay(),
+          });
+        }
+        link = await orcadClient.resolveSessionGate({
+          existing: baseLink,
+          resolution,
+          isReplay: isOrcadReplay(),
+        });
+      } else {
+        const spec = deriveOrcadGateSpec(r, actionRaw);
+        link = await orcadClient.syncSessionGate({
+          sessionId: r.id,
+          title: spec.title,
+          state: spec.state,
+          question: spec.question,
+          options: spec.options,
+          existing,
+          isReplay: isOrcadReplay(),
+        });
+      }
+      store.saveOrcadLink(r.id, link);
+      record(r.id, { type: 'orcad.synced', link });
+      return json(200, { link });
+    }
     if (req.method === 'GET' && url.pathname === '/api/channels/health') return json(200, router.health());
     if (req.method === 'PUT' && url.pathname === '/api/bindings') throw new HttpError(501, 'bindings are fixed at startup in M1');
     if (req.method === 'POST' && (g = m(/^\/api\/predictions\/([^/]+)\/resolve$/))) {
@@ -2011,14 +2190,24 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   } else {
     channels.set('claude-cli', new ClaudeCliChannel());
     channels.set('dsh', new DshChannel());
+    channels.set('orcad', new OrcadChannel({ id: 'orcad', defaultAgent: 'antigravity', defaultModel: 'gemini-4-neon' }));
+    channels.set('gemini-web', new OrcadChannel({ id: 'gemini-web', defaultAgent: 'gemini', defaultModel: 'gemini-4-carbon' }));
+    channels.set('minimax-api', new OrcadChannel({ id: 'minimax-api', defaultAgent: 'minimax-code', defaultModel: 'minimax/MiniMax-M4' }));
   }
   const token = randomBytes(32).toString('hex');
   writeFileSync('.arkhe/token', token, { mode: 0o600 });
   const defaultStatic = fileURLToPath(new URL('../../workbench/dist', import.meta.url));
   const staticDir = process.env.ARKHE_STATIC_DIR ?? (existsSync(defaultStatic) ? defaultStatic : undefined);
+  const orcadClient = process.env.ARKHE_CASSETTE
+    ? undefined
+    : new OrcadRuntimeClient({ autoStartServe: process.env.ARKHE_ORCAD_AUTOSTART === '1' });
+  if (orcadClient && process.env.ARKHE_ORCAD_AUTOSTART === '1') {
+    void orcadClient.ensureServeRunning();
+  }
   const app = createApp({
     store: new Store('.arkhe/arkhe.db'), router: new Router(channels, DEFAULT_BINDINGS), token,
     rsiDataDir: '.arkhe/rsi',
+    ...(orcadClient ? { orcadClient } : {}),
     ...(staticDir ? { staticDir } : {}),
     ...(process.env.ARKHE_ORIGINS ? { origins: process.env.ARKHE_ORIGINS.split(',') } : {}),
   });

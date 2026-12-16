@@ -3,10 +3,12 @@ import { z } from 'zod';
 import type { ArkheHttpClient } from './client.js';
 import {
   extractStopLoss,
+  formatAdvisorMentionReplies,
   formatCny,
   formatGroundingReport,
   formatOpenInquiryFollowUp,
   formatOpenInquiryStart,
+  formatOrcadStatusReport,
   formatProgress,
   formatRsiStatusReport,
   formatVerdictMarkdown,
@@ -262,6 +264,39 @@ export function createArkheMcpServer(client: ArkheHttpClient): McpServer {
       }
       const status = await client.getRsiStatus();
       return textResult(formatRsiStatusReport(status));
+    },
+  );
+
+  server.tool(
+    'orcad_status',
+    '查看源策（ArkheOS）连接的本机 orcad 多智能体运行时集群状态（连通性、已安装 Agent、Bot 列表、Arkhe MCP 注册情况、活跃 Worker 与五模型通道健康度）。',
+    {
+      forceRefresh: z.boolean().optional().describe('是否绕过 15 秒缓存强制实时探测（默认 false）'),
+    },
+    async ({ forceRefresh }) => {
+      const status = await client.getOrcadStatus(Boolean(forceRefresh));
+      return textResult(formatOrcadStatusReport(status));
+    },
+  );
+
+  server.tool(
+    'ask_advisor',
+    '在指定源策会话的多专家群聊中直接 @点名 某位或多位专家席位（如 cpa、legal_ip、ceo、cto、steward 或本会话列席导师）进行实时追问或辩论，返回带反阿谀证据锁校验的结构化专家发言。',
+    {
+      id: z.string().min(1).describe('start_decision 返回的会话 id'),
+      message: z.string().min(1).describe('用户发给群聊专家的提问或反驳内容（支持直接写 @财税、@法务、@CEO、@全体 等点名）'),
+      targetSeats: z.array(z.string().min(1)).max(3).optional().describe('可选显式指定点名席位 id 列表（最多 3 个，如 ["cpa", "legal_ip"]）'),
+      newEvidence: z.string().optional().describe('可选补充可核验的新增数字、合同、回单或实测证据（反阿谀门禁会严格核验）'),
+      author: z.string().optional().describe('可选发言者称呼（默认“我”）'),
+    },
+    async ({ id, message, targetSeats, newEvidence, author }) => {
+      const res = await client.mentionAdvisor(id, {
+        message,
+        ...(targetSeats?.length ? { targetSeats } : {}),
+        ...(newEvidence ? { newEvidence } : {}),
+        ...(author ? { author } : {}),
+      });
+      return textResult(formatAdvisorMentionReplies(id, res.replies, client.baseUrl));
     },
   );
 

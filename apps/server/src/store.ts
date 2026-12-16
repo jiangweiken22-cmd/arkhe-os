@@ -10,8 +10,8 @@ import {
 import type { Orchestration } from '@arkhe/core-engine/orchestrator';
 import {
   defaultCoreSeats,
-  type AudienceDraft, type Edition, type ForkPremise, type GuideTurn, type HumanOpinion, type Locale,
-  type MidRunNote, type PersonaCard, type PersonaSeatTier, type Prediction, type SeatId, type SeatRebuttalRecord,
+  type AudienceDraft, type ChatRoomReplyRecord, type Edition, type ForkPremise, type GuideTurn, type HumanOpinion, type Locale,
+  type MidRunNote, type OrcadSessionLink, type PersonaCard, type PersonaSeatTier, type Prediction, type SeatId, type SeatRebuttalRecord,
   type SeatSpec, type ServerEvent, type SessionMode, type SessionSource, type SessionState, type Verdict,
 } from '@arkhe/shared-contracts';
 import type { SeatModelChoice } from '@arkhe/seat-runtime';
@@ -126,6 +126,10 @@ CREATE TABLE IF NOT EXISTS rsi_runs(
   id TEXT PRIMARY KEY, created_at INTEGER NOT NULL, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS rsi_promoted_patches(
   id TEXT PRIMARY KEY, promoted_at INTEGER NOT NULL, data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS session_chat_replies(
+  id TEXT PRIMARY KEY, session_id TEXT NOT NULL, reply_json TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS session_orcad_links(
+  session_id TEXT PRIMARY KEY, link_json TEXT NOT NULL, updated_at INTEGER NOT NULL);
 `;
 
 export class Store {
@@ -362,6 +366,32 @@ export class Store {
     const rows = this.db.prepare('SELECT data FROM session_rebuttals WHERE session_id = ? ORDER BY created_at ASC, rowid ASC')
       .all(sessionId) as { data: string }[];
     return rows.map((r) => JSON.parse(r.data) as SeatRebuttalRecord<SeatId>);
+  }
+
+  insertChatReply(sessionId: string, reply: ChatRoomReplyRecord<SeatId>): void {
+    this.db.prepare('INSERT INTO session_chat_replies(id, session_id, reply_json, created_at) VALUES (?, ?, ?, ?)')
+      .run(reply.id, sessionId, JSON.stringify(reply), reply.createdAt);
+  }
+
+  listChatReplies(sessionId: string): ChatRoomReplyRecord<SeatId>[] {
+    const rows = this.db.prepare('SELECT reply_json FROM session_chat_replies WHERE session_id = ? ORDER BY created_at ASC, rowid ASC')
+      .all(sessionId) as { reply_json: string }[];
+    return rows.map((r) => JSON.parse(r.reply_json) as ChatRoomReplyRecord<SeatId>);
+  }
+
+  saveOrcadLink(sessionId: string, link: OrcadSessionLink): void {
+    this.db.prepare('INSERT OR REPLACE INTO session_orcad_links(session_id, link_json, updated_at) VALUES (?, ?, ?)')
+      .run(sessionId, JSON.stringify(link), link.updatedAt);
+  }
+
+  getOrcadLink(sessionId: string): OrcadSessionLink | null {
+    const row = this.db.prepare('SELECT link_json FROM session_orcad_links WHERE session_id = ?').get(sessionId) as { link_json?: string } | undefined;
+    if (!row?.link_json) return null;
+    try {
+      return JSON.parse(row.link_json) as OrcadSessionLink;
+    } catch {
+      return null;
+    }
   }
 
   private mapPersonaRow(row: Record<string, any>): ServerStoredPersona {

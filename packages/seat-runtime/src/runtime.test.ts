@@ -107,6 +107,20 @@ test('Router：主模型没有通道（gemini-4-neon）时降级到备用模型�
   assert.deepEqual(await r.call(req(), sig()), { result: { channel: 'dsh', model: 'deepseek-account/deepseek-flash', text: 'dsh', latencyMs: 1 }, degradedFrom: 'gemini-4-neon' });
 });
 
+test('Router：注册 orcad 通道时，gemini-4-neon 直接命中 orcad 原生主通道不降级', async () => {
+  const orcad = new FakeChannel('orcad');
+  const dsh = new FakeChannel('dsh');
+  const r = new Router(
+    new Map<ChannelId, SeatChannel>([['orcad', orcad], ['dsh', dsh]]),
+    [binding],
+    () => 0,
+    undefined,
+    { ceo: { primaryModel: 'gemini-4-neon', fallbackModel: 'deepseek-account/deepseek-flash', effort: 'xhigh' } },
+  );
+  assert.deepEqual(await r.call(req(), sig()), { result: { channel: 'orcad', model: 'gemini-4-neon', text: 'orcad', latencyMs: 1 } });
+  assert.equal(dsh.calls, 0);
+});
+
 test('Router：所有通道失败抛 AllChannelsDownError', async () => {
   const cli = new FakeChannel('claude-cli'), dsh = new FakeChannel('dsh');
   cli.fail = dsh.fail = true;

@@ -104,7 +104,65 @@ export interface RuntimeInfo {
   defaultModel: string;
   isOfflineReplay: boolean;
 }
-export type ChannelId = 'claude-cli' | 'dsh' | 'minimax-api' | 'gemini-web'; // M1 只实现前两个
+export type ChannelId = 'claude-cli' | 'dsh' | 'minimax-api' | 'gemini-web' | 'orcad';
+
+export interface OrcadAgentSummary {
+  id: string;
+  name: string;
+  default?: boolean;
+}
+
+export interface OrcadBotSummary {
+  id: string;
+  name: string;
+  agent: string;
+  roleSummary: string;
+  paused?: boolean;
+}
+
+export interface OrcadRuntimeStatus {
+  reachable: boolean;
+  state: 'ready' | 'offline' | 'replay';
+  runtimeId: string | null;
+  appVersion: string | null;
+  agents: OrcadAgentSummary[];
+  bots: OrcadBotSummary[];
+  mcpServers: string[];
+  arkheMcpRegistered: boolean;
+  activeWorkersCount: number;
+  channels: RuntimeChannelInfo[];
+  checkedAt: number;
+}
+
+export interface OrcadSessionLink {
+  sessionId: string;
+  mode: 'orcad_live' | 'local_ledger';
+  synced: boolean;
+  runId: string;
+  taskId: string;
+  gateId: string | null;
+  gateStatus: 'none' | 'pending' | 'resolved';
+  resolution?: string;
+  summary: string;
+  updatedAt: number;
+}
+
+export interface ChatRoomReplyRecord<S extends SeatId = SeatId> {
+  id: string;
+  sessionId: string;
+  userMessage: string;
+  author: string;
+  seatId: S;
+  seatName: string;
+  stance: Stance;
+  claim: string;
+  evidence: string[];
+  flipCondition: string;
+  model: string;
+  channel: string;
+  blockedSycophancy?: boolean;
+  createdAt: number;
+}
 export const CORE_SEATS = [
   'steward', 'ceo', 'hrd', 'cost_analyst',
   'cpa', 'legal_ip', 'industry_compliance', 'intl_trade_legal', 'cto',
@@ -537,7 +595,11 @@ export type ServerEvent<S extends SeatId = SeatRole> =
   | { type: 'guide.delta'; turn: number; text: string }
   | { type: 'guide.turn'; turn: GuideTurn }
   | { type: 'human.note'; note: MidRunNote }
-  | { type: 'error'; code: string; message: string };
+  | { type: 'error'; code: string; message: string }
+  | { type: 'seat.chat.start'; seat: S; author: string }
+  | { type: 'seat.chat.delta'; seat: S; text: string }
+  | { type: 'seat.chat.done'; reply: ChatRoomReplyRecord<S> }
+  | { type: 'orcad.synced'; link: OrcadSessionLink };
 
 export const SEAT_DISPLAY_NAMES: Record<Edition, Record<Locale, Record<SeatRole, string>>> = {
   executive: {

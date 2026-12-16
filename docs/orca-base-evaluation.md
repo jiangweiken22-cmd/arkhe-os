@@ -80,5 +80,40 @@ Arkhe-OS 不复制 Orca 源码，而是用 ~100% MIT 洁净室 TypeScript 在核
 ## 五、分阶段落地路线
 
 - **Phase 1（M2.1 已完成）**：完成 MIT 洁净内核与三栏活体工作台全栈合流、4 项前后端契约桥接、P0 脱敏/SSRF 与真实参数化 RSI 闭环、SQLite WAL/防重入并发加固、6 项硬门禁全绿。
-- **Phase 2（M2.2 规划）**：将 9 格融合 BMC 与跨格冲突算法完全下沉至 `packages/core-engine` 供 Web 与 MCP 共享；扩展实测预测回填校准（Brier Score + 48h 转化率闭环）。
-- **Phase 3（M2.3 规划）**：面向团队协作场景补充只读决策简报分享与多角色盲投同步，按需评估轻量 Tauri 壳包装（严守零 GPL 与零极客概念暴露）。
+- **Phase 2（M2.2 已落地 Track A 后端底座）**：正式接入本机 `orcad` 运行时真底座、五模型原生通道映射、多专家群聊 `@点名` 实时发言引擎、Orca 决策门禁双向同步与 `@arkhe/mcp` 双工具增强。
+- **Phase 3（M2.3 规划）**：扩展实测预测回填校准（Brier Score + 48h 转化率闭环），按需评估轻量 Tauri 壳包装（严守零 GPL 与零极客概念暴露）。
+
+---
+
+## 六、M2.2 落地记录：`orcad` 运行时真底座接入架构与五模型通道映射
+
+### 1. 官方公开 CLI 零侵入接入原则（零私有 hack / 零新外部依赖）
+为继续保持 100% MIT/Apache-2.0 洁净室门禁（`npm run check:licenses` 0 违规，不引入任何新外部 npm 依赖），源策不直接耦合 Orca 内部 Electron IPC 或探测未文档化本地端口，所有与本机 `orcad` 的交互一律通过官方公开 `orca` CLI（`process.env.ORCA_CLI_COMMAND ?? 'orca'`，显式传入 `--environment local --json`，`child_process.spawn` 不经 shell，cwd 锁定为系统 `tmpdir()`）：
+
+- **`OrcadRuntimeClient`（`packages/seat-runtime/src/orcad.ts`）**：
+  - 并发探测 `orca status`、`orca agent installed`、`orca bot list`、`orca mcp list`、`orca bot tools` 与 `orca orchestration worker-list`，带 15 秒内存 TTL 缓存；
+  - 离线回放态（`CassetteChannel` / 单测）零子进程直返 `state: 'replay'`，确保测试与 E2E 毫秒级响应；
+  - 支持可选 `ensureServeRunning()`（受 `ARKHE_ORCAD_AUTOSTART=1` 控制）后台拉起 `orca serve --no-pairing --refuse-public --bind 127.0.0.1`；
+  - 提供 `syncSessionGate` / `resolveSessionGate`，通过 `orca orchestration run-create / task-create / gate-create / gate-resolve` 将源策决策门禁同步至 Orca 编排台账；在回放或离线态自动回退确定性本地台账（`mode: 'local_ledger'`），绝不抛 500。
+- **`OrcadChannel`（`packages/seat-runtime/src/orcad.ts`）**：
+  - 实现了标准 `SeatChannel` 接口，以独立空目录（`join(tmpdir(), 'arkhe-orcad-seat-pool')`）启动隔离会话池，按 `agent + providerModel` 复用 `orca_session_id`；
+  - 单次推理严格执行 `orca agent launch` → `orca agent send`（带“纯文本无工具推理”提示词护栏）→ `orca agent wait` → `orca agent read --limit 5`，并将所有超时与非 0 退出包装为 `ChannelError('timeout' | 'exit')`，无缝复用既有 `Router` 熔断器 `Breaker` 与主备降级链路。
+
+### 2. 白名单五模型 `orcad` 通道映射（`ORCAD_MODEL_TARGETS`）
+
+| 源策白名单模型（`SeatModelId`） | 源策默认通道（`ChannelId`） | `orcad` 目标 Agent | Provider Model ID | 推理档位（`--effort`） |
+|---|---|---|---|---|
+| `gemini-4-neon` | `orcad`（未注册时自动降级并记 `degradedFrom: 'gemini-4-neon'`） | `antigravity` | `gemini-4-neon` | `xhigh` |
+| `gemini-carbon-max` | `gemini-web`（由 `OrcadChannel` 承载） | `gemini` | `gemini-4-carbon` | `max` |
+| `minimax-m4` | `minimax-api`（由 `OrcadChannel` 承载） | `minimax-code` | `minimax/MiniMax-M4` | `max` |
+| `claude-opus-5-5` | `claude-cli`（主） / `orcad`（备） | `claude` | `claude-opus-5-5` | `max` |
+| `deepseek-account/deepseek-flash` | `dsh`（主） / `orcad`（备） | `dsh` | `["deepseek-account","deepseek-flash"]` | `high` |
+
+### 3. 多专家群聊 `@点名` 实时发言、决策门禁同步与 MCP 增强
+1. **HTTP + SSE 协议扩展（`apps/server` & `packages/shared-contracts`）**：
+   - `GET /api/orcad/status`：输出 `OrcadRuntimeStatus`（连通性、Agent/Bot/MCP/Worker 与五通道健康状态）；
+   - `POST /api/sessions/:id/mention`：支持 `grilling` / 推演中 / `issued` 全阶段随时 `@点名` 群内专家（支持中文角色名如 `@财税`、`@法务`、`@CEO`、`@全体` 及列席顾问名称），实时推流 `seat.chat.start` / `seat.chat.delta` / `seat.chat.done`，落库独立 `session_chat_replies` 表（绝不触碰 `sessions_frozen` 冻结触发器），并对历史 `oppose` / `veto` 席位强制执行 `runRebuttalGate` 反阿谀门禁（无新可核验数字/事实证据时锁定原立场并标记 `blockedSycophancy: true`）；
+   - `POST /api/sessions/:id/orcad-sync`：将当前待拍板门禁同步到 `orcad`（`sync_gate` / `resolve_gate` / `dispatch_plan`），持久化至独立 `session_orcad_links` 表并广播 `orcad.synced`。
+2. **`@arkhe/mcp` 工具扩展（`apps/mcp`）**：
+   - 新增 `orcad_status`：查询源策挂载的 `orcad` 集群与五模型通道健康度；
+   - 新增 `ask_advisor`：直接在任意源策会话群聊中 `@点名` 专家进行实时辩论与反阿谀核验。

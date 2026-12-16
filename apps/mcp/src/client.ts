@@ -2,9 +2,14 @@ import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type {
+  ChatRoomReplyRecord,
   Edition,
   GuideTurn,
   Locale,
+  MidRunNote,
+  OrcadRuntimeStatus,
+  OrcadSessionLink,
+  SeatId,
   SeatSpec,
   SessionMode,
   SessionSource,
@@ -144,5 +149,23 @@ export class ArkheHttpClient {
 
   getEvents(id: string): Promise<EventRecord[]> {
     return this.req('GET', `/api/sessions/${encodeURIComponent(id)}/events?format=json`);
+  }
+
+  getOrcadStatus(forceRefresh = false): Promise<OrcadRuntimeStatus> {
+    return this.req('GET', forceRefresh ? '/api/orcad/status?force=1' : '/api/orcad/status');
+  }
+
+  mentionAdvisor(
+    id: string,
+    body: { message: string; targetSeats?: string[]; newEvidence?: string; author?: string },
+  ): Promise<{ userNote: MidRunNote; replies: ChatRoomReplyRecord<SeatId>[] }> {
+    return this.req('POST', `/api/sessions/${encodeURIComponent(id)}/mention`, body);
+  }
+
+  syncOrcad(
+    id: string,
+    body: { action?: 'sync_gate' | 'resolve_gate' | 'dispatch_plan'; resolution?: string } = {},
+  ): Promise<{ link: OrcadSessionLink }> {
+    return this.req('POST', `/api/sessions/${encodeURIComponent(id)}/orcad-sync`, body);
   }
 }
