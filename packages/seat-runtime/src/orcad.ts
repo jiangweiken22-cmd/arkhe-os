@@ -126,8 +126,26 @@ function tryParseJson(raw: string): any {
   }
 }
 
+/** 统一解包 Orca CLI `--json` 的 `{ id, ok, result }` RPC 信封，同时兼容扁平 JSON。 */
+export function unwrapOrcaJson(raw: string): any {
+  const parsed = tryParseJson(raw);
+  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && typeof parsed.ok === 'boolean') {
+    if (!parsed.ok) return undefined;
+    if ('result' in parsed) return parsed.result;
+  }
+  return parsed;
+}
+
+function stripOuterQuotes(value: string): string {
+  const s = value.trim();
+  if (s.length >= 2 && ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")))) {
+    return s.slice(1, -1).trim();
+  }
+  return s;
+}
+
 function parseInstalledAgents(raw: string): OrcadAgentSummary[] {
-  const data = tryParseJson(raw);
+  const data = unwrapOrcaJson(raw);
   const list: unknown[] = Array.isArray(data)
     ? data
     : Array.isArray(data?.agents)
@@ -160,12 +178,22 @@ function parseInstalledAgents(raw: string): OrcadAgentSummary[] {
   return out;
 }
 
+function isBotListHelpLine(s: string): boolean {
+  return (
+    /^(?:no bots|bots:|available bots)/i.test(s)
+    || /^(?:a bot on another computer|titles only help|ask one|ask a bot|hand work to a bot|status never wakes|on a paired server)/i.test(s)
+    || /\borca\s+(?:orchestration|bot)\s+/i.test(s)
+  );
+}
+
 export function parseOrcaBotList(raw: string): OrcadBotSummary[] {
   const trimmed = raw.trim();
   if (!trimmed) return [];
 
-  const json = tryParseJson(trimmed);
-  if (json !== undefined) {
+  const rawJson = tryParseJson(trimmed);
+  if (rawJson !== undefined) {
+    const json = unwrapOrcaJson(trimmed);
+    if (!json) return [];
     const arr: unknown[] = Array.isArray(json)
       ? json
       : Array.isArray(json?.bots)
@@ -177,18 +205,19 @@ export function parseOrcaBotList(raw: string): OrcadBotSummary[] {
     for (const item of arr) {
       if (!item || typeof item !== 'object') continue;
       const o = item as Record<string, any>;
-      const name = String(o.name ?? o.displayName ?? o.id ?? '').trim();
+      const rawName = String(o.name ?? o.displayName ?? o.id ?? '').trim();
+      const name = stripOuterQuotes(stripOuterQuotes(rawName).replace(/^bot\s*:/i, '').trim());
       const id = String(o.id ?? o.address ?? name).trim();
       if (!id && !name) continue;
       const agent = String(o.agent ?? o.runtime ?? o.provider ?? 'unknown').trim() || 'unknown';
-      const roleSummary = String(o.roleSummary ?? o.for ?? o.description ?? o.purpose ?? '').trim();
+      const roleSummary = stripOuterQuotes(String(o.roleSummary ?? o.for ?? o.description ?? o.purpose ?? '').trim());
       const paused = Boolean(o.paused || o.status === 'paused');
       out.push({ id: id || name, name: name || id, agent, roleSummary, ...(paused ? { paused: true } : {}) });
     }
     return out;
   }
 
-  // 解析 `orca bot list --environment local` 文本块：支持名称、agent、paused 与 `For:` 职责简介
+  // 解析 `orca bot list --environment local` 文本块：支持名称、agent、paused、id address 与 `For:` 职责简介
   const lines = trimmed.split(/\r?\n/);
   const bots: OrcadBotSummary[] = [];
   let cur: OrcadBotSummary | null = null;
@@ -205,13 +234,13 @@ export function parseOrcaBotList(raw: string): OrcadBotSummary[] {
       flush();
       continue;
     }
-    if (/^(?:no bots|bots:|available bots)/i.test(s) && !cur) continue;
 
     // 缩进续行或明确的元数据键行
     const isIndented = /^\s{2,}|\t/.test(line);
     const forMatch = /^for\s*[:：]\s*(.+)$/i.exec(s);
     if (forMatch && cur) {
-      cur.roleSummary = cur.roleSummary ? `${cur.roleSummary} ${forMatch[1].trim()}` : forMatch[1].trim();
+      const cleanedFor = stripOuterQuotes(forMatch[1]);
+      cur.roleSummary = cur.roleSummary ? `${cur.roleSummary} ${cleanedFor}` : cleanedFor;
       continue;
     }
     const agentMeta = /^agent\s*[:：]\s*([a-z0-9._/-]+)/i.exec(s);
@@ -219,7 +248,7 @@ export function parseOrcaBotList(raw: string): OrcadBotSummary[] {
       cur.agent = agentMeta[1].trim();
       continue;
     }
-    const addrMeta = /^(?:id|address|handle)\s*[:：]\s*(\S+)/i.exec(s);
+    const addrMeta = /^(?:id\s+address|id|address|handle)\s*[:：]\s*(\S+)/i.exec(s);
     if (addrMeta && cur) {
       cur.id = addrMeta[1].trim();
       continue;
@@ -230,11 +259,17 @@ export function parseOrcaBotList(raw: string): OrcadBotSummary[] {
       continue;
     }
     if (isIndented && cur) {
-      // 其他缩进描述行，忽略非关键字段
+      // 其他缩进描述行（如 Linked: / Chats:），忽略非关键字段
       continue;
     }
 
-    // 新 bot 首行，如: "• Architect (claude, paused)" 或 "chief-bot [antigravity] — id: bot-1"
+    // 过滤表头与末尾 CLI 帮助提示行，严禁解析成假 Bot
+    if (isBotListHelpLine(s)) {
+      flush();
+      continue;
+    }
+
+    // 新 bot 首行，如: `"bot:Gemini 4-Carbon" (gemini, you)  id address: bot:...` 或 `• Architect (claude, paused)`
     flush();
     const cleaned = s.replace(/^[-*•]\s+/, '');
     const paused = /\bpaused\b|已暂停/i.test(cleaned);
@@ -244,22 +279,31 @@ export function parseOrcaBotList(raw: string): OrcadBotSummary[] {
     let id = '';
     let roleSummary = '';
 
-    const inlineFor = /\bfor\s*[:：]\s*(.+)$/i.exec(cleaned);
+    const inlineIdAddr = /\bid\s+address\s*[:：]\s*(\S+)/i.exec(name);
+    if (inlineIdAddr) {
+      id = inlineIdAddr[1].trim();
+      name = `${name.slice(0, inlineIdAddr.index)} ${name.slice(inlineIdAddr.index + inlineIdAddr[0].length)}`.trim();
+    }
+
+    const inlineFor = /\bfor\s*[:：]\s*(.+)$/i.exec(name);
     if (inlineFor) {
-      roleSummary = inlineFor[1].trim();
-      name = cleaned.slice(0, inlineFor.index).replace(/[\s|—-]+$/, '').trim();
+      roleSummary = stripOuterQuotes(inlineFor[1]);
+      name = name.slice(0, inlineFor.index).replace(/[\s|—-]+$/, '').trim();
     }
 
     const parenMatch = /\(([^)]+)\)/.exec(name);
     if (parenMatch) {
       const inner = parenMatch[1];
       const idInParen = /\bid\s*[:=]\s*([^\s,;]+)/i.exec(inner);
-      if (idInParen) id = idInParen[1].trim();
+      if (idInParen && !id) id = idInParen[1].trim();
       const agentInParen = /\bagent\s*[:=]\s*([^\s,;]+)/i.exec(inner);
       if (agentInParen) {
         agent = agentInParen[1].trim();
       } else {
-        const parts = inner.split(/[,;/|]/).map((p) => p.trim()).filter((p) => p && !/^paused$/i.test(p) && !/^id\s*[:=]/i.test(p));
+        const parts = inner
+          .split(/[,;/|]/)
+          .map((p) => p.trim())
+          .filter((p) => p && !/^(?:paused|you)$/i.test(p) && !/^id\s*[:=]/i.test(p));
         if (parts[0]) agent = parts[0];
       }
       name = name.replace(parenMatch[0], '').trim();
@@ -268,12 +312,15 @@ export function parseOrcaBotList(raw: string): OrcadBotSummary[] {
     const bracketMatch = /\[([^\]]+)\]/.exec(name);
     if (bracketMatch) {
       const inner = bracketMatch[1].trim();
-      if (!/^paused$/i.test(inner) && agent === 'unknown') agent = inner;
+      if (!/^(?:paused|you)$/i.test(inner) && agent === 'unknown') agent = inner;
       name = name.replace(bracketMatch[0], '').trim();
     }
 
-    // 清理残余分隔符与状态标记
+    // 清理残余分隔符、状态标记、外层引号及 `bot:` 前缀
     name = name.replace(/\s*(?:[—–|]+|\bpaused\b)\s*$/i, '').trim();
+    name = stripOuterQuotes(name);
+    name = name.replace(/^bot\s*:/i, '').trim();
+    name = stripOuterQuotes(name);
     if (!name) continue;
     if (!id) {
       id = name.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff_-]+/g, '-').replace(/^-|-$/g, '') || name;
@@ -284,57 +331,81 @@ export function parseOrcaBotList(raw: string): OrcadBotSummary[] {
   return bots;
 }
 
-function parseMcpServerNames(mcpListStdout: string, botToolsStdout: string): { servers: string[]; arkheRegistered: boolean } {
+function parseMcpServerNames(mcpListStdout: string, ...botToolsStdouts: string[]): { servers: string[]; arkheRegistered: boolean } {
   const names = new Set<string>();
+  let detailMatchedArkhe = false;
   const add = (v: unknown) => {
     if (typeof v === 'string' && v.trim()) names.add(v.trim());
   };
 
-  const inspectJson = (raw: string) => {
-    const data = tryParseJson(raw);
-    if (!data) return;
-    if (Array.isArray(data)) {
-      for (const item of data) {
-        if (typeof item === 'string') add(item);
-        else if (item && typeof item === 'object') add((item as any).name ?? (item as any).id ?? (item as any).server);
-      }
-      return;
-    }
-    if (typeof data === 'object') {
-      const arr = data.servers ?? data.mcpServers ?? data.tools ?? data.items;
-      if (Array.isArray(arr)) {
-        for (const item of arr) {
-          if (typeof item === 'string') add(item);
-          else if (item && typeof item === 'object') add((item as any).name ?? (item as any).id ?? (item as any).server);
+  const collectCollection = (arr: unknown) => {
+    if (Array.isArray(arr)) {
+      for (const item of arr) {
+        if (typeof item === 'string') {
+          add(item);
+        } else if (item && typeof item === 'object') {
+          const o = item as Record<string, any>;
+          const label = o.name ?? o.id ?? o.server;
+          add(label);
+          const detail = typeof o.detail === 'string' ? o.detail : '';
+          if (detail && /(?:arkhe-(?:os|mcp)|apps\/mcp)/i.test(detail)) {
+            detailMatchedArkhe = true;
+            if (!label) add('arkhe-os');
+          }
         }
-      } else if (arr && typeof arr === 'object') {
-        for (const key of Object.keys(arr)) add(key);
       }
+    } else if (arr && typeof arr === 'object') {
+      for (const key of Object.keys(arr)) add(key);
     }
   };
 
-  inspectJson(mcpListStdout);
-  inspectJson(botToolsStdout);
+  const inspectJson = (raw: string): boolean => {
+    const rawParsed = tryParseJson(raw);
+    if (rawParsed === undefined) return false;
+    const data = unwrapOrcaJson(raw);
+    if (!data) return true;
+    if (Array.isArray(data)) {
+      collectCollection(data);
+      return true;
+    }
+    if (typeof data === 'object') {
+      for (const key of ['servers', 'mcpServers', 'tools', 'items', 'own', 'inherited'] as const) {
+        if (key in data && data[key] != null) {
+          collectCollection(data[key]);
+        }
+      }
+    }
+    return true;
+  };
 
-  // 兼容 `orca bot tools` 纯文本输出
-  for (const line of botToolsStdout.split(/\r?\n/)) {
-    const m = /^\s*[-*•]?\s*([a-z0-9][a-z0-9._-]{1,60})(?:\s+[\(\[—:|]|\s*$)/i.exec(line);
-    if (m && !/^(?:mcp|tools|own|inherited|server|servers|none|no)$/i.test(m[1])) {
-      add(m[1]);
+  inspectJson(mcpListStdout);
+  for (const botToolsStdout of botToolsStdouts) {
+    if (!botToolsStdout) continue;
+    const wasJson = inspectJson(botToolsStdout);
+    if (!wasJson) {
+      // 兼容 `orca bot tools` 纯文本输出
+      for (const line of botToolsStdout.split(/\r?\n/)) {
+        const m = /^\s*[-*•]?\s*([a-z0-9][a-z0-9._-]{1,60})(?:\s+[\(\[—:|]|\s*$)/i.exec(line);
+        if (m && !/^(?:mcp|tools|own|inherited|server|servers|none|no)$/i.test(m[1])) {
+          add(m[1]);
+        }
+      }
     }
   }
 
   const servers = [...names];
+  const allBotToolsText = botToolsStdouts.join('\n');
   const arkheRegistered =
-    servers.some((s) => /arkhe-(?:os|mcp)/i.test(s))
+    detailMatchedArkhe
+    || servers.some((s) => /arkhe-(?:os|mcp)/i.test(s))
     || /\barkhe-(?:os|mcp)\b/i.test(mcpListStdout)
-    || /\barkhe-(?:os|mcp)\b/i.test(botToolsStdout);
+    || /\barkhe-(?:os|mcp)\b/i.test(allBotToolsText);
 
   return { servers, arkheRegistered };
 }
 
 function parseActiveWorkersCount(raw: string): number {
-  const data = tryParseJson(raw);
+  const data = unwrapOrcaJson(raw);
   if (!data) return 0;
   if (typeof data.activeCount === 'number' && Number.isFinite(data.activeCount)) {
     return Math.max(0, Math.floor(data.activeCount));
@@ -346,11 +417,14 @@ function parseActiveWorkersCount(raw: string): number {
       : Array.isArray(data?.items)
         ? data.items
         : [];
-  const terminalStates = new Set(['stopped', 'done', 'settled', 'killed', 'abandoned', 'failed', 'completed']);
+  const terminalStates = new Set(['stopped', 'done', 'settled', 'killed', 'abandoned', 'failed', 'completed', 'succeeded']);
   let count = 0;
   for (const item of list) {
     if (!item || typeof item !== 'object') continue;
     const o = item as Record<string, any>;
+    const liveness = String(o.liveness ?? '').toLowerCase();
+    const terminalState = String(o.terminalState ?? '').toLowerCase();
+    if (liveness === 'exited' || terminalState === 'released') continue;
     const st = String(o.state ?? o.status ?? '').toLowerCase();
     if (!st || !terminalStates.has(st)) count++;
   }
@@ -358,7 +432,7 @@ function parseActiveWorkersCount(raw: string): number {
 }
 
 function extractIdFromJson(raw: string, keys: readonly string[], regexFallback?: RegExp): string | null {
-  const data = tryParseJson(raw);
+  const data = unwrapOrcaJson(raw);
   if (data && typeof data === 'object') {
     for (const k of keys) {
       const parts = k.split('.');
@@ -368,6 +442,10 @@ function extractIdFromJson(raw: string, keys: readonly string[], regexFallback?:
     }
   }
   if (regexFallback) {
+    const rawJson = tryParseJson(raw);
+    if (rawJson && typeof rawJson === 'object' && !Array.isArray(rawJson) && rawJson.ok === false) {
+      return null;
+    }
     const m = regexFallback.exec(raw);
     if (m?.[0]) return m[0];
   }
@@ -459,45 +537,94 @@ export class OrcadRuntimeClient {
       this.safeExec(['agent', 'installed', '--environment', 'local', '--json']),
       this.safeExec(['bot', 'list', '--environment', 'local']),
       this.safeExec(['mcp', 'list', '--environment', 'local', '--json']),
-      this.safeExec(['bot', 'tools', '--environment', 'local']),
+      this.safeExec(['bot', 'tools', '--environment', 'local', '--json']),
       this.safeExec(['orchestration', 'worker-list', '--environment', 'local', '--json']),
     ]);
 
-    const statusJson = statusRes.code === 0 ? tryParseJson(statusRes.stdout) : undefined;
-    const runtimeId = statusJson
-      ? (statusJson.runtimeId ?? statusJson.runtime?.id ?? statusJson.runtime?.runtimeId ?? statusJson.daemon?.id ?? statusJson.id ?? null)
+    const statusPayload = statusRes.code === 0 ? unwrapOrcaJson(statusRes.stdout) : undefined;
+    const rawRuntimeId = statusPayload && typeof statusPayload === 'object'
+      ? (
+        statusPayload.runtime?.runtimeId
+        ?? statusPayload.runtimeId
+        ?? statusPayload.runtime?.id
+        ?? statusPayload.daemon?.id
+        ?? (statusPayload.id !== 'local-status' ? statusPayload.id : null)
+        ?? null
+      )
       : null;
-    const appVersion = statusJson
-      ? (statusJson.appVersion ?? statusJson.app?.version ?? statusJson.version ?? statusJson.runtime?.version ?? null)
+    const runtimeId = typeof rawRuntimeId === 'string' && rawRuntimeId.trim() && rawRuntimeId.trim() !== 'local-status'
+      ? rawRuntimeId.trim()
+      : null;
+    const rawAppVersion = statusPayload && typeof statusPayload === 'object'
+      ? (
+        statusPayload.runtime?.appVersion
+        ?? statusPayload.appVersion
+        ?? statusPayload.app?.version
+        ?? statusPayload.runtime?.version
+        ?? statusPayload.version
+        ?? null
+      )
+      : null;
+    const appVersion = typeof rawAppVersion === 'string' && rawAppVersion.trim()
+      ? rawAppVersion.trim()
       : null;
 
     let reachable = false;
     if (statusRes.code === 0) {
-      if (statusJson && typeof statusJson === 'object') {
-        if (typeof statusJson.reachable === 'boolean') reachable = statusJson.reachable;
-        else if (typeof statusJson.runtime?.reachable === 'boolean') reachable = statusJson.runtime.reachable;
-        else if (typeof statusJson.ready === 'boolean') reachable = statusJson.ready;
-        else if (typeof statusJson.ok === 'boolean') reachable = statusJson.ok;
-        else if (statusJson.state === 'ready' || statusJson.status === 'ready') reachable = true;
-        else reachable = Boolean(runtimeId || appVersion || Object.keys(statusJson).length > 0);
+      if (statusPayload && typeof statusPayload === 'object') {
+        if (typeof statusPayload.reachable === 'boolean') reachable = statusPayload.reachable;
+        else if (typeof statusPayload.runtime?.reachable === 'boolean') reachable = statusPayload.runtime.reachable;
+        else if (typeof statusPayload.ready === 'boolean') reachable = statusPayload.ready;
+        else if (typeof statusPayload.ok === 'boolean') reachable = statusPayload.ok;
+        else if (
+          statusPayload.state === 'ready'
+          || statusPayload.status === 'ready'
+          || statusPayload.runtime?.state === 'ready'
+          || statusPayload.runtime?.status === 'ready'
+        ) reachable = true;
+        else reachable = Boolean(runtimeId || appVersion || Object.keys(statusPayload).length > 0);
       } else if (statusRes.stdout.trim()) {
-        reachable = true;
+        const rawStatusJson = tryParseJson(statusRes.stdout);
+        if (!(rawStatusJson && typeof rawStatusJson === 'object' && rawStatusJson.ok === false)) {
+          reachable = true;
+        }
       }
     }
 
     const agents = agentsRes.code === 0 ? parseInstalledAgents(agentsRes.stdout) : [];
     const bots = botsRes.code === 0 ? parseOrcaBotList(botsRes.stdout) : [];
-    const { servers: mcpServers, arkheRegistered: arkheMcpRegistered } = parseMcpServerNames(
-      mcpRes.code === 0 ? mcpRes.stdout : '',
-      botToolsRes.code === 0 ? botToolsRes.stdout : '',
-    );
+    const mcpStdout = mcpRes.code === 0 ? mcpRes.stdout : '';
+    const botToolsStdouts: string[] = [];
+    if (botToolsRes.code === 0 && botToolsRes.stdout) {
+      botToolsStdouts.push(botToolsRes.stdout);
+    }
+    let parsedMcp = parseMcpServerNames(mcpStdout, ...botToolsStdouts);
+
+    if (botToolsRes.code !== 0 || !parsedMcp.arkheRegistered) {
+      const envBot = process.env.ARKHE_ORCA_BOT?.trim();
+      const targetBotName = envBot
+        || bots.find((b) => !b.paused && /gemini 4-carbon/i.test(b.name))?.name
+        || bots.find((b) => /gemini 4-carbon/i.test(b.name))?.name
+        || bots.find((b) => !b.paused)?.name;
+      if (targetBotName) {
+        const botToolsFallbackRes = await this.safeExec([
+          'bot', 'tools', '--bot', targetBotName, '--environment', 'local', '--json',
+        ]);
+        if (botToolsFallbackRes.code === 0 && botToolsFallbackRes.stdout) {
+          botToolsStdouts.push(botToolsFallbackRes.stdout);
+          parsedMcp = parseMcpServerNames(mcpStdout, ...botToolsStdouts);
+        }
+      }
+    }
+
+    const { servers: mcpServers, arkheRegistered: arkheMcpRegistered } = parsedMcp;
     const activeWorkersCount = workersRes.code === 0 ? parseActiveWorkersCount(workersRes.stdout) : 0;
 
     const result: OrcadRuntimeStatus = {
       reachable,
       state: reachable ? 'ready' : 'offline',
-      runtimeId: typeof runtimeId === 'string' && runtimeId ? runtimeId : null,
-      appVersion: typeof appVersion === 'string' && appVersion ? appVersion : null,
+      runtimeId,
+      appVersion,
       agents,
       bots,
       mcpServers,
@@ -625,13 +752,16 @@ export class OrcadRuntimeClient {
         '--id', input.existing.gateId, '--resolution', input.resolution.slice(0, 1000), '--json',
       ]);
       if (res.code === 0) {
-        return {
-          ...input.existing,
-          synced: true,
-          gateStatus: 'resolved',
-          resolution: input.resolution,
-          updatedAt: this.now(),
-        };
+        const rawJson = tryParseJson(res.stdout);
+        if (!(rawJson && typeof rawJson === 'object' && !Array.isArray(rawJson) && rawJson.ok === false)) {
+          return {
+            ...input.existing,
+            synced: true,
+            gateStatus: 'resolved',
+            resolution: input.resolution,
+            updatedAt: this.now(),
+          };
+        }
       }
     }
 
@@ -647,7 +777,7 @@ export class OrcadRuntimeClient {
 }
 
 function extractAssistantText(raw: string): string | null {
-  const data = tryParseJson(raw);
+  const data = unwrapOrcaJson(raw);
   if (!data) return null;
 
   const extractContent = (entry: any): string | null => {
@@ -672,10 +802,10 @@ function extractAssistantText(raw: string): string | null {
 
   const entries: unknown[] = Array.isArray(data)
     ? data
-    : Array.isArray(data.messages)
-      ? data.messages
-      : Array.isArray(data.entries)
-        ? data.entries
+    : Array.isArray(data.entries)
+      ? data.entries
+      : Array.isArray(data.messages)
+        ? data.messages
         : Array.isArray(data.items)
           ? data.items
           : Array.isArray(data.history)
@@ -685,7 +815,7 @@ function extractAssistantText(raw: string): string | null {
   for (let i = entries.length - 1; i >= 0; i--) {
     const e = entries[i] as Record<string, any>;
     if (!e || typeof e !== 'object') continue;
-    const role = String(e.role ?? e.sender ?? e.kind ?? e.type ?? e.message?.role ?? '').toLowerCase();
+    const role = String(e.role ?? e.sender ?? e.message?.role ?? e.kind ?? e.type ?? '').toLowerCase();
     if (role === 'assistant' || role === 'agent' || role === 'model') {
       const txt = extractContent(e);
       if (txt) return txt;
@@ -695,8 +825,10 @@ function extractAssistantText(raw: string): string | null {
   for (let i = entries.length - 1; i >= 0; i--) {
     const e = entries[i] as Record<string, any>;
     if (!e || typeof e !== 'object') continue;
-    const role = String(e.role ?? e.sender ?? e.kind ?? e.type ?? e.message?.role ?? '').toLowerCase();
-    if (role === 'user' || role === 'human' || role === 'system') continue;
+    const kind = String(e.kind ?? e.type ?? '').toLowerCase();
+    if (kind === 'tool' || kind === 'tool_call' || kind === 'tool_result') continue;
+    const role = String(e.role ?? e.sender ?? e.message?.role ?? kind).toLowerCase();
+    if (role === 'user' || role === 'human' || role === 'system' || role === 'tool') continue;
     const txt = extractContent(e);
     if (txt) return txt;
   }
@@ -843,9 +975,9 @@ export class OrcadChannel implements SeatChannel {
     const waitRes = await this.runCli([
       'agent', 'wait', requestId, '--timeout', String(timeoutSec), '--environment', 'local', '--json',
     ], combinedSignal);
-    const waitJson = tryParseJson(waitRes.stdout);
-    const waitState = String(waitJson?.status ?? waitJson?.outcome ?? '').toLowerCase();
-    if (waitRes.code === 2 || waitState === 'timed_out') {
+    const waitPayload = unwrapOrcaJson(waitRes.stdout);
+    const waitState = String(waitPayload?.status ?? waitPayload?.outcome ?? waitPayload?.state ?? '').toLowerCase();
+    if (waitRes.code === 2 || waitState === 'timed_out' || waitState === 'timeout') {
       throw new ChannelError('timeout', `orcad wait timed out after ${elapsed(t0)}ms`);
     }
     if (waitRes.code !== 0) {

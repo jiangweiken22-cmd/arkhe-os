@@ -11,6 +11,7 @@ import {
   OrcadRuntimeClient,
   Router,
   parseOrcaBotList,
+  unwrapOrcaJson,
   type ExecOrcaFn,
 } from './index.js';
 
@@ -310,6 +311,317 @@ test('OrcadChannel：会话池复用（launch→send→wait→read）与 5 模�
     assert.equal(recovered.result.channel, 'orcad');
     assert.equal(recovered.result.model, 'gemini-4-neon');
     assert.equal(recovered.degradedFrom, undefined);
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test('unwrapOrcaJson & OrcadRuntimeClient：真实 Orca 1.4.301 RPC 信封解包、bot tools --bot 回退与 worker 终态过滤', async () => {
+  assert.deepEqual(
+    unwrapOrcaJson(JSON.stringify({ id: 'rpc-1', ok: true, result: { foo: 'bar' }, _meta: { runtimeId: 'rt-1' } })),
+    { foo: 'bar' },
+  );
+  assert.equal(
+    unwrapOrcaJson(JSON.stringify({ id: 'rpc-2', ok: false, error: { message: 'boom' } })),
+    undefined,
+  );
+  assert.deepEqual(unwrapOrcaJson(JSON.stringify({ flat: 123 })), { flat: 123 });
+  assert.deepEqual(unwrapOrcaJson(JSON.stringify({ ok: true })), { ok: true });
+
+  const seenCmds: string[][] = [];
+  const execOrca: ExecOrcaFn = async (args) => {
+    seenCmds.push(args);
+    const cmd = args.slice(0, 2).join(' ');
+    if (args[0] === 'status') {
+      return {
+        code: 0,
+        stdout: JSON.stringify({
+          id: 'local-status',
+          ok: true,
+          result: {
+            target: { kind: 'local' },
+            app: { running: true, pid: 30196 },
+            runtime: {
+              state: 'ready',
+              reachable: true,
+              runtimeId: '888075b6-5085-4ca5-8c5d-efc97af44d8a',
+              appVersion: '1.4.301',
+            },
+          },
+          _meta: { runtimeId: '888075b6-5085-4ca5-8c5d-efc97af44d8a' },
+        }),
+        stderr: '',
+      };
+    }
+    if (cmd === 'agent installed') {
+      return {
+        code: 0,
+        stdout: JSON.stringify({
+          id: 'rpc-agents-uuid',
+          ok: true,
+          result: {
+            agents: [
+              { id: 'claude', name: 'Claude', default: false },
+              { id: 'gemini', name: 'Gemini', default: true },
+              { id: 'antigravity', name: 'Antigravity', default: false },
+              { id: 'dsh', name: 'DeepSeek Harness', default: false },
+            ],
+          },
+        }),
+        stderr: '',
+      };
+    }
+    if (cmd === 'bot list') {
+      return {
+        code: 0,
+        stdout: [
+          '"bot:Carbon 旗舰五梯队集群" (gemini, paused)  id address: bot:fb0e90b9-c4b1-4a83-bd4d-b03227aa42dc',
+          '  For: "我是你的 Carbon 旗舰全栈集群总控……"',
+          '  Linked: nothing (whether each app is installed there is unknown)',
+          '  Chats: 14 (Home plus 13 others; list them with: orca bot chats --bot "Carbon 旗舰五梯队集群")',
+          '',
+          '"bot:Gemini 4-Carbon" (gemini, you)  id address: bot:079a258f-5fc9-46f6-aa78-64bdf1341561',
+          '  For: "统筹，广度思考，分配"',
+          '',
+          'bot:Antigravity-Neon (antigravity)  id address: bot:8eb1c0d1-7f97-4b91-9cb6-f0bde17c64f6',
+          '  For: "开发，检测"',
+          '',
+          '',
+          'Hand work to a bot (it takes over): orca orchestration send --to bot:<name>',
+          'Ask one: orca orchestration send --to bot:<name> --type question',
+          'Titles only help humans scan the list.',
+          'On a paired server, pass --on <server>.',
+          'A bot on another computer: put its `--on <server>` before `--to`, as its "On:" line shows.',
+        ].join('\n'),
+        stderr: '',
+      };
+    }
+    if (cmd === 'mcp list') {
+      return {
+        code: 0,
+        stdout: JSON.stringify({
+          id: 'rpc-mcp-uuid',
+          ok: true,
+          result: {
+            servers: [
+              { id: 'uuid-1', name: 'codegraph', transport: 'command' },
+              { id: 'uuid-2', name: 'local-tools', transport: 'command' },
+            ],
+          },
+        }),
+        stderr: '',
+      };
+    }
+    if (cmd === 'bot tools') {
+      if (!args.includes('--bot')) {
+        // 模拟守护进程在 tmpdir() 下不带 --bot 时返回非 0
+        return { code: 1, stdout: '', stderr: 'not inside a bot workspace' };
+      }
+      assert.equal(args[args.indexOf('--bot') + 1], 'Gemini 4-Carbon');
+      return {
+        code: 0,
+        stdout: JSON.stringify({
+          id: 'rpc-bot-tools-uuid',
+          ok: true,
+          result: {
+            agent: 'gemini',
+            own: [
+              { name: 'cua-driver', detail: '/Users/ken/.local/bin/cua-driver mcp', remote: false },
+              { name: 'arkhe-os', detail: 'node --disable-warning=ExperimentalWarning /Users/ken/arkhe-os/apps/mcp/dist/index.js', remote: false },
+            ],
+            inherited: [
+              { name: 'context7', detail: 'npx context7', remote: false },
+            ],
+          },
+        }),
+        stderr: '',
+      };
+    }
+    if (cmd === 'orchestration worker-list') {
+      return {
+        code: 0,
+        stdout: JSON.stringify({
+          id: 'rpc-workers-uuid',
+          ok: true,
+          result: {
+            workers: [
+              { dispatchId: 'ctx_live_1', taskId: 'task_1', state: 'ready', liveness: 'live', terminalState: 'active' },
+              { dispatchId: 'ctx_done_1', taskId: 'task_2', state: 'succeeded', liveness: 'exited', terminalState: 'released' },
+              { dispatchId: 'ctx_done_2', taskId: 'task_3', state: 'succeeded', liveness: 'unverifiable' },
+              { dispatchId: 'ctx_exited_1', taskId: 'task_4', state: 'ready', liveness: 'exited', terminalState: 'active' },
+              { dispatchId: 'ctx_rel_1', taskId: 'task_5', state: 'working', liveness: 'live', terminalState: 'released' },
+            ],
+          },
+        }),
+        stderr: '',
+      };
+    }
+    return { code: 1, stdout: '', stderr: 'unexpected' };
+  };
+
+  const client = new OrcadRuntimeClient({ execOrca, now: () => 20_000 });
+  const status = await client.getStatus(sampleChannels);
+  assert.equal(status.reachable, true);
+  assert.equal(status.state, 'ready');
+  assert.equal(status.runtimeId, '888075b6-5085-4ca5-8c5d-efc97af44d8a', '不得把外层 id: "local-status" 误当 runtimeId');
+  assert.equal(status.appVersion, '1.4.301');
+  assert.equal(status.agents.length, 4);
+  assert.equal(status.agents.find((a) => a.id === 'gemini')?.default, true);
+
+  // bots 解析：去引号、去 bot: 前缀、提 id address、过滤 you/paused、去 For 引号、跳过末尾 CLI 帮助行
+  assert.equal(status.bots.length, 3);
+  assert.deepEqual(status.bots[0], {
+    id: 'bot:fb0e90b9-c4b1-4a83-bd4d-b03227aa42dc',
+    name: 'Carbon 旗舰五梯队集群',
+    agent: 'gemini',
+    roleSummary: '我是你的 Carbon 旗舰全栈集群总控……',
+    paused: true,
+  });
+  assert.deepEqual(status.bots[1], {
+    id: 'bot:079a258f-5fc9-46f6-aa78-64bdf1341561',
+    name: 'Gemini 4-Carbon',
+    agent: 'gemini',
+    roleSummary: '统筹，广度思考，分配',
+  });
+  assert.deepEqual(status.bots[2], {
+    id: 'bot:8eb1c0d1-7f97-4b91-9cb6-f0bde17c64f6',
+    name: 'Antigravity-Neon',
+    agent: 'antigravity',
+    roleSummary: '开发，检测',
+  });
+
+  // bot tools 自动补跑 --bot "Gemini 4-Carbon" 并同时合并 mcp list + own + inherited
+  assert.equal(status.arkheMcpRegistered, true);
+  assert.ok(status.mcpServers.includes('codegraph'));
+  assert.ok(status.mcpServers.includes('arkhe-os'));
+  assert.ok(status.mcpServers.includes('cua-driver'));
+  assert.ok(status.mcpServers.includes('context7'));
+  assert.ok(seenCmds.some((c) => c[0] === 'bot' && c[1] === 'tools' && c.includes('--bot')));
+
+  // 仅统计真正活跃的 worker（排除 succeeded / exited / released）
+  assert.equal(status.activeWorkersCount, 1);
+});
+
+test('OrcadChannel & syncSessionGate：真实 RPC 信封解包严防外层 id 误夺并精准读取 entries 中 assistant 文本', async () => {
+  const workDir = mkdtempSync(join(tmpdir(), 'arkhe-orcad-envelope-test-'));
+  try {
+    const seenSendSessions: string[] = [];
+    const seenWaitReqs: string[] = [];
+    const execOrca: ExecOrcaFn = async (args) => {
+      if (args[0] === 'agent' && args[1] === 'launch') {
+        return {
+          code: 0,
+          stdout: JSON.stringify({
+            id: 'outer-rpc-launch-id',
+            ok: true,
+            result: { orcaSessionId: '65eb20e1-6268-4bf2-a4da-92ed0baee626' },
+            _meta: { runtimeId: '888075b6-5085-4ca5-8c5d-efc97af44d8a' },
+          }),
+          stderr: '',
+        };
+      }
+      if (args[0] === 'agent' && args[1] === 'send') {
+        seenSendSessions.push(args[2]);
+        return {
+          code: 0,
+          stdout: JSON.stringify({
+            id: 'outer-rpc-send-id',
+            ok: true,
+            result: { requestId: 'req-real-uuid-42' },
+          }),
+          stderr: '',
+        };
+      }
+      if (args[0] === 'agent' && args[1] === 'wait') {
+        seenWaitReqs.push(args[2]);
+        return {
+          code: 0,
+          stdout: JSON.stringify({
+            id: 'outer-rpc-wait-id',
+            ok: true,
+            result: { state: 'completed' },
+          }),
+          stderr: '',
+        };
+      }
+      if (args[0] === 'agent' && args[1] === 'read') {
+        return {
+          code: 0,
+          stdout: JSON.stringify({
+            id: 'outer-rpc-read-id',
+            ok: true,
+            result: {
+              entries: [
+                { kind: 'message', role: 'user', text: 'question' },
+                { kind: 'tool', name: 'execute', state: 'completed', text: 'tool-noise' },
+                { kind: 'message', role: 'assistant', text: '真实信封回复内容' },
+                { kind: 'tool', name: 'cleanup', state: 'completed', text: 'tail-tool-noise' },
+              ],
+            },
+          }),
+          stderr: '',
+        };
+      }
+      if (args[0] === 'orchestration' && args[1] === 'run-create') {
+        return {
+          code: 0,
+          stdout: JSON.stringify({ id: 'outer-rpc-run-id', ok: true, result: { runId: 'run_real_99' } }),
+          stderr: '',
+        };
+      }
+      if (args[0] === 'orchestration' && args[1] === 'task-create') {
+        return {
+          code: 0,
+          stdout: JSON.stringify({ id: 'outer-rpc-task-id', ok: true, result: { task: { id: 'task_real_88' } } }),
+          stderr: '',
+        };
+      }
+      if (args[0] === 'orchestration' && args[1] === 'gate-create') {
+        return {
+          code: 0,
+          stdout: JSON.stringify({ id: 'outer-rpc-gate-id', ok: true, result: { id: 'gate_real_77' } }),
+          stderr: '',
+        };
+      }
+      return { code: 1, stdout: '', stderr: 'unexpected' };
+    };
+
+    const ch = new OrcadChannel({ workspaceDir: workDir, execOrca });
+    const res = await ch.call(sampleReq(), 'gemini-4-neon', sig());
+    assert.deepEqual(seenSendSessions, ['65eb20e1-6268-4bf2-a4da-92ed0baee626'], '必须解包并支持裸 UUID orcaSessionId，不得误用 outer-rpc-launch-id');
+    assert.deepEqual(seenWaitReqs, ['req-real-uuid-42'], '必须解包 requestId，不得误用 outer-rpc-send-id');
+    assert.equal(res.text, '真实信封回复内容');
+
+    // 验证当 result 缺少 id 时严禁回退误夺外层信封 id
+    const missingInnerClient = new OrcadRuntimeClient({
+      execOrca: async () => ({
+        code: 0,
+        stdout: JSON.stringify({ id: 'outer-rpc-should-never-leak', ok: true, result: {} }),
+        stderr: '',
+      }),
+      now: () => 1000,
+    });
+    const fallback = await missingInnerClient.syncSessionGate({
+      sessionId: 'sess-no-leak',
+      title: '防外层ID泄露测试',
+      state: 'grilling',
+    });
+    assert.equal(fallback.mode, 'local_ledger');
+    assert.notEqual(fallback.runId, 'outer-rpc-should-never-leak');
+
+    // 验证 syncSessionGate 真实信封提取 runId / taskId / gateId
+    const liveClient = new OrcadRuntimeClient({ execOrca, now: () => 2000 });
+    const link = await liveClient.syncSessionGate({
+      sessionId: 'sess-envelope-1',
+      title: '信封同步验证',
+      state: 'issued',
+      question: '是否放行？',
+    });
+    assert.equal(link.mode, 'orcad_live');
+    assert.equal(link.runId, 'run_real_99');
+    assert.equal(link.taskId, 'task_real_88');
+    assert.equal(link.gateId, 'gate_real_77');
+    assert.equal(link.gateStatus, 'pending');
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }
