@@ -7,7 +7,7 @@
 ## 一、全网多源检索补数引擎（`webGrounding.ts`）
 
 ### 1. 信息缺口自动识别与脱敏外发管道
-系统在创建开放议题或调用 `POST /api/sessions/:id/ground`（或 MCP `ground_decision`）时，按五类高频外部客观缺口自动生成检索词：
+系统在创建开放议题或引导轮次时，默认执行零延迟的**本地精选经管语料自动补数（`allowNetwork: false`）**，不向公网发起外发请求；仅在显式调用 `POST /api/sessions/:id/ground`（前端点击「全网检索补数」或 `/ground` 指令）或 MCP `ground_decision` 时，才会按五类高频外部客观缺口触发真外网公开检索（Wikipedia / GitHub / DuckDuckGo）：
 - `industry_benchmark`（行业毛利、坪效、复购与存活基率）
 - `competitor_pricing`（竞品定价带与现有替代品成交价）
 - `open_source_precedent`（同类 MIT/Apache-2.0 商用友好开源方案）
@@ -61,7 +61,7 @@
 
 ### 1. 内置语料规模与结构（零第三方依赖、纯离线确定性）
 - **28 个经典经管定量框架（`BUSINESS_FRAMEWORKS`）**：覆盖商业模式画布（BMC 9 格）、精益画布、波特五力、波特价值链、JTBD、颠覆式创新、7 Powers、单位经济（LTV/CAC/CM1）、Rule of 40 & Burn Multiple、Slicing Pie 动态股权、4 年成熟期 + 1 年 Cliff、Good/Bad Leaver 回购定价、边际贡献与盈亏平衡、ESOP 与投前/投后估值稀释、新《公司法》五年实缴与对赌红线、Van Westendorp PSM、Gabor-Granger 价格弹性、中国增值税进项专票与渠道返佣税负倒挂、CCC 现金周转与 6 个月安全垫、NRR/GRR 留存、招聘 ROI 90 天止损、全口径人力成本、安索夫矩阵、蓝海 ERRC、贝叶斯单向门/双向门、事前验尸与外部基率、冷启动原子网络、RICE/ICE 优先级。
-- **38 个中外正反商业案例（`BUSINESS_CASES`）**：
+- **42 个中外正反商业案例（`BUSINESS_CASES`）**：
   - 全覆盖全部 7 类 `InquiryKind`（`venture` / `equity` / `hire` / `pricing` / `strategy` / `personal` / `other`），每一类均具备 `>= 4` 条且**正例与反例对称**，防止单边确认偏误；
   - 诚实标注 `evidenceLevel: 'real_company_case' | 'industry_pattern'`：具名企业与公开财报/司法/监管事件（如真功夫 50/47 僵局、华为 TUP、蜜雪冰城供应链、WeWork 租约错配、Costco 会员费模式、钟薛高失速、苹果 John Browett、小米早期核心班子、乐视资金链、新东方转型东方甄选、头部主播 13.41 亿补税、跨境小额豁免政策收紧、瑞幸快取店等）标为 `real_company_case`；行业通用反模式诚实标为 `industry_pattern`。
   - **彻底去特调**：不包含任何针对特定测试截图硬塞的触发词（如已清理 `'黑客松'` 关键词）。
@@ -70,7 +70,9 @@
 
 ---
 
-## 四、防过拟合 RSI 自迭代引擎设计（`rsi.ts`）
+## 四、防过拟合 RSI 参数自调优引擎设计（`rsi.ts`）
+
+> **设计边界声明**：源策的 RSI 引擎定位为**「带 42 条独立留出集零退化门禁的参数自调优引擎」**（仅调节受控的 `RsiRuntimeConfig` 运行时阈值与提示词开关），绝不夸大为无约束自我改写代码或绕过硬安全门禁。
 
 ### 1. 学术基石（11 项核心机制工程化落地）
 整合 Multi-Agent Debate（Du et al.）、Degeneration-of-Thought 强制异议（Liang et al.）、Reflexion 情景反思（Shinn et al.）、TextGrad 文本梯度留出回归（Yuksekgonul et al.）、Voyager 验证后单调技能入库（Wang et al.）、ADAS 参数化系统搜索（Hu et al.）、说服辩论裁判隔离（Khan et al.）、Sycophancy 谄媚防御（Sharma et al.）以及外部信号自纠（Huang et al.）等核心规律：**严禁让模型在没有外部验证信号与独立留出集的情况下“自评自改”。**

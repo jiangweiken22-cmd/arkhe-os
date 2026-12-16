@@ -632,6 +632,7 @@ export type ServerEvent<S extends SeatId = SeatRole> =
   | { type: 'seat.chat.start'; seat: S; author: string }
   | { type: 'seat.chat.delta'; seat: S; text: string }
   | { type: 'seat.chat.done'; reply: ChatRoomReplyRecord<S> }
+  | { type: 'seat.chat.error'; seat: S; error: string }
   | { type: 'orcad.synced'; link: OrcadSessionLink };
 
 export const SEAT_DISPLAY_NAMES: Record<Edition, Record<Locale, Record<SeatRole, string>>> = {

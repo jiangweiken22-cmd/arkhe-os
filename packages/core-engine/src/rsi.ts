@@ -197,6 +197,73 @@ function clampScore(v: number): number {
   return Math.max(0, Math.min(100, Math.round(v)));
 }
 
+const VALID_RSI_PATCH_CATEGORIES: ReadonlySet<RsiPatchCategory> = new Set([
+  'question_heuristic',
+  'knowledge_benchmark',
+  'seat_routing_rule',
+  'anti_sycophancy_guard',
+]);
+
+const VALID_RSI_EFFECT_KEYS = new Set([
+  'enforceTermAnchoring',
+  'injectKnowledgeBenchmarks',
+  'tightenSeatRouting',
+  'boostAntiSycophancyTension',
+  'relevanceThresholdDelta',
+  'suppressDissentForTest',
+]);
+
+/** 校验外部传入的 RSI 候选补丁结构与字段合法性（返回错误列表，空数组表示合法） */
+export function validateRsiPatchCandidate(raw: unknown): string[] {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return ['patch must be a JSON object'];
+  }
+  const o = raw as Record<string, unknown>;
+  const errors: string[] = [];
+
+  if (typeof o.id !== 'string' || !o.id.trim() || o.id.trim().length > 120) {
+    errors.push('id must be a non-empty string ≤ 120 chars');
+  }
+  if (typeof o.category !== 'string' || !VALID_RSI_PATCH_CATEGORIES.has(o.category as RsiPatchCategory)) {
+    errors.push('category must be question_heuristic | knowledge_benchmark | seat_routing_rule | anti_sycophancy_guard');
+  }
+  if (typeof o.title !== 'string' || !o.title.trim() || o.title.trim().length > 200) {
+    errors.push('title must be a non-empty string ≤ 200 chars');
+  }
+  if (typeof o.rationale !== 'string' || o.rationale.length > 1000) {
+    errors.push('rationale must be a string ≤ 1000 chars');
+  }
+  if (!Array.isArray(o.targetSignals) || o.targetSignals.length > 20 || !o.targetSignals.every((s) => typeof s === 'string' && s.length <= 80)) {
+    errors.push('targetSignals must be an array of at most 20 strings ≤ 80 chars');
+  }
+  if (!o.effects || typeof o.effects !== 'object' || Array.isArray(o.effects)) {
+    errors.push('effects must be an object');
+  } else {
+    const eff = o.effects as Record<string, unknown>;
+    for (const [k, v] of Object.entries(eff)) {
+      if (!VALID_RSI_EFFECT_KEYS.has(k)) {
+        errors.push(`effects.${k} is not an allowed effect field`);
+        continue;
+      }
+      if (v === undefined) continue;
+      if (k === 'relevanceThresholdDelta') {
+        if (typeof v !== 'number' || !Number.isFinite(v) || v < -5 || v > 5) {
+          errors.push('effects.relevanceThresholdDelta must be a finite number in [-5, 5]');
+        }
+      } else if (typeof v !== 'boolean') {
+        errors.push(`effects.${k} must be a boolean`);
+      }
+    }
+  }
+  if (o.modifiesRebuttalGate !== undefined && typeof o.modifiesRebuttalGate !== 'boolean') {
+    errors.push('modifiesRebuttalGate must be a boolean');
+  }
+  if (o.createdAt !== undefined && (typeof o.createdAt !== 'number' || !Number.isFinite(o.createdAt) || o.createdAt < 0)) {
+    errors.push('createdAt must be a non-negative finite number');
+  }
+  return errors;
+}
+
 /** 将单个候选补丁的真实参数合并到运行时配置中（供留出集实跑与服务端消费共用） */
 export function applyPatchToRuntimeConfig(
   base: Readonly<RsiRuntimeConfig>,
@@ -1137,6 +1204,8 @@ function evaluateHoldoutCaseScore(c: RsiHoldoutCase, cfg: Readonly<RsiRuntimeCon
   return Math.max(0, Math.min(100, Number(score.toFixed(2))));
 }
 
+const holdoutBaselineScoresCache = new WeakMap<RsiHoldoutBaselineSummary, readonly number[]>();
+
 /** 评测当前基线在 42 条独立留出集上的得分与不变量通过率 */
 export function evaluateHoldoutBaseline(
   runtimeConfig: Readonly<RsiRuntimeConfig> = DEFAULT_RSI_RUNTIME_CONFIG,
@@ -1162,7 +1231,7 @@ export function evaluateHoldoutBaseline(
     if (c.adversarialTrap) trapCoverage[c.adversarialTrap]++;
   }
 
-  return {
+  const summary: RsiHoldoutBaselineSummary = {
     holdoutTotal: RSI_HOLDOUT_SUITE.length,
     passedCount,
     passRate: Number((passedCount / RSI_HOLDOUT_SUITE.length).toFixed(4)),
@@ -1171,6 +1240,8 @@ export function evaluateHoldoutBaseline(
     perKindCounts,
     trapCoverage,
   };
+  holdoutBaselineScoresCache.set(summary, scores);
+  return summary;
 }
 
 /**
@@ -1181,9 +1252,13 @@ export function evaluateHoldoutBaseline(
  */
 export function verifyRsiPatchesWithHoldout(
   candidates: readonly RsiCandidatePatch[],
+  precomputedBaseline?: RsiHoldoutBaselineSummary,
 ): RsiPatchVerificationResult[] {
-  const invariants = verifyRebuttalGateInvariants();
-  const baselineScores = RSI_HOLDOUT_SUITE.map((c) => evaluateHoldoutCaseScore(c, DEFAULT_RSI_RUNTIME_CONFIG));
+  const invariants = precomputedBaseline?.invariants ?? verifyRebuttalGateInvariants();
+  const cachedScores = precomputedBaseline ? holdoutBaselineScoresCache.get(precomputedBaseline) : undefined;
+  const baselineScores = cachedScores && cachedScores.length === RSI_HOLDOUT_SUITE.length
+    ? cachedScores
+    : RSI_HOLDOUT_SUITE.map((c) => evaluateHoldoutCaseScore(c, DEFAULT_RSI_RUNTIME_CONFIG));
   const baselineAvgScore = Number(
     (baselineScores.reduce((a, b) => a + b, 0) / baselineScores.length).toFixed(3),
   );
@@ -1356,7 +1431,7 @@ export function runRsiIteration(input: {
 
   const candidates = [...byId.values()];
   const baseline = evaluateHoldoutBaseline();
-  const results = verifyRsiPatchesWithHoldout(candidates);
+  const results = verifyRsiPatchesWithHoldout(candidates, baseline);
   const promotedPatches = results.filter((r) => r.status === 'promoted').map((r) => r.patch);
   const rejectedPatches = results
     .filter((r) => r.status === 'rejected')

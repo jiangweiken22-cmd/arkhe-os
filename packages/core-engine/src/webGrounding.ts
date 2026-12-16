@@ -178,7 +178,7 @@ const CURATED_BENCHMARKS: readonly CuratedBenchmark[] = [
 
 const SOFTWARE_OR_AI_RE = /(开源|GitHub|代码|软件|SaaS|AI|大模型|智能体|Agent|MCP|系统|平台|小程序|App|工具|插件|自研|算法|黑客松|编程)/i;
 const TAX_LEGAL_RE = /(税|专票|发票|返佣|代理|渠道|合规|牌照|许可|章程|股权|股份|分红|回购|合同|法务|跨境|出口|消防)/i;
-const PRICING_RE = /(定价|价格|客单价|收费|会员|月卡|订阅|付费|毛利|涨价|降价|竞品|替代品|套餐|99|199)/i;
+const PRICING_RE = /(?:定价|价格|客单价|收费|会员|月卡|订阅|付费|毛利|涨价|降价|竞品|替代品|套餐|(?<![a-z0-9])(?:99|199|299|399|499)\s*(?:元|块|人民币|cny|rmb|usd|\$|\/月|\/年|每月|每年)(?![a-z0-9])|[$¥￥]\s*(?:99|199|299|399|499)(?![a-z0-9]))/i;
 const HIRE_COMP_RE = /(招聘|招人|全职|兼职|底薪|薪资|薪酬|课时费|期权|高管|销售|外包|团队|合伙人|辞职|跳槽|读博)/i;
 
 const PLACEHOLDER_RE = /\[(?:EMAIL|ID|PHONE|AMOUNT|ORG|PERSON)_\d+\]/g;
@@ -434,6 +434,7 @@ async function fetchWikipedia(
   );
   const res = await fetchImpl(endpoint, {
     headers: { 'user-agent': 'ArkheOS-Grounding/0.1 (local-decision-assistant)' },
+    redirect: 'error',
     signal: AbortSignal.timeout(timeoutMs),
   });
   if (!res.ok) throw new Error(`wikipedia HTTP ${res.status}`);
@@ -478,6 +479,7 @@ async function fetchGitHubRepos(
       accept: 'application/vnd.github+json',
       'user-agent': 'ArkheOS-Grounding/0.1',
     },
+    redirect: 'error',
     signal: AbortSignal.timeout(timeoutMs),
   });
   if (!res.ok) throw new Error(`github HTTP ${res.status}`);
@@ -524,6 +526,7 @@ async function fetchDuckDuckGo(
   );
   const res = await fetchImpl(endpoint, {
     headers: { 'user-agent': 'ArkheOS-Grounding/0.1' },
+    redirect: 'error',
     signal: AbortSignal.timeout(timeoutMs),
   });
   if (!res.ok) throw new Error(`duckduckgo HTTP ${res.status}`);

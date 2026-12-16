@@ -435,6 +435,16 @@ export function useWorkbench(): Workbench {
               });
               if (evId === null) return;
             }
+            if (evAny.type === 'seat.chat.error' && evAny.seat) {
+              const s = evAny.seat;
+              setChatStreams((prev) => {
+                if (!(s in prev)) return prev;
+                const next = { ...prev };
+                delete next[s];
+                return next;
+              });
+              if (evId === null) return;
+            }
             if (evAny.type === 'orcad.synced' && evAny.link) {
               const link = evAny.link;
               setLocalOrcadLink(link);
@@ -867,6 +877,14 @@ export function useWorkbench(): Workbench {
                 if (prevReplies.some((x) => x.id === rep.id)) return prev;
                 return { ...prev, chatReplies: [...prevReplies, rep] };
               });
+            } else if (ev.type === 'seat.chat.error') {
+              const s = ev.seat;
+              setChatStreams((prev) => {
+                if (!(s in prev)) return prev;
+                const next = { ...prev };
+                delete next[s];
+                return next;
+              });
             }
             if (evId !== null) {
               seenIdsRef.current.add(evId);
@@ -888,6 +906,10 @@ export function useWorkbench(): Workbench {
           });
           if (currentRef.current !== id) return false;
           replies = res.replies ?? [];
+          if (res.failedSeats && res.failedSeats.length > 0) {
+            const failedNames = res.failedSeats.map((f) => seatName(f.seat as SeatId, snapshot?.seats)).join('、');
+            pushToast(`部分专家回应失败（${failedNames}），其余席位已保留`);
+          }
           if (res.userNote) {
             const note = res.userNote;
             setSnapshot((prev) => {

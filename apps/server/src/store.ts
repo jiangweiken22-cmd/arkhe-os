@@ -198,6 +198,11 @@ export class Store {
     );
   }
 
+  countSessions(): number {
+    const row = this.db.prepare('SELECT COUNT(*) AS count FROM sessions').get() as { count: number } | undefined;
+    return Number(row?.count ?? 0);
+  }
+
   list(): SessionSummary[] {
     const rows = this.db.prepare('SELECT id, idea, state, updated_at, orch, source, mode, parent_id, premise_json FROM sessions ORDER BY updated_at DESC, rowid DESC').all() as {
       id: string; idea: string; state: SessionState; updated_at: number; orch: string | null; source: SessionSource;

@@ -215,7 +215,7 @@ export async function getOrcadStatus(fallbackRuntime?: RuntimeInfo | null): Prom
 export function mentionSeats(
   id: string,
   body: { message: string; targetSeats?: SeatId[]; newEvidence?: string; author?: string },
-): Promise<{ userNote?: MidRunNote; replies: ChatRoomReplyRecord[] }> {
+): Promise<{ userNote?: MidRunNote; replies: ChatRoomReplyRecord[]; failedSeats?: Array<{ seat: string; error: string }> }> {
   return request(session(id) + '/mention', body);
 }
 

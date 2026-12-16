@@ -32,12 +32,14 @@ import {
   runRsiIteration,
   simulateAudience,
   systemPrompt,
+  validateRsiPatchCandidate,
   validateSeatModelBinding,
   validateSeatReply,
   type GroundingBrief,
   type MatchedFrameworkSummary,
   type ReferenceCaseSummary,
   type RsiCandidatePatch,
+  type RsiHoldoutBaselineSummary,
   type RsiPatchCategory,
   type RsiRuntimeConfig,
   type RsiSessionSnapshotInput,
@@ -208,6 +210,8 @@ export function createApp(o: AppOptions): Server {
   const runAudienceSim = o.audienceSimulator ?? simulateAudience;
   const subs = new Map<string, Set<(id: number | null, ev: ExtendedServerEvent) => void>>();
   const inFlightGuides = new Set<string>();
+  const inFlightMentions = new Set<string>();
+  const inFlightOrcadSyncs = new Set<string>();
   const abort = new AbortController();
   const predictHoldout = o.predictHoldoutAnswers ?? createDefaultHoldoutPredictor(router, abort.signal);
   const orcadClient = o.orcadClient ?? new OrcadRuntimeClient({ now });
@@ -218,6 +222,19 @@ export function createApp(o: AppOptions): Server {
   };
 
   const getActiveRsiConfig = (): RsiRuntimeConfig => resolveRsiRuntimeConfig(store.listPromotedRsiPatches());
+  let cachedHoldoutBaseline: { sig: string; baseline: RsiHoldoutBaselineSummary } | null = null;
+  const getCachedHoldoutBaseline = (
+    activeCfg: RsiRuntimeConfig,
+    promotedPatches: readonly { id: string; promotedAt: number }[],
+  ): RsiHoldoutBaselineSummary => {
+    const sig = `${JSON.stringify(activeCfg)}|${promotedPatches.map((p) => `${p.id}@${p.promotedAt}`).join(',')}`;
+    if (cachedHoldoutBaseline && cachedHoldoutBaseline.sig === sig) {
+      return cachedHoldoutBaseline.baseline;
+    }
+    const baseline = evaluateHoldoutBaseline(activeCfg);
+    cachedHoldoutBaseline = { sig, baseline };
+    return baseline;
+  };
 
   function bridgeFramework(fw: MatchedFrameworkSummary) {
     return {
@@ -783,9 +800,9 @@ export function createApp(o: AppOptions): Server {
   }
 
   function buildRsiStatusPayload() {
-    const activeCfg = getActiveRsiConfig();
-    const baseline = evaluateHoldoutBaseline(activeCfg);
     const promotedPatches = store.listPromotedRsiPatches();
+    const activeCfg = resolveRsiRuntimeConfig(promotedPatches);
+    const baseline = getCachedHoldoutBaseline(activeCfg, promotedPatches);
     const runs = store.listRsiRuns(20);
     const latestRun = runs[0] ?? null;
     const passRatePct = Math.round(baseline.passRate * 100);
@@ -865,7 +882,7 @@ export function createApp(o: AppOptions): Server {
       trapCoverage: baseline.trapCoverage,
       promotedPatches,
       runs,
-      evaluatedSessionCount: store.list().length,
+      evaluatedSessionCount: store.countSessions(),
       updatedAt,
       // 前端 RightPanel / m18Types 对齐字段
       version: 'rsi-m2.1',
@@ -1490,6 +1507,13 @@ export function createApp(o: AppOptions): Server {
       let extraCandidates: RsiCandidatePatch[] | undefined;
       if (b.extraCandidates !== undefined) {
         if (!Array.isArray(b.extraCandidates)) throw new HttpError(400, 'extraCandidates must be an array');
+        if (b.extraCandidates.length > 20) throw new HttpError(400, 'extraCandidates must contain at most 20 patches');
+        for (let i = 0; i < b.extraCandidates.length; i++) {
+          const errs = validateRsiPatchCandidate(b.extraCandidates[i]);
+          if (errs.length > 0) {
+            throw new HttpError(400, `extraCandidates[${i}] invalid: ${errs.join('; ')}`);
+          }
+        }
         extraCandidates = b.extraCandidates as RsiCandidatePatch[];
       }
       const recentRows = store.listRecentSessions(50);
@@ -1533,6 +1557,7 @@ export function createApp(o: AppOptions): Server {
           store.upsertPromotedRsiPatch(p, report.createdAt);
         }
       });
+      cachedHoldoutBaseline = null;
       const status = buildRsiStatusPayload();
       if (o.rsiDataDir) {
         mkdirSync(o.rsiDataDir, { recursive: true, mode: 0o700 });
@@ -1572,84 +1597,115 @@ export function createApp(o: AppOptions): Server {
 
       const resolved = resolveMentionTargets(message, b.targetSeats, r.seats, r.guide.at(-1));
       if (resolved.error) throw new HttpError(400, resolved.error);
-
-      const userNote: MidRunNote = {
-        id: randomUUID(),
-        author,
-        text: redact(message).text,
-        createdAt: now(),
-      };
-      // issued 冻结态严禁 UPDATE sessions 表（避开 sessions_frozen 触发器），仅追加事件流与独立聊天表
-      if (r.orch?.state !== 'issued') {
-        store.addHumanNote(r.id, userNote, now());
+      if (inFlightMentions.has(r.id)) {
+        throw new HttpError(409, 'mention already in progress for this session');
       }
-      record(r.id, { type: 'human.note', note: userNote });
 
-      const replies: ChatRoomReplyRecord<SeatId>[] = [];
-      for (const seatId of resolved.targets) {
-        record(r.id, { type: 'seat.chat.start', seat: seatId, author });
-        const prior = findLatestUtterance(r, seatId);
-        const seatSpec = r.seats.find((s) => s.id === seatId);
-        const choice = r.seatModels[seatId] ?? seatSpec?.model;
-        const { system, prompt, unredact } = buildChatMentionCall({
-          row: r,
-          seatId,
-          message,
-          newEvidence,
-          author,
-          prior,
-        });
-        const reqObj: SeatCallRequest<SeatId> = {
-          sessionId: r.id,
-          seat: seatId,
-          anonProposalId: r.orch?.anonId ?? 'ANON-PROP-MENTION',
-          system,
-          prompt,
-          round: 2,
-          attempt: 0,
-        };
-        let callRes;
-        try {
-          const out = await router.call(
-            reqObj,
-            abort.signal,
-            (delta) => publish(r.id, null, { type: 'seat.chat.delta', seat: seatId, text: delta }),
-            choice,
-          );
-          callRes = out.result;
-        } catch (e: any) {
-          throw new HttpError(503, `mention call failed for ${seatId}: ${String(e?.message ?? e)}`);
-        }
-
-        const evaluated = evaluateChatMentionReply({
-          rawText: callRes.text,
-          unredact,
-          prior,
-          message,
-          newEvidence,
-        });
-        const replyRecord: ChatRoomReplyRecord<SeatId> = {
+      inFlightMentions.add(r.id);
+      try {
+        const userNote: MidRunNote = {
           id: randomUUID(),
-          sessionId: r.id,
-          userMessage: message,
           author,
-          seatId,
-          seatName: seatDisplayName(seatId, r.locale, r.edition, r.seats),
-          stance: evaluated.stance,
-          claim: evaluated.claim,
-          evidence: evaluated.evidence,
-          flipCondition: evaluated.flipCondition,
-          model: callRes.model,
-          channel: callRes.channel,
-          ...(evaluated.blockedSycophancy ? { blockedSycophancy: true } : {}),
+          text: redact(message).text,
           createdAt: now(),
         };
-        store.insertChatReply(r.id, replyRecord);
-        record(r.id, { type: 'seat.chat.done', reply: replyRecord });
-        replies.push(replyRecord);
-      }
+        // issued 冻结态严禁 UPDATE sessions 表（避开 sessions_frozen 触发器），仅追加事件流与独立聊天表
+        if (r.orch?.state !== 'issued') {
+          store.addHumanNote(r.id, userNote, now());
+        }
+        record(r.id, { type: 'human.note', note: userNote });
 
-      return json(200, { userNote, replies });
+        const seatTasks = resolved.targets.map(async (seatId) => {
+          record(r.id, { type: 'seat.chat.start', seat: seatId, author });
+          const prior = findLatestUtterance(r, seatId);
+          const seatSpec = r.seats.find((s) => s.id === seatId);
+          const choice = r.seatModels[seatId] ?? seatSpec?.model;
+          const { system, prompt, unredact } = buildChatMentionCall({
+            row: r,
+            seatId,
+            message,
+            newEvidence,
+            author,
+            prior,
+          });
+          const reqObj: SeatCallRequest<SeatId> = {
+            sessionId: r.id,
+            seat: seatId,
+            anonProposalId: r.orch?.anonId ?? 'ANON-PROP-MENTION',
+            system,
+            prompt,
+            round: 2,
+            attempt: 0,
+          };
+          try {
+            const out = await router.call(
+              reqObj,
+              abort.signal,
+              (delta) => publish(r.id, null, { type: 'seat.chat.delta', seat: seatId, text: delta }),
+              choice,
+            );
+            const callRes = out.result;
+            const evaluated = evaluateChatMentionReply({
+              rawText: callRes.text,
+              unredact,
+              prior,
+              message,
+              newEvidence,
+            });
+            const replyRecord: ChatRoomReplyRecord<SeatId> = {
+              id: randomUUID(),
+              sessionId: r.id,
+              userMessage: message,
+              author,
+              seatId,
+              seatName: seatDisplayName(seatId, r.locale, r.edition, r.seats),
+              stance: evaluated.stance,
+              claim: evaluated.claim,
+              evidence: evaluated.evidence,
+              flipCondition: evaluated.flipCondition,
+              model: callRes.model,
+              channel: callRes.channel,
+              ...(evaluated.blockedSycophancy ? { blockedSycophancy: true } : {}),
+              createdAt: now(),
+            };
+            store.insertChatReply(r.id, replyRecord);
+            record(r.id, { type: 'seat.chat.done', reply: replyRecord });
+            return { ok: true as const, seat: seatId, reply: replyRecord };
+          } catch (e: any) {
+            const errMsg = String(e?.message ?? e);
+            record(r.id, { type: 'seat.chat.error', seat: seatId, error: errMsg });
+            return { ok: false as const, seat: seatId, error: errMsg };
+          }
+        });
+
+        const settled = await Promise.allSettled(seatTasks);
+        const replies: ChatRoomReplyRecord<SeatId>[] = [];
+        const failedSeats: Array<{ seat: string; error: string }> = [];
+        settled.forEach((item, idx) => {
+          if (item.status === 'fulfilled') {
+            if (item.value.ok) {
+              replies.push(item.value.reply);
+            } else {
+              failedSeats.push({ seat: item.value.seat, error: item.value.error });
+            }
+          } else {
+            const seatId = resolved.targets[idx];
+            const errMsg = String(item.reason?.message ?? item.reason);
+            record(r.id, { type: 'seat.chat.error', seat: seatId, error: errMsg });
+            failedSeats.push({ seat: seatId, error: errMsg });
+          }
+        });
+
+        if (replies.length === 0) {
+          return json(503, {
+            error: failedSeats.map((f) => `${f.seat}: ${f.error}`).join('; ') || 'mention call failed',
+            failedSeats,
+          });
+        }
+        return json(200, { userNote, replies, failedSeats });
+      } finally {
+        inFlightMentions.delete(r.id);
+      }
     }
     if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/orcad-sync$/))) {
       const b = await body(req);
@@ -1658,43 +1714,51 @@ export function createApp(o: AppOptions): Server {
       if (actionRaw !== 'sync_gate' && actionRaw !== 'resolve_gate' && actionRaw !== 'dispatch_plan') {
         throw new HttpError(400, 'action must be sync_gate | resolve_gate | dispatch_plan');
       }
-      const existing = store.getOrcadLink(r.id);
-      let link: OrcadSessionLink;
-      if (actionRaw === 'resolve_gate') {
-        const resolution = text(b.resolution, 'resolution', 1000);
-        let baseLink = existing;
-        if (!baseLink) {
-          const spec = deriveOrcadGateSpec(r, 'sync_gate');
-          baseLink = await orcadClient.syncSessionGate({
+      const resolution = actionRaw === 'resolve_gate' ? text(b.resolution, 'resolution', 1000) : undefined;
+      if (inFlightOrcadSyncs.has(r.id)) {
+        throw new HttpError(409, 'orcad sync already in progress for this session');
+      }
+      inFlightOrcadSyncs.add(r.id);
+      try {
+        const existing = store.getOrcadLink(r.id);
+        let link: OrcadSessionLink;
+        if (actionRaw === 'resolve_gate') {
+          let baseLink = existing;
+          if (!baseLink) {
+            const spec = deriveOrcadGateSpec(r, 'sync_gate');
+            baseLink = await orcadClient.syncSessionGate({
+              sessionId: r.id,
+              title: spec.title,
+              state: spec.state,
+              question: spec.question,
+              options: spec.options,
+              existing: null,
+              isReplay: isOrcadReplay(),
+            });
+          }
+          link = await orcadClient.resolveSessionGate({
+            existing: baseLink,
+            resolution: resolution!,
+            isReplay: isOrcadReplay(),
+          });
+        } else {
+          const spec = deriveOrcadGateSpec(r, actionRaw);
+          link = await orcadClient.syncSessionGate({
             sessionId: r.id,
             title: spec.title,
             state: spec.state,
             question: spec.question,
             options: spec.options,
-            existing: null,
+            existing,
             isReplay: isOrcadReplay(),
           });
         }
-        link = await orcadClient.resolveSessionGate({
-          existing: baseLink,
-          resolution,
-          isReplay: isOrcadReplay(),
-        });
-      } else {
-        const spec = deriveOrcadGateSpec(r, actionRaw);
-        link = await orcadClient.syncSessionGate({
-          sessionId: r.id,
-          title: spec.title,
-          state: spec.state,
-          question: spec.question,
-          options: spec.options,
-          existing,
-          isReplay: isOrcadReplay(),
-        });
+        store.saveOrcadLink(r.id, link);
+        record(r.id, { type: 'orcad.synced', link });
+        return json(200, { link });
+      } finally {
+        inFlightOrcadSyncs.delete(r.id);
       }
-      store.saveOrcadLink(r.id, link);
-      record(r.id, { type: 'orcad.synced', link });
-      return json(200, { link });
     }
     if (req.method === 'GET' && url.pathname === '/api/channels/health') return json(200, router.health());
     if (req.method === 'PUT' && url.pathname === '/api/bindings') throw new HttpError(501, 'bindings are fixed at startup in M1');

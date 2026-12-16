@@ -32,7 +32,12 @@ const CORE_MENTION_ALIASES: Record<CoreSeat, readonly string[]> = {
 };
 
 const MENTION_ALL_RE = /@(?:全体|全體|所有人|全员|全員|all|everyone)(?=$|[\s,，。！!？?:：;；])/i;
-const CONCRETE_CHAT_FACT_RE = /\d|合同|协议|发票|回单|授权证书|意见书|确认函|复核意见|复核函|执照|许可证|批文|压测报告|编号|文号|实测|流水|订单|预售|回款|invoice|contract|receipt|license|audit/i;
+const CHAT_EVIDENCE_ENTITY_RE = /(?:合同|协议|发票|专票|水单|回单|流水|编号|批文|定金|采购单|对账单|财报|审计|实测|留存|转化率|样本|访谈|问卷|截图|链接|https?:\/\/|授权证书|意见书|确认函|复核意见|复核函|执照|许可证|压测报告|文号|invoice|contract|receipt|license|audit)/i;
+const CHAT_EVIDENCE_DIGIT_RE = /\d/;
+
+export function hasConcreteChatEvidence(message: string): boolean {
+  return CHAT_EVIDENCE_ENTITY_RE.test(message) && CHAT_EVIDENCE_DIGIT_RE.test(message);
+}
 
 function escapeRegex(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -254,7 +259,7 @@ export function evaluateChatMentionReply(input: {
     if (wantsSoften) {
       const candidateEvidence = newEvidence?.trim()
         ? newEvidence.trim()
-        : CONCRETE_CHAT_FACT_RE.test(message)
+        : hasConcreteChatEvidence(message)
           ? message.trim()
           : undefined;
 

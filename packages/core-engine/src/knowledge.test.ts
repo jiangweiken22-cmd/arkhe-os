@@ -133,21 +133,49 @@ test('支持可选外部扩展语料 JSON 合并去重与损坏文件静默降�
           failureOrSuccessMechanism: '高周转未跑通导致临期报损吃掉全部毛利',
           sourceCitation: '生鲜冷链运营复盘 (2025)',
         },
+        {
+          id: 'case-custom-keymetrics-array',
+          kind: 'venture',
+          title: '区域冷链共享仓通过统一温控把损耗压到 2.8% 实现盈利',
+          polarity: 'positive',
+          industry: '冷链生鲜',
+          triggers: ['冷链', '共享仓', '温控', '损耗率', '冷库'],
+          keyMetrics: ['综合损耗率 <= 2.8%', '  ', '冷库周转天數 <= 3 天'],
+          lesson: '多商户共享冷库摊薄固定电费并通过动态预警控制临期报损',
+          sourceNote: '冷链物流协会实务汇编 (2025)',
+        },
       ],
     }), 'utf8');
 
     const loaded = loadMergedKnowledgeCorpus(extraPath);
     assert.equal(loaded.extraLoaded, true);
     assert.equal(loaded.frameworks.length, BUSINESS_FRAMEWORKS.length + 1);
-    assert.equal(loaded.cases.length, BUSINESS_CASES.length + 1);
+    assert.equal(loaded.cases.length, BUSINESS_CASES.length + 2);
+    const arrayCase = loaded.cases.find((c) => c.id === 'case-custom-keymetrics-array');
+    assert.ok(arrayCase, 'keyMetrics 为 string[] 的外部案例应成功加载而非静默丢弃');
+    assert.equal(arrayCase.benchmarkMetrics, '综合损耗率 <= 2.8%；冷库周转天數 <= 3 天');
+
+    // 文件未变时命中 mtimeMs 内存缓存直接复用对象引用
+    const loadedCached = loadMergedKnowledgeCorpus(extraPath);
+    assert.equal(loadedCached, loaded, '同一路径且 mtimeMs 未变时应命中内存缓存');
 
     const hit = matchKnowledgeForInquiry({
-      idea: '我们要做社区生鲜冷链前置仓，目前担心损耗率和冷库成本太高',
+      idea: '我们要做社区生鲜冷链前置仓与共享仓温控，目前担心损耗率和冷库成本太高',
       kind: 'venture',
       extraCorpusPath: extraPath,
     });
     assert.ok(hit.frameworks.some((f) => f.id === 'fw-custom-quantum-pricing'));
     assert.ok(hit.cases.some((c) => c.id === 'case-custom-coldchain'));
+    assert.ok(hit.cases.some((c) => c.id === 'case-custom-keymetrics-array'));
+
+    // 纯 ASCII 数字词边界：'99' 绝不得误命中 'xyz999'
+    const noiseWithDigits = matchKnowledgeForInquiry({
+      idea: 'xyz999 随便聊聊今天窗外云朵颜色和下午茶散步路线',
+      kind: 'other',
+      topK: 3,
+    });
+    assert.equal(noiseWithDigits.frameworks.length, 0);
+    assert.equal(noiseWithDigits.cases.length, 0);
 
     // 损坏 JSON 文件应静默降级不抛错
     const brokenPath = join(dir, 'broken.json');

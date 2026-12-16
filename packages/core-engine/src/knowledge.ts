@@ -5,6 +5,7 @@ import { extractTerms } from './gates.js';
 interface NodeFsLike {
   existsSync(path: string): boolean;
   readFileSync(path: string, encoding: 'utf8'): string;
+  statSync(path: string): { mtimeMs: number };
 }
 
 interface NodePathLike {
@@ -920,7 +921,7 @@ export const AGENT_DEBATE_OPERATORS: readonly AgentDebateOperator[] = [
 
 const BUSINESS_SIGNAL_GROUPS: ReadonlyArray<{ re: RegExp; boostTags: string[] }> = [
   { re: /(股权|股份|分红|表决权|期权|成熟期|vesting|cliff|合伙人|干股|实股)/i, boostTags: ['股权', '股份', '分红权', '成熟期', '合伙人', '动态股权'] },
-  { re: /(定价|客单价|价格|付费包|订阅|涨价|降价|套餐|商业化|99|199)/i, boostTags: ['定价', '价格', '订阅', '分层', '测价', '付费包'] },
+  { re: /(?:定价|客单价|价格|付费包|订阅|涨价|降价|套餐|商业化|(?<![a-z0-9])(?:99|199)\s*(?:元|块|\/月|\/年|每月|每年)(?![a-z0-9])|[$¥￥]\s*(?:99|199)(?![a-z0-9]))/i, boostTags: ['定价', '价格', '订阅', '分层', '测价', '付费包'] },
   { re: /(专票|增值税|发票|返佣|渠道|代理|税负|税后|进项|销项)/i, boostTags: ['增值税', '专票', '返佣', '渠道', '税负', '发票'] },
   { re: /(投流|买量|广告|LTV|CAC|获客|复购|留存|ROI)/i, boostTags: ['LTV', 'CAC', '投流', '买量', '单位经济', '复购'] },
   { re: /(咖啡|餐饮|门店|开店|房租|坪效|自习室|加盟|写字楼)/i, boostTags: ['咖啡', '餐饮', '门店', '坪效', '自习室', '商业模式'] },
@@ -1024,9 +1025,14 @@ function normalizeExternalCase(x: unknown): BusinessCase | null {
   const keywords = rawKeywords.filter((k): k is string => typeof k === 'string' && k.trim().length > 0);
   const benchmarkMetrics = typeof o.benchmarkMetrics === 'string'
     ? o.benchmarkMetrics.trim()
-    : typeof o.keyMetrics === 'string'
-      ? o.keyMetrics.trim()
-      : '';
+    : Array.isArray(o.keyMetrics)
+      ? o.keyMetrics
+          .filter((m): m is string => typeof m === 'string' && m.trim().length > 0)
+          .map((m) => m.trim())
+          .join('；')
+      : typeof o.keyMetrics === 'string'
+        ? o.keyMetrics.trim()
+        : '';
   const failureOrSuccessMechanism = typeof o.failureOrSuccessMechanism === 'string'
     ? o.failureOrSuccessMechanism.trim()
     : typeof o.lesson === 'string'
@@ -1057,73 +1063,119 @@ function normalizeExternalCase(x: unknown): BusinessCase | null {
   };
 }
 
-/** 可选加载外部扩展语料 JSON（ARKHE_EXTRA_CORPUS_PATH 或 data/knowledge-extra.json），存在时自动合并去重。 */
-export function loadMergedKnowledgeCorpus(extraCorpusPath?: string): {
+interface MergedKnowledgeCorpus {
   frameworks: BusinessFramework[];
   cases: BusinessCase[];
   debateOperators: AgentDebateOperator[];
   extraLoaded: boolean;
-} {
-  const fwMap = new Map<string, BusinessFramework>(BUSINESS_FRAMEWORKS.map((f) => [f.id, f]));
-  const caseMap = new Map<string, BusinessCase>(BUSINESS_CASES.map((c) => [c.id, c]));
-  const opMap = new Map<string, AgentDebateOperator>(AGENT_DEBATE_OPERATORS.map((op) => [op.id, op]));
+}
 
+const BUILTIN_CORPUS_RESULT: MergedKnowledgeCorpus = {
+  frameworks: [...BUSINESS_FRAMEWORKS],
+  cases: [...BUSINESS_CASES],
+  debateOperators: [...AGENT_DEBATE_OPERATORS],
+  extraLoaded: false,
+};
+
+const mergedCorpusCache = new Map<string, { mtimeMs: number; corpus: MergedKnowledgeCorpus }>();
+
+/** 可选加载外部扩展语料 JSON（ARKHE_EXTRA_CORPUS_PATH 或 data/knowledge-extra.json），存在时自动合并去重并按绝对路径+mtimeMs缓存。 */
+export function loadMergedKnowledgeCorpus(extraCorpusPath?: string): MergedKnowledgeCorpus {
   const nodeRt = getNodeRuntime();
-  const candidatePaths = nodeRt
-    ? [
-        extraCorpusPath,
-        nodeRt.env.ARKHE_EXTRA_CORPUS_PATH,
-        nodeRt.path.resolve(nodeRt.cwd(), 'data/knowledge-extra.json'),
-      ].filter((p): p is string => Boolean(p && p.trim()))
-    : [];
+  if (!nodeRt) return BUILTIN_CORPUS_RESULT;
 
-  let extraLoaded = false;
-  if (nodeRt) {
-    for (const filePath of candidatePaths) {
-      if (!nodeRt.fs.existsSync(filePath)) continue;
-      try {
-        const parsed = JSON.parse(nodeRt.fs.readFileSync(filePath, 'utf8')) as ExtraCorpusPayload;
-        if (parsed && typeof parsed === 'object') {
-          if (Array.isArray(parsed.frameworks)) {
-            for (const rawFw of parsed.frameworks) {
-              const fw = normalizeExternalFramework(rawFw);
-              if (fw && !fwMap.has(fw.id)) {
-                fwMap.set(fw.id, fw);
-                extraLoaded = true;
-              }
-            }
-          }
-          if (Array.isArray(parsed.cases)) {
-            for (const rawCs of parsed.cases) {
-              const cs = normalizeExternalCase(rawCs);
-              if (cs && !caseMap.has(cs.id)) {
-                caseMap.set(cs.id, cs);
-                extraLoaded = true;
-              }
-            }
-          }
-          if (Array.isArray(parsed.debateOperators)) {
-            for (const op of parsed.debateOperators) {
-              if (op && typeof op.id === 'string' && typeof op.name === 'string' && !opMap.has(op.id)) {
-                opMap.set(op.id, op);
-                extraLoaded = true;
-              }
+  const candidatePaths = [
+    extraCorpusPath,
+    nodeRt.env.ARKHE_EXTRA_CORPUS_PATH,
+    nodeRt.path.resolve(nodeRt.cwd(), 'data/knowledge-extra.json'),
+  ].filter((p): p is string => Boolean(p && p.trim()));
+
+  for (const rawPath of candidatePaths) {
+    const resolvedPath = nodeRt.path.resolve(rawPath);
+    if (!nodeRt.fs.existsSync(resolvedPath)) continue;
+
+    let mtimeMs: number | null = null;
+    try {
+      mtimeMs = nodeRt.fs.statSync(resolvedPath).mtimeMs;
+    } catch {
+      continue;
+    }
+
+    const cached = mergedCorpusCache.get(resolvedPath);
+    if (cached && cached.mtimeMs === mtimeMs) {
+      return cached.corpus;
+    }
+
+    try {
+      const fwMap = new Map<string, BusinessFramework>(BUSINESS_FRAMEWORKS.map((f) => [f.id, f]));
+      const caseMap = new Map<string, BusinessCase>(BUSINESS_CASES.map((c) => [c.id, c]));
+      const opMap = new Map<string, AgentDebateOperator>(AGENT_DEBATE_OPERATORS.map((op) => [op.id, op]));
+      let extraLoaded = false;
+
+      const parsed = JSON.parse(nodeRt.fs.readFileSync(resolvedPath, 'utf8')) as ExtraCorpusPayload;
+      if (parsed && typeof parsed === 'object') {
+        if (Array.isArray(parsed.frameworks)) {
+          for (const rawFw of parsed.frameworks) {
+            const fw = normalizeExternalFramework(rawFw);
+            if (fw && !fwMap.has(fw.id)) {
+              fwMap.set(fw.id, fw);
+              extraLoaded = true;
             }
           }
         }
-        break;
-      } catch {
-        // 外部扩展语料损坏时静默降级至内置权威语料，绝不阻断主流程
+        if (Array.isArray(parsed.cases)) {
+          for (const rawCs of parsed.cases) {
+            const cs = normalizeExternalCase(rawCs);
+            if (cs && !caseMap.has(cs.id)) {
+              caseMap.set(cs.id, cs);
+              extraLoaded = true;
+            }
+          }
+        }
+        if (Array.isArray(parsed.debateOperators)) {
+          for (const op of parsed.debateOperators) {
+            if (op && typeof op.id === 'string' && typeof op.name === 'string' && !opMap.has(op.id)) {
+              opMap.set(op.id, op);
+              extraLoaded = true;
+            }
+          }
+        }
       }
+
+      const corpus: MergedKnowledgeCorpus = {
+        frameworks: [...fwMap.values()],
+        cases: [...caseMap.values()],
+        debateOperators: [...opMap.values()],
+        extraLoaded,
+      };
+      mergedCorpusCache.set(resolvedPath, { mtimeMs, corpus });
+      return corpus;
+    } catch {
+      // 外部扩展语料损坏时静默降级至内置权威语料，绝不阻断主流程
+      return BUILTIN_CORPUS_RESULT;
     }
   }
 
-  return {
-    frameworks: [...fwMap.values()],
-    cases: [...caseMap.values()],
-    debateOperators: [...opMap.values()],
-    extraLoaded,
-  };
+  return BUILTIN_CORPUS_RESULT;
+}
+
+const PURE_ASCII_KEYWORD_RE = /^[a-z0-9.+-]+$/i;
+const asciiKeywordReCache = new Map<string, RegExp>();
+
+function escapeKeywordRegex(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function matchesEntryKeyword(queryLower: string, kwLower: string): boolean {
+  if (!PURE_ASCII_KEYWORD_RE.test(kwLower)) {
+    return queryLower.includes(kwLower);
+  }
+  let re = asciiKeywordReCache.get(kwLower);
+  if (!re) {
+    re = new RegExp(`(?<![a-z0-9])${escapeKeywordRegex(kwLower)}(?![a-z0-9])`, 'i');
+    asciiKeywordReCache.set(kwLower, re);
+  }
+  return re.test(queryLower);
 }
 
 function collectSignalTags(text: string): Set<string> {
@@ -1148,12 +1200,12 @@ function scoreEntryRelevance(
 ): number {
   let lexicalScore = 0;
 
-  // 1) 精确关键词命中（高权重）
+  // 1) 精确关键词命中（高权重；纯 ASCII 短词/数字强制非字母数字词边界，杜绝 '99' 误命中 'xyz999'）
   const hitKeywords = new Set<string>();
   for (const kw of entryKeywords) {
     const kwLower = kw.trim().toLowerCase();
     if (!kwLower) continue;
-    if (queryLower.includes(kwLower)) {
+    if (matchesEntryKeyword(queryLower, kwLower)) {
       hitKeywords.add(kwLower);
       lexicalScore += kwLower.length >= 3 ? 2.4 : 1.9;
     }

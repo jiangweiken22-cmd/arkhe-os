@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   CORE_SEATS,
   isCoreSeat,
@@ -1433,6 +1433,8 @@ function RsiAuditPanel({
     () => computeLocalRsiStatus({ snapshot, thread, bmc }),
     [snapshot, thread, bmc],
   );
+  const localBaselineRef = useRef(localBaseline);
+  localBaselineRef.current = localBaseline;
   const [serverStatus, setServerStatus] = useState<NormalizedRsiStatus | null>(null);
   const [running, setRunning] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -1442,7 +1444,7 @@ function RsiAuditPanel({
     void getRsiStatus()
       .then((res) => {
         if (!alive) return;
-        setServerStatus(normalizeRsiStatus(res, localBaseline));
+        setServerStatus(normalizeRsiStatus(res, localBaselineRef.current));
       })
       .catch(() => {
         // 离线或后端 /api/rsi/status 尚未挂载（404）时优雅使用本地实时 5 维质量体检
@@ -1451,7 +1453,7 @@ function RsiAuditPanel({
     return () => {
       alive = false;
     };
-  }, [snapshot?.id, localBaseline]);
+  }, [snapshot?.id]);
 
   const active = serverStatus ?? localBaseline;
 

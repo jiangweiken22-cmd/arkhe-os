@@ -10,6 +10,7 @@ import {
   resolveRsiRuntimeConfig,
   RSI_HOLDOUT_SUITE,
   runRsiIteration,
+  validateRsiPatchCandidate,
   verifyRebuttalGateInvariants,
   verifyRsiPatchesWithHoldout,
   type AdversarialTrapKind,
@@ -43,7 +44,8 @@ test('RSI 独立留出集规模与覆盖度：>=40 条物理去泄漏、覆盖�
   for (const trap of allTraps) {
     assert.ok(baseline.trapCoverage[trap] >= 2, `对抗陷阱 ${trap} 留出用例不足`);
   }
-  assert.ok(baseline.passRate >= 0.95, `基线留出集通过率应 >= 95%，实际 ${(baseline.passRate * 100).toFixed(1)}%`);
+  assert.equal(baseline.passedCount, RSI_HOLDOUT_SUITE.length, `基线留出集应达到 42/42 满分通过，实际 ${baseline.passedCount}/${RSI_HOLDOUT_SUITE.length}`);
+  assert.equal(baseline.passRate, 1);
 });
 
 test('五维会话质量遥测与缺陷归因补丁提炼', () => {
@@ -250,5 +252,12 @@ test('runRsiIteration 端到端闭环返回完整迭代报告并可合成真实�
 
   const promotedBaseline = evaluateHoldoutBaseline(cfg);
   assert.ok(promotedBaseline.avgScore > report.baseline.avgScore, '晋升后的真实运行时配置必须在留出集上带来净增益');
-  assert.ok(promotedBaseline.passRate >= 0.95);
+  assert.equal(promotedBaseline.passedCount, RSI_HOLDOUT_SUITE.length);
+  assert.equal(promotedBaseline.passRate, 1);
+
+  // validateRsiPatchCandidate 校验合法与非法补丁
+  assert.deepEqual(validateRsiPatchCandidate(buildDefaultCandidatePatches(1000)[0]), []);
+  assert.ok(validateRsiPatchCandidate(null).length > 0);
+  assert.ok(validateRsiPatchCandidate({ id: 'bad', category: 'invalid_cat', title: 't', rationale: 'r', targetSignals: [], effects: {} }).length > 0);
+  assert.ok(validateRsiPatchCandidate({ id: 'bad2', category: 'question_heuristic', title: 't', rationale: 'r', targetSignals: [], effects: { unknownKey: true } }).length > 0);
 });

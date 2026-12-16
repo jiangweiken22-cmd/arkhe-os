@@ -90,12 +90,22 @@ test('@mention 光标词检测、补全与目标席位解析（@财税合规官 
   assert.deepEqual(mCeo.targetSeats, ['ceo', 'legal_ip']);
   assert.equal(mCeo.question, '股权成熟期设 4 年合不合适？');
 
-  // 解析 @全体专家
+  // 解析 @全体专家（前后端统一上限 3 席）
   const mAll = parseMentionCommand('@全体专家 如果把初始投入压到 8 万呢？', SAMPLE_SEATS);
   assert.equal(mAll.isMention, true);
   assert.equal(mAll.isAll, true);
-  assert.ok(mAll.targetSeats.length >= 3);
+  assert.equal(mAll.targetSeats.length, 3);
+  assert.deepEqual(mAll.targetSeats, ['ceo', 'cpa', 'legal_ip']);
   assert.equal(mAll.question, '如果把初始投入压到 8 万呢？');
+
+  // 无有效席位时的 @全体专家 兜底同样为 3 席
+  const mAllFallback = parseMentionCommand('@all 复盘一下风险', [{ id: 'steward', name: '大内总管' }]);
+  assert.equal(mAllFallback.isAll, true);
+  assert.deepEqual(mAllFallback.targetSeats, ['ceo', 'cpa', 'legal_ip']);
+
+  // 手动连续 @4 席时同样截断为 3 席，避免第 4 席流式气泡幽灵空转
+  const mFour = parseMentionCommand('@CEO @财税 @法务 @CTO 怎么看？', SAMPLE_SEATS);
+  assert.deepEqual(mFour.targetSeats, ['ceo', 'cpa', 'legal_ip']);
 
   // 非 @ 开头不误判
   const normal = parseMentionCommand('普通消息不含点名', SAMPLE_SEATS);

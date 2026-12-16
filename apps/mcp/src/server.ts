@@ -253,7 +253,7 @@ export function createArkheMcpServer(client: ArkheHttpClient): McpServer {
 
   server.tool(
     'get_rsi_status',
-    '查询源策（ArkheOS）防过拟合 RSI 自迭代状态（独立留出集基线评分、通过率、硬不变量状态、已晋升补丁与历史运行记录）；传入 iterate=true 可基于当前本地会话与 30 条独立留出集立即跑一轮门禁校验。',
+    '查询源策（ArkheOS）防过拟合 RSI 自迭代状态（独立留出集基线评分、通过率、硬不变量状态、已晋升补丁与历史运行记录）；传入 iterate=true 可基于当前本地会话与 42 条独立留出集立即跑一轮门禁校验。',
     {
       iterate: z.boolean().optional().describe('是否立即执行一轮完整 RSI 评估与留出集回归门禁（默认 false，仅查询状态）'),
     },

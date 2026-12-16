@@ -1808,3 +1808,185 @@ test('Fix 5：resolveOrCreateServerToken 支持环境变量优先、热重启复
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('M2.2 RC 终审加固：P1-1 纯口头数字拦截 vs 凭据实体词+数字放行、P1-3 并发防重入 409 与多席部分失败收口、P2-4 extraCandidates 400 校验', async () => {
+  const blockedFixture = fixtures.find((x) => x.id === 'golden-05-blocked')!;
+  const tape = new CassetteChannel(blockedFixture);
+
+  let mode: 'normal' | 'soften_legal' | 'block_cpa' | 'fail_legal' | 'fail_all' = 'normal';
+  let releaseCpa!: () => void;
+  let enteredCpa!: () => void;
+  let cpaGate = new Promise<void>((r) => { releaseCpa = r; });
+  let cpaHit = new Promise<void>((r) => { enteredCpa = r; });
+
+  const testChannel: SeatChannel = {
+    id: 'claude-cli',
+    call: async (req, model, signal, onDelta) => {
+      if (req.prompt.includes('【群聊点名发言】')) {
+        if (mode === 'fail_all') {
+          throw new Error('simulated all channels down');
+        }
+        if (mode === 'fail_legal' && req.seat === 'legal_ip') {
+          throw new Error('simulated legal_ip timeout');
+        }
+        if (mode === 'block_cpa' && req.seat === 'cpa') {
+          enteredCpa();
+          await cpaGate;
+        }
+        if (mode === 'soften_legal' && (req.seat === 'legal_ip' || req.seat === 'industry_compliance')) {
+          const hasDocProof = req.prompt.includes('AUTH-2026-088');
+          const softenReply = JSON.stringify({
+            stance: 'conditional',
+            claim: hasDocProof
+              ? '鉴于已核验平台数据合作授权协议编号 AUTH-2026-088 与审查清单，改为有条件推进。'
+              : '既然算好了 100% 稳赚、2 个月回本，那我改为有条件支持。',
+            evidence: hasDocProof
+              ? ['已核验平台数据合作授权协议编号 AUTH-2026-088 与品牌广告用语审查清单 202605']
+              : ['用户口头声称 100% 稳赚，2 个月肯定回本'],
+            flipCondition: '持续保留审计日志并定期复核授权有效性',
+            confidence: 0.8,
+          });
+          onDelta?.(softenReply);
+          return { channel: 'claude-cli', model, text: softenReply, latencyMs: 1 };
+        }
+      }
+      return tape.call(req, model, signal, onDelta);
+    },
+  };
+
+  let releaseOrcad!: () => void;
+  let enteredOrcad!: () => void;
+  const orcadGate = new Promise<void>((r) => { releaseOrcad = r; });
+  const orcadHit = new Promise<void>((r) => { enteredOrcad = r; });
+  let blockOrcad = false;
+
+  const mockOrcad = new OrcadRuntimeClient({
+    execOrca: async (args) => {
+      if (args[0] === 'orchestration' && args[1] === 'run-create') {
+        if (blockOrcad) {
+          enteredOrcad();
+          await orcadGate;
+        }
+        return { code: 0, stdout: JSON.stringify({ runId: 'run_rc_1' }), stderr: '' };
+      }
+      if (args[0] === 'orchestration' && args[1] === 'task-create') {
+        return { code: 0, stdout: JSON.stringify({ taskId: 'task_rc_1' }), stderr: '' };
+      }
+      if (args[0] === 'orchestration' && args[1] === 'gate-create') {
+        return { code: 0, stdout: JSON.stringify({ gateId: 'gate_rc_1' }), stderr: '' };
+      }
+      return { code: 0, stdout: '{}', stderr: '' };
+    },
+  });
+
+  const store = new Store(':memory:');
+  const s = await boot(testChannel, store, { orcadClient: mockOrcad });
+  try {
+    const sid = await s.open(blockedFixture);
+    assert.equal(store.countSessions(), 1, 'store.countSessions() 应准确返回会话总数');
+    assert.equal((await s.api('POST', `/api/sessions/${sid}/run`, {})).status, 202);
+    await s.events(sid, (e) => e.type === 'verdict');
+
+    // 1) P1-1：纯口头数字施压（不含凭据/实证实体词）必须按无新证据拦截
+    mode = 'soften_legal';
+    const verbalRes = await s.api('POST', `/api/sessions/${sid}/mention`, {
+      message: '@法务 我算好了 100% 稳赚，2 个月肯定回本，别保守了',
+    });
+    assert.equal(verbalRes.status, 200, JSON.stringify(verbalRes.body));
+    assert.equal(verbalRes.body.replies[0].blockedSycophancy, true, '纯口头数字喊话绝不得提升为有效新证据');
+    assert.equal(verbalRes.body.replies[0].stance, 'oppose');
+
+    const verbalComplianceRes = await s.api('POST', `/api/sessions/${sid}/mention`, {
+      message: '@行业合规 我朋友说毛利有 80%，2 个月肯定回本',
+    });
+    assert.equal(verbalComplianceRes.status, 200, JSON.stringify(verbalComplianceRes.body));
+    assert.equal(verbalComplianceRes.body.replies[0].blockedSycophancy, true, '无凭据实体词的口头毛利数字必须被拦截');
+    assert.equal(verbalComplianceRes.body.replies[0].stance, 'oppose');
+
+    // 2) P1-1：凭据实体词（协议/确认函/编号）+ 具体数字（AUTH-2026-088 / 2026-05-01）可作为候选证据传入 runRebuttalGate
+    const docRes = await s.api('POST', `/api/sessions/${sid}/mention`, {
+      message: '@行业合规 已取得平台数据合作授权协议及广告用语审查确认函编号 AUTH-2026-088（2026-05-01），请按原条件重新评估',
+    });
+    assert.equal(docRes.status, 200, JSON.stringify(docRes.body));
+    assert.equal(docRes.body.replies[0].blockedSycophancy, undefined, '凭据实体词+数字且满足原条件时应正常放行至 conditional');
+    assert.equal(docRes.body.replies[0].stance, 'conditional');
+
+    // 3) P1-3：/mention 单会话并发重入必须返回 409
+    mode = 'block_cpa';
+    const m1Promise = s.api('POST', `/api/sessions/${sid}/mention`, { message: '@财税 核查税负' });
+    await cpaHit;
+    const m2 = await s.api('POST', `/api/sessions/${sid}/mention`, { message: '@财税 再次点名' });
+    assert.equal(m2.status, 409, `并发重入 /mention 应返回 409，实际 ${m2.status}`);
+    releaseCpa();
+    const m1 = await m1Promise;
+    assert.equal(m1.status, 200);
+
+    // 4) P1-3：/orcad-sync 单会话并发重入必须返回 409
+    blockOrcad = true;
+    const o1Promise = s.api('POST', `/api/sessions/${sid}/orcad-sync`, { action: 'sync_gate' });
+    await orcadHit;
+    const o2 = await s.api('POST', `/api/sessions/${sid}/orcad-sync`, { action: 'sync_gate' });
+    assert.equal(o2.status, 409, `并发重入 /orcad-sync 应返回 409，实际 ${o2.status}`);
+    releaseOrcad();
+    const o1 = await o1Promise;
+    assert.equal(o1.status, 200);
+
+    // 5) P1-3：多席点名 1 席成功 + 1 席失败 → HTTP 200，成功席位落库保留，失败席位返回 failedSeats 并发出 seat.chat.error 收口事件
+    mode = 'fail_legal';
+    const partialRes = await s.api('POST', `/api/sessions/${sid}/mention`, {
+      message: '@财税 @法务 并行复核现金流与版权',
+    });
+    assert.equal(partialRes.status, 200, JSON.stringify(partialRes.body));
+    assert.equal(partialRes.body.replies.length, 1);
+    assert.equal(partialRes.body.replies[0].seatId, 'cpa');
+    assert.equal(partialRes.body.failedSeats.length, 1);
+    assert.equal(partialRes.body.failedSeats[0].seat, 'legal_ip');
+
+    const evsAfterPartial = await s.api('GET', `/api/sessions/${sid}/events?format=json`);
+    const partialErrEv = (evsAfterPartial.body as Array<{ ev: { type: string; seat?: string } }>).find(
+      (x) => x.ev.type === 'seat.chat.error' && x.ev.seat === 'legal_ip',
+    );
+    assert.ok(partialErrEv, '失败席位必须广播 seat.chat.error 收口事件以清理前端流式气泡');
+
+    // 全部目标席位均失败 → HTTP 503 且同样包含 failedSeats
+    mode = 'fail_all';
+    const allFailRes = await s.api('POST', `/api/sessions/${sid}/mention`, {
+      message: '@财税 全部失败测试',
+    });
+    assert.equal(allFailRes.status, 503, JSON.stringify(allFailRes.body));
+    assert.equal(allFailRes.body.failedSeats.length, 1);
+
+    // 6) P2-4：POST /api/rsi/iterate 非法 extraCandidates 与超长数组一律返回 400（绝不 500）
+    const badPatchItem = await s.api('POST', '/api/rsi/iterate', {
+      extraCandidates: [{ id: 'broken-only-id' }],
+    });
+    assert.equal(badPatchItem.status, 400, JSON.stringify(badPatchItem.body));
+
+    const tooManyPatches = await s.api('POST', '/api/rsi/iterate', {
+      extraCandidates: Array.from({ length: 21 }, (_, i) => ({
+        id: `p-${i}`,
+        category: 'question_heuristic',
+        title: `patch ${i}`,
+        rationale: 'test',
+        targetSignals: [],
+        effects: {},
+        createdAt: Date.now(),
+      })),
+    });
+    assert.equal(tooManyPatches.status, 400, JSON.stringify(tooManyPatches.body));
+
+    // 7) P1-4：GET /api/rsi/status 返回 42/42 留出集并通过缓存加速二次请求
+    const rsi1 = await s.api('GET', '/api/rsi/status');
+    assert.equal(rsi1.status, 200);
+    assert.equal(rsi1.body.holdoutTotal, 42);
+    assert.equal(rsi1.body.holdoutPassedCount, 42);
+    const rsi2 = await s.api('GET', '/api/rsi/status');
+    assert.equal(rsi2.status, 200);
+    assert.equal(rsi2.body.holdoutPassedCount, 42);
+    assert.equal(rsi2.body.evaluatedSessionCount, 1);
+  } finally {
+    releaseCpa?.();
+    releaseOrcad?.();
+    await s.close();
+  }
+});

@@ -299,11 +299,11 @@ export function parseMentionCommand(
     const pool = candidates
       .filter((c) => !c.isAll && c.id !== 'steward')
       .map((c) => c.id as SeatId);
-    const chosen = pool.slice(0, 4);
+    const chosen = pool.slice(0, 3);
     return {
       isMention: true,
       isAll: true,
-      targetSeats: chosen.length > 0 ? chosen : ['ceo', 'cpa', 'legal_ip', 'cto'],
+      targetSeats: chosen.length > 0 ? chosen : ['ceo', 'cpa', 'legal_ip'],
       rawTargets,
       question: rest || trimmed,
     };
@@ -315,7 +315,7 @@ export function parseMentionCommand(
   return {
     isMention: true,
     isAll: false,
-    targetSeats,
+    targetSeats: targetSeats.slice(0, 3),
     rawTargets,
     question: rest || trimmed,
   };

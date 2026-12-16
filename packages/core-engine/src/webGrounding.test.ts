@@ -25,12 +25,17 @@ test('detectInformationGaps：按议题类型精准识别财税、开源、定�
   assert.ok(cats.has('talent_compensation'));
   assert.ok(aiSaas.queries.length >= 4);
 
-  // 冷门/开放议题至少识别出 1 个外部基率缺口
+  // 冷门/开放议题至少识别出 1 个外部基率缺口；随机代号 xyz999 不得误命中竞品定价
   const niche = detectInformationGaps({
-    idea: '下季度组织手工陶艺社群交流活动的节奏怎么定',
+    idea: 'xyz999 随便聊聊今天窗外云朵颜色和下午茶散步路线',
     kind: 'other',
   });
   assert.ok(niche.gaps.length >= 1);
+  assert.equal(
+    niche.gaps.some((g) => g.category === 'competitor_pricing'),
+    false,
+    '随机代号 xyz999 不应被 PRICING_RE 误判为 competitor_pricing',
+  );
   assert.ok(niche.queries.length >= 1);
 });
 
@@ -59,8 +64,10 @@ test('groundInformationGaps：注入 mock fetch 验证 Wikipedia + GitHub + Duck
   const prevOffline = process.env.ARKHE_OFFLINE_GROUNDING;
   delete process.env.ARKHE_OFFLINE_GROUNDING;
   try {
-    const mockFetch: typeof fetch = async (input) => {
+    const seenRedirects: Array<{ url: string; redirect?: RequestRedirect }> = [];
+    const mockFetch: typeof fetch = async (input, init) => {
       const url = String(input);
+      seenRedirects.push({ url, redirect: init?.redirect });
       if (url.includes('wikipedia.org')) {
         return new Response(
           JSON.stringify([
@@ -106,6 +113,10 @@ test('groundInformationGaps：注入 mock fetch 验证 Wikipedia + GitHub + Duck
     });
 
     assert.equal(brief.networkAttempted, true);
+    assert.equal(seenRedirects.length, 3, 'Wikipedia/GitHub/DuckDuckGo 三处外发检索均应被调用');
+    for (const call of seenRedirects) {
+      assert.equal(call.redirect, 'error', `外发检索 ${call.url} 必须设置 redirect: 'error' 防止 SSRF 30x 绕过`);
+    }
     assert.equal(brief.liveWebCount, 2, '应过滤掉非 https 的无效条目，仅保留 2 条合法 live_web');
     assert.ok(brief.curatedCount >= 2);
     assert.equal(brief.degradedSources.length, 1);
