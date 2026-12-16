@@ -29,7 +29,18 @@ import {
 } from '@arkhe/shared-contracts';
 import { renderDecisionMapMermaid } from './decisionMap.js';
 import { extractJson, extractTerms } from './gates.js';
+import {
+  formatKnowledgeBriefForPrompt,
+  matchKnowledgeForInquiry,
+  type MatchedFrameworkSummary,
+  type ReferenceCaseSummary,
+} from './knowledge.js';
 import { redact } from './redact.js';
+
+export type EnrichedGuideTurn = GuideTurn & {
+  matchedFrameworks?: MatchedFrameworkSummary[];
+  referenceCases?: ReferenceCaseSummary[];
+};
 
 /** 首轮分诊系统提示词（逐字来自 Opus 5.5 实测 sys.txt） */
 export const TRIAGE_SYSTEM_PROMPT = `你是源策（ArkheOS）的总管，带领一支专家顾问团帮用户想清楚一个重要决定。你的工作不是收集信息，而是先给价值、再提问。
@@ -317,25 +328,38 @@ export function buildGuidePrompt(
   latestUserInput?: string,
   rewriteReason?: string,
 ): { system: string; prompt: string } {
+  const prev = history.at(-1);
+  const inferredKind = prev?.kind ?? classifyInquiryTopic(idea).kind;
+  const priorInputs = [
+    ...history.map((h) => h.userInput).filter((x): x is string => Boolean(x && !isSkipOrIrrelevant(x))),
+    ...(latestUserInput && !isSkipOrIrrelevant(latestUserInput) ? [latestUserInput] : []),
+  ];
+  const knowledgeBlock = formatKnowledgeBriefForPrompt(
+    matchKnowledgeForInquiry({ idea, kind: inferredKind, answers: priorInputs, topK: 2 }),
+  );
+
   if (history.length === 0 && !latestUserInput) {
     const promptLines = [
       `用户的问题：${redact(idea).text}`,
+      ...(knowledgeBlock ? [knowledgeBlock] : []),
       ...(locale !== 'zh-CN' ? [`请使用 ${locale} 书写所有文本字段。`] : []),
       ...(rewriteReason ? [`【门禁打回，请重写】${rewriteReason}`] : []),
     ];
     return { system: TRIAGE_SYSTEM_PROMPT, prompt: promptLines.join('\n') };
   }
 
-  const prev = history.at(-1);
   const prevSkipStreak = prev?.skipStreak ?? 0;
   const skippedNow = Boolean(latestUserInput && isSkipOrIrrelevant(latestUserInput));
   const lines: string[] = [
     `用户原始问题：${redact(idea).text}`,
-    `当前议题分类：${prev?.kind ?? classifyInquiryTopic(idea).kind}`,
+    `当前议题分类：${inferredKind}`,
     `已补齐要素：${(prev?.filled ?? []).join('、') || '无'}`,
     `尚缺要素：${(prev?.missing ?? []).join('、') || '无'}`,
     `当前连续无关/跳过次数：${skippedNow ? prevSkipStreak + 1 : 0}`,
   ];
+  if (knowledgeBlock) {
+    lines.push(knowledgeBlock);
+  }
   const asked = history.map((h) => h.nextQuestion?.question).filter((q): q is string => Boolean(q));
   if (asked.length > 0) {
     lines.push('前面已经问过的问题（严禁重复）：');
@@ -368,6 +392,29 @@ function shortSnippet(text: string, max = 36): string {
   return clean.length <= max ? clean : `${clean.slice(0, max - 1)}…`;
 }
 
+function attachMatchedKnowledge(
+  turn: GuideTurn,
+  idea: string,
+  history: readonly GuideTurn[],
+  userInput?: string,
+): EnrichedGuideTurn {
+  const answers = [
+    ...history.map((h) => h.userInput).filter((x): x is string => Boolean(x && !isSkipOrIrrelevant(x))),
+    ...(userInput && !isSkipOrIrrelevant(userInput) ? [userInput] : []),
+  ];
+  const matched = matchKnowledgeForInquiry({
+    idea,
+    kind: turn.kind,
+    answers,
+    topK: 3,
+  });
+  return {
+    ...turn,
+    ...(matched.frameworks.length > 0 ? { matchedFrameworks: matched.frameworks } : {}),
+    ...(matched.cases.length > 0 ? { referenceCases: matched.cases } : {}),
+  };
+}
+
 /**
  * 诚实离线兜底（仅当所有模型通道不可用时触发）：
  * 绝不编造细分领域分析冒充 AI，只返回简短通用的离线占位并显式标明“离线示例，非 AI 分析”与 liveModel=false。
@@ -376,7 +423,7 @@ export function buildFallbackGuideTurn(
   idea: string,
   turn: number,
   meta: GuideMeta,
-): GuideTurn {
+): EnrichedGuideTurn {
   const cls = classifyInquiryTopic(idea);
   const history = meta.history ?? [];
   const prev = history.at(-1);
@@ -433,7 +480,7 @@ export function buildFallbackGuideTurn(
   const selectedSeats = prev?.selectedSeats?.length ? [...prev.selectedSeats] : [...cls.selectedSeats];
   const suggestedGuests = prev?.suggestedGuests?.length ? prev.suggestedGuests : cls.suggestedGuests;
 
-  return {
+  return attachMatchedKnowledge({
     id: `guide-${turn}-${meta.now}`,
     turn,
     kind,
@@ -465,7 +512,7 @@ export function buildFallbackGuideTurn(
     ...(meta.latencyMs !== undefined ? { latencyMs: meta.latencyMs } : {}),
     liveModel: false,
     createdAt: meta.now,
-  };
+  }, idea, history, userInput);
 }
 
 /**
@@ -477,7 +524,7 @@ export function parseGuideReply(
   idea: string,
   turn: number,
   meta: GuideMeta,
-): { turn: GuideTurn; termGatePassed: boolean; termGateReason?: string } {
+): { turn: EnrichedGuideTurn; termGatePassed: boolean; termGateReason?: string } {
   const history = meta.history ?? [];
   const prev = history.at(-1);
   const userInput = meta.userInput?.trim();
@@ -497,7 +544,7 @@ export function parseGuideReply(
         ? '明白，这个问题不适用。连续两次不适用，不再继续追问，未涉及项将记为「前提缺口」并立即启动顾问团讨论。'
         : '已追问 3 轮，不再继续拉长准备阶段，马上请顾问团正式开辩，未补齐项会标为「前提缺口」。';
     return {
-      turn: {
+      turn: attachMatchedKnowledge({
         id: `guide-${turn}-${meta.now}`,
         turn,
         kind,
@@ -522,7 +569,7 @@ export function parseGuideReply(
         ...(meta.latencyMs !== undefined ? { latencyMs: meta.latencyMs } : {}),
         liveModel: meta.liveModel,
         createdAt: meta.now,
-      },
+      }, idea, history, userInput),
       termGatePassed: true,
     };
   }
@@ -667,7 +714,7 @@ export function parseGuideReply(
     : `已按「${KIND_LABELS[kind]}」精选 ${coreList.length} 个对口核心席位`;
 
   return {
-    turn: {
+    turn: attachMatchedKnowledge({
       id: `guide-${turn}-${meta.now}`,
       turn,
       kind,
@@ -693,7 +740,7 @@ export function parseGuideReply(
       ...(meta.latencyMs !== undefined ? { latencyMs: meta.latencyMs } : {}),
       liveModel: meta.liveModel,
       createdAt: meta.now,
-    },
+    }, idea, history, userInput),
     termGatePassed,
     termGateReason,
   };

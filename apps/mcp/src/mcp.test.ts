@@ -336,3 +336,52 @@ test('formatVerdictMarkdown：存在 order.audience 时展示人群模拟小节�
   assert.match(md, /可接受价格区间：15–32 CNY（最优价 22 CNY）/);
   assert.match(md, /黄牌提示：受访者理由雷同度偏高/);
 });
+
+test('MCP stdio M2.1：start_decision 展示经管框架/案例/补数提示 + ground_decision 与 get_rsi_status 工具端到端闭环', async () => {
+  const h = await bootHarness(new CassetteChannel(m19Equity));
+  try {
+    // 1) 工具列表应包含 ground_decision 与 get_rsi_status
+    const { tools } = await h.client.listTools();
+    const names = new Set(tools.map((t) => t.name));
+    assert.ok(names.has('ground_decision'), '应暴露 ground_decision MCP 工具');
+    assert.ok(names.has('get_rsi_status'), '应暴露 get_rsi_status MCP 工具');
+
+    // 2) start_decision 输出应展示参考经管框架、正反商业案例与外部补数提示
+    const startedText = getText(
+      await h.client.callTool({ name: 'start_decision', arguments: { idea: m19Equity.idea } }),
+    );
+    const id = /会话已创建：([\w-]+)/.exec(startedText)![1];
+    assert.match(startedText, /参考经管框架：/);
+    assert.match(startedText, /正反商业案例：/);
+    assert.match(startedText, /ground_decision\(id\)/);
+
+    // 3) 调用 ground_decision（allowNetwork: false 离线确定性验证）返回结构化证据摘要
+    const groundedText = getText(
+      await h.client.callTool({
+        name: 'ground_decision',
+        arguments: { id, allowNetwork: false },
+      }),
+    );
+    assert.match(groundedText, /# 源策外部补数与经管证据摘要/);
+    assert.match(groundedText, /经管权威语料/);
+    assert.match(groundedText, /已识别信息缺口/);
+    assert.match(groundedText, new RegExp(`网页页面：${h.baseUrl}/#s=${id}`));
+
+    // 4) 调用 get_rsi_status（先只读查询，再 iterate: true 触发自迭代校验）
+    const statusBefore = getText(
+      await h.client.callTool({ name: 'get_rsi_status', arguments: {} }),
+    );
+    assert.match(statusBefore, /# 源策 RSI 防过拟合自迭代状态/);
+    assert.match(statusBefore, /硬不变量门禁（反滑跪 \/ 防死锁）：全部通过/);
+    assert.match(statusBefore, /已晋升补丁数：0 条/);
+
+    const statusAfter = getText(
+      await h.client.callTool({ name: 'get_rsi_status', arguments: { iterate: true } }),
+    );
+    assert.match(statusAfter, /## 本轮迭代摘要/);
+    assert.match(statusAfter, /## 已晋升补丁/);
+    assert.match(statusAfter, /评估会话：1 条/);
+  } finally {
+    await h.close();
+  }
+});

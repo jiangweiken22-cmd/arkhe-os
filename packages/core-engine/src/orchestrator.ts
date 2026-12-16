@@ -12,9 +12,12 @@ import { buildDecisionMap } from './decisionMap.js';
 import { CHAIN_ORDER, FACTOR_KEYS, PARALLEL_SEATS, extractJson, runGates, type SeatReply } from './gates.js';
 import { maskFounderProposal } from './integrityGateway.js';
 import { ECHO_MAX, quantScore, quarterKelly, strategicSharpe, toVerdict } from './kernel.js';
+import { formatKnowledgeBriefForPrompt, matchKnowledgeForInquiry } from './knowledge.js';
+import { classifyInquiryTopic } from './openInquiry.js';
 import { seatPrompt, systemPrompt } from './prompts.js';
 import { REGIME_WEIGHTS } from './quantAndPnlEngine.js';
 import { redact, restore } from './redact.js';
+import { formatGroundingBriefForPrompt, toGroundedEvidenceRefs, type GroundingBrief } from './webGrounding.js';
 
 export type Effect = { kind: 'call_seat'; req: SeatCallRequest<SeatId> } | { kind: 'emit'; event: ServerEvent<SeatId> };
 
@@ -48,6 +51,7 @@ export interface Orchestration {
   audience?: AudiencePanelSummary | null;
   audiencePredictions?: Prediction<SeatId>[];
   audienceEvidence?: EvidenceRef[];
+  groundingBrief?: GroundingBrief | null;
   autoPreMortem?: boolean;
   preMortemActive?: boolean;
   round: 1 | 2; seq: number;
@@ -77,6 +81,7 @@ export function initOrchestration(p: {
   audience?: AudiencePanelSummary | null;
   audiencePredictions?: readonly Prediction<SeatId>[];
   audienceEvidence?: readonly EvidenceRef[];
+  groundingBrief?: GroundingBrief | null;
   autoPreMortem?: boolean;
 }): Orchestration {
   return {
@@ -91,6 +96,7 @@ export function initOrchestration(p: {
     ...(p.audience ? { audience: structuredClone(p.audience) } : {}),
     ...(p.audiencePredictions?.length ? { audiencePredictions: p.audiencePredictions.map(x => ({ ...x })) } : {}),
     ...(p.audienceEvidence?.length ? { audienceEvidence: structuredClone([...p.audienceEvidence]) } : {}),
+    ...(p.groundingBrief ? { groundingBrief: structuredClone(p.groundingBrief) } : {}),
     ...(p.autoPreMortem ? { autoPreMortem: true } : {}),
     round: 1, seq: 0, phase: 0, subQuestions: [],
     utterances: [], replies: {}, pending: {}, suspended: null,
@@ -172,6 +178,18 @@ class Ctx {
         parts.push(formatAudienceOpponentsBrief(s.audience));
       }
     }
+    const knowledgeBrief = formatKnowledgeBriefForPrompt(
+      matchKnowledgeForInquiry({
+        idea: s.idea,
+        kind: s.groundingBrief?.kind ?? classifyInquiryTopic(s.idea).kind,
+        answers: s.context,
+        topK: 2,
+      }),
+      seat,
+    );
+    if (knowledgeBrief) parts.push(knowledgeBrief);
+    const groundingText = formatGroundingBriefForPrompt(s.groundingBrief);
+    if (groundingText) parts.push(groundingText);
     const mergedExtra = parts.length ? parts.join('\n') : undefined;
     this.call(seat, 0, { anonId: s.anonId!, proposal: s.proposal, subQuestions: s.subQuestions, prior, round: s.round, ...(mergedExtra ? { extra: mergedExtra } : {}) });
   }
@@ -483,6 +501,9 @@ function finish(c: Ctx, stewardText: string | null, redactMap: Record<string, st
     }
   }
 
+  const groundedRefs = s.groundingBrief ? toGroundedEvidenceRefs(s.groundingBrief) : [];
+  const mergedEvidence = [...(s.audienceEvidence ?? []), ...groundedRefs];
+
   c.go('issued');
   const audit: AuditReport<SeatId> = {
     sessionId: s.sessionId, path: [...s.path], rounds: s.round, ...s.counters,
@@ -492,7 +513,7 @@ function finish(c: Ctx, stewardText: string | null, redactMap: Record<string, st
     dissents, conclusion, channels: s.channels,
     stopLossCny: s.stopLossCny,
     cashflow,
-    ...(s.audienceEvidence?.length ? { evidence: s.audienceEvidence } : {}),
+    ...(mergedEvidence.length ? { evidence: mergedEvidence } : {}),
     ...(s.premiseGaps?.length ? { premiseGaps: [...s.premiseGaps] } : {}),
   };
   const iso = (ms: number) => new Date(ms).toISOString().slice(0, 10);

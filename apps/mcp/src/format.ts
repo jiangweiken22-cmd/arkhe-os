@@ -16,13 +16,101 @@ import {
 
 export type BlockerCode = 'owner' | 'stop_loss' | 'clarity';
 
+export interface MatchedFrameworkView {
+  id: string;
+  name: string;
+  academicOrigin: string;
+  quantitativeRule: string;
+  diagnosticAngle: string;
+  relevanceScore?: number;
+}
+
+export interface ReferenceCaseView {
+  id: string;
+  kind?: string;
+  title: string;
+  polarity: 'positive' | 'negative';
+  industry: string;
+  benchmarkMetrics: string;
+  failureOrSuccessMechanism: string;
+  sourceCitation: string;
+  relevanceScore?: number;
+}
+
+export type McpGuideTurn = GuideTurn & {
+  matchedFrameworks?: MatchedFrameworkView[];
+  referenceCases?: ReferenceCaseView[];
+};
+
+export interface GroundedEvidenceView {
+  id: string;
+  sourceType: 'live_web' | 'curated_corpus';
+  provider: string;
+  title: string;
+  snippet: string;
+  urlOrCitation: string;
+  retrievedAt: number;
+}
+
+export interface GroundingBriefView {
+  sessionId?: string;
+  kind: string;
+  gaps: Array<{ id: string; category: string; label: string; reason: string; suggestedQuery: string }>;
+  queries: string[];
+  evidences: GroundedEvidenceView[];
+  liveWebCount: number;
+  curatedCount: number;
+  networkAttempted: boolean;
+  canFetchLiveWeb: boolean;
+  degradedSources: string[];
+  generatedAt: number;
+}
+
+export interface RsiPatchView {
+  id: string;
+  category: string;
+  title: string;
+  rationale: string;
+  promotedAt?: number;
+}
+
+export interface RsiIterationReportView {
+  runId: string;
+  createdAt: number;
+  evaluatedSessionCount: number;
+  avgSessionScore: number | null;
+  baseline: {
+    holdoutTotal: number;
+    passedCount: number;
+    passRate: number;
+    avgScore: number;
+    invariants: { passed: boolean; checks: Array<{ id: string; passed: boolean; detail: string }> };
+  };
+  candidateCount: number;
+  promotedPatches: RsiPatchView[];
+  rejectedPatches: Array<{ id: string; title: string; reason: string; regressions: number; netGain: number }>;
+}
+
+export interface RsiStatusView {
+  baselineScore: number;
+  holdoutTotal: number;
+  holdoutPassedCount?: number;
+  holdoutPassRate: number;
+  invariantsPassed: boolean;
+  promotedPatches: RsiPatchView[];
+  runs: RsiIterationReportView[];
+  evaluatedSessionCount: number;
+  updatedAt: number;
+}
+
 export interface SessionSnapshot {
   id: string;
   edition: Edition;
   locale: Locale;
   idea: string;
   mode?: SessionMode;
-  guide?: GuideTurn[];
+  guide?: McpGuideTurn[];
+  groundingBrief?: GroundingBriefView;
   questions: string[];
   answers: string[];
   stopLossCny: number;
@@ -40,7 +128,7 @@ export interface SessionSnapshot {
 
 export interface EventRecord {
   id: number;
-  ev: ServerEvent<SeatId>;
+  ev: ServerEvent<SeatId> | { type: 'session.grounded'; groundingBrief: GroundingBriefView };
 }
 
 const PHASE_NAMES: Record<SessionState, string> = {
@@ -155,6 +243,35 @@ function appendNextQuestionLines(lines: string[], turn: GuideTurn | undefined): 
   }
 }
 
+function appendKnowledgeAndGroundingHints(
+  lines: string[],
+  turn: McpGuideTurn | undefined,
+  grounding: GroundingBriefView | undefined,
+): void {
+  if (turn?.matchedFrameworks?.length) {
+    lines.push('参考经管框架：');
+    for (const fw of turn.matchedFrameworks.slice(0, 2)) {
+      lines.push(`- ${fw.name}（${fw.academicOrigin}）：${fw.quantitativeRule}`);
+    }
+  }
+  if (turn?.referenceCases?.length) {
+    lines.push('正反商业案例：');
+    for (const cs of turn.referenceCases.slice(0, 2)) {
+      const badge = cs.polarity === 'negative' ? '反例' : '正例';
+      lines.push(`- [${badge}] ${cs.title}（${cs.benchmarkMetrics}）`);
+    }
+  }
+  if (grounding) {
+    if (grounding.liveWebCount > 0) {
+      lines.push(`外部补数状态：已汇总实时全网 ${grounding.liveWebCount} 条 + 经管权威语料 ${grounding.curatedCount} 条。`);
+    } else if (grounding.gaps.length > 0 && grounding.canFetchLiveWeb) {
+      lines.push(
+        `外部补数提示：已识别 ${grounding.gaps.length} 类外部信息缺口（${grounding.gaps.slice(0, 2).map((g) => g.label).join('、')}），如需联网核查基准与开源项目可调用 ground_decision(id)。`,
+      );
+    }
+  }
+}
+
 export function formatOpenInquiryStart(snap: SessionSnapshot, baseUrl: string): string {
   const turn = snap.guide?.at(-1);
   const lines: string[] = [`会话已创建：${snap.id}`];
@@ -172,6 +289,7 @@ export function formatOpenInquiryStart(snap: SessionSnapshot, baseUrl: string): 
       lines.push(`- ${spot}`);
     }
   }
+  appendKnowledgeAndGroundingHints(lines, turn, snap.groundingBrief);
   if (turn?.missing?.length) {
     lines.push(`还差要素（轻提示）：${turn.missing.join('；')}`);
   }
@@ -185,13 +303,14 @@ export function formatOpenInquiryStart(snap: SessionSnapshot, baseUrl: string): 
 
 export function formatOpenInquiryFollowUp(
   snap: SessionSnapshot,
-  turn: GuideTurn | undefined,
+  turn: McpGuideTurn | undefined,
   baseUrl: string,
 ): string {
   const lines: string[] = [];
   if (turn?.diagnosis?.trim()) {
     lines.push(`总管诊断：${turn.diagnosis.trim()}`);
   }
+  appendKnowledgeAndGroundingHints(lines, turn, snap.groundingBrief);
   if (turn?.missing?.length) {
     lines.push(`还差要素（轻提示）：${turn.missing.join('；')}`);
   }
@@ -203,6 +322,76 @@ export function formatOpenInquiryFollowUp(
     '（宿主：把上面的追问原样转给用户，拿到用户原话后再调用 answer(id, text)，不得代答或改写；若用户表示“直接开始”或“立即开跑”，直接传给 answer(id, text) 即可立即开跑。）',
   );
   lines.push(`网页页面：${sessionLink(baseUrl, snap.id)}`);
+  return lines.join('\n');
+}
+
+export function formatGroundingReport(
+  sessionId: string,
+  brief: GroundingBriefView,
+  baseUrl: string,
+): string {
+  const lines: string[] = [
+    `# 源策外部补数与经管证据摘要（会话 ${sessionId}）`,
+    `补数统计：实时全网 ${brief.liveWebCount} 条 ｜ 经管权威语料 ${brief.curatedCount} 条 ｜ 识别缺口 ${brief.gaps.length} 类`,
+  ];
+  if (brief.gaps.length > 0) {
+    lines.push('');
+    lines.push('## 已识别信息缺口');
+    for (const gap of brief.gaps) {
+      lines.push(`- **${gap.label}**：${gap.reason}（检索词：\`${gap.suggestedQuery}\`）`);
+    }
+  }
+  if (brief.evidences.length > 0) {
+    lines.push('');
+    lines.push('## 可核验依据');
+    for (const ev of brief.evidences.slice(0, 8)) {
+      const tag = ev.sourceType === 'live_web' ? `实时全网·${ev.provider}` : `经管权威语料·${ev.provider}`;
+      lines.push(`- [${tag}] **${ev.title}**：${ev.snippet}（出处：${ev.urlOrCitation}）`);
+    }
+  } else {
+    lines.push('');
+    lines.push('当前未命中高相关外部条目（严格宁缺毋滥，不伪造来源）。');
+  }
+  if (brief.degradedSources.length > 0) {
+    lines.push('');
+    lines.push(`降级说明：${brief.degradedSources.join('；')}`);
+  }
+  lines.push('');
+  lines.push(`网页页面：${sessionLink(baseUrl, sessionId)}`);
+  return lines.join('\n');
+}
+
+export function formatRsiStatusReport(
+  status: RsiStatusView,
+  latestRun?: RsiIterationReportView,
+): string {
+  const passPct = (status.holdoutPassRate * 100).toFixed(1);
+  const lines: string[] = [
+    '# 源策 RSI 防过拟合自迭代状态',
+    `- 独立留出集基线评分：${status.baselineScore} / 100（共 ${status.holdoutTotal} 条，通过率 ${passPct}%）`,
+    `- 硬不变量门禁（反滑跪 / 防死锁）：${status.invariantsPassed ? '全部通过' : '存在异常'}`,
+    `- 已晋升补丁数：${status.promotedPatches.length} 条 ｜ 历史迭代轮次：${status.runs.length} 次 ｜ 本地会话样本：${status.evaluatedSessionCount} 条`,
+  ];
+  if (latestRun) {
+    lines.push('');
+    lines.push(`## 本轮迭代摘要（${latestRun.runId}）`);
+    lines.push(`- 评估会话：${latestRun.evaluatedSessionCount} 条${latestRun.avgSessionScore !== null ? `（均分 ${latestRun.avgSessionScore}）` : ''}`);
+    lines.push(`- 候选补丁：${latestRun.candidateCount} 条 → 晋升 ${latestRun.promotedPatches.length} 条，拒绝 ${latestRun.rejectedPatches.length} 条`);
+  }
+  if (status.promotedPatches.length > 0) {
+    lines.push('');
+    lines.push('## 已晋升补丁');
+    for (const p of status.promotedPatches.slice(0, 6)) {
+      lines.push(`- [${p.category}] **${p.title}**（\`${p.id}\`）`);
+    }
+  }
+  if (latestRun && latestRun.rejectedPatches.length > 0) {
+    lines.push('');
+    lines.push('## 被留出集拦截的补丁');
+    for (const r of latestRun.rejectedPatches.slice(0, 5)) {
+      lines.push(`- **${r.title}**：${r.reason}`);
+    }
+  }
   return lines.join('\n');
 }
 

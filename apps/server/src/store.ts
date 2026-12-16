@@ -1,6 +1,12 @@
 // SQLite 持久化（node:sqlite，无第三方依赖）。事件只追加；裁决后会话快照冻结；预测锁定后不可改。
 import { DatabaseSync } from 'node:sqlite';
-import { calibrateK, DEFAULT_CALIBRATION_K } from '@arkhe/core-engine';
+import {
+  calibrateK,
+  DEFAULT_CALIBRATION_K,
+  type GroundingBrief,
+  type RsiCandidatePatch,
+  type RsiIterationReport,
+} from '@arkhe/core-engine';
 import type { Orchestration } from '@arkhe/core-engine/orchestrator';
 import {
   defaultCoreSeats,
@@ -14,6 +20,14 @@ import type {
   ServerHoldoutQuestion,
   ServerStoredPersona,
 } from './personaHoldout.js';
+
+export type ExtendedServerEvent =
+  | ServerEvent<SeatId>
+  | { type: 'session.grounded'; groundingBrief: GroundingBrief };
+
+export interface PromotedRsiPatchRecord extends RsiCandidatePatch {
+  promotedAt: number;
+}
 
 export interface SessionRow {
   id: string; edition: Edition; locale: Locale; idea: string;
@@ -40,6 +54,8 @@ export interface SessionRow {
   humanNotes: MidRunNote[];
   /** 是否由用户显式自定义席位（true 时自动分诊不再覆盖席位） */
   customSeats: boolean;
+  /** 信息缺口外部补数与权威经管语料摘要 */
+  groundingBrief: GroundingBrief | null;
 }
 
 export interface AudienceCalibrationEntry {
@@ -80,7 +96,7 @@ CREATE TABLE IF NOT EXISTS sessions(
   audience TEXT, human_opinions_json TEXT NOT NULL DEFAULT '[]',
   mode TEXT NOT NULL DEFAULT 'business_pitch', guide_json TEXT NOT NULL DEFAULT '[]',
   parent_id TEXT, premise_json TEXT, human_notes_json TEXT NOT NULL DEFAULT '[]',
-  custom_seats INTEGER NOT NULL DEFAULT 0);
+  custom_seats INTEGER NOT NULL DEFAULT 0, grounding_json TEXT);
 DROP TRIGGER IF EXISTS sessions_frozen;
 CREATE TRIGGER sessions_frozen BEFORE UPDATE OF edition, locale, idea, stop_loss, owner, answers, state, orch, seat_models, source, seats, audience, custom_seats ON sessions WHEN OLD.state = 'issued'
   BEGIN SELECT RAISE(ABORT, 'session issued: snapshot frozen'); END;
@@ -106,6 +122,10 @@ CREATE TABLE IF NOT EXISTS personas(
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS session_rebuttals(
   id TEXT PRIMARY KEY, session_id TEXT NOT NULL, data TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS rsi_runs(
+  id TEXT PRIMARY KEY, created_at INTEGER NOT NULL, data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS rsi_promoted_patches(
+  id TEXT PRIMARY KEY, promoted_at INTEGER NOT NULL, data TEXT NOT NULL);
 `;
 
 export class Store {
@@ -126,6 +146,7 @@ export class Store {
     try { this.db.exec('ALTER TABLE sessions ADD COLUMN premise_json TEXT'); } catch {}
     try { this.db.exec("ALTER TABLE sessions ADD COLUMN human_notes_json TEXT NOT NULL DEFAULT '[]'"); } catch {}
     try { this.db.exec('ALTER TABLE sessions ADD COLUMN custom_seats INTEGER DEFAULT 0'); } catch {}
+    try { this.db.exec('ALTER TABLE sessions ADD COLUMN grounding_json TEXT'); } catch {}
     try { this.db.exec("ALTER TABLE audience_calibration ADD COLUMN history TEXT NOT NULL DEFAULT '[]'"); } catch {}
     try { this.db.exec("ALTER TABLE personas ADD COLUMN option_swap_json TEXT NOT NULL DEFAULT '{}'"); } catch {}
     try { this.db.exec('ALTER TABLE personas ADD COLUMN verification_meta_json TEXT'); } catch {}
@@ -137,7 +158,7 @@ export class Store {
   }
 
   create(
-    r: Omit<SessionRow, 'answers' | 'orch' | 'source' | 'seats' | 'audience' | 'humanOpinions' | 'mode' | 'guide' | 'parentId' | 'premise' | 'humanNotes' | 'customSeats'> & {
+    r: Omit<SessionRow, 'answers' | 'orch' | 'source' | 'seats' | 'audience' | 'humanOpinions' | 'mode' | 'guide' | 'parentId' | 'premise' | 'humanNotes' | 'customSeats' | 'groundingBrief'> & {
       source?: SessionSource;
       seats?: SeatSpec[];
       audience?: AudienceDraft | null;
@@ -148,12 +169,13 @@ export class Store {
       humanNotes?: MidRunNote[];
       answers?: string[];
       customSeats?: boolean;
+      groundingBrief?: GroundingBrief | null;
     },
     updatedAt = Date.now(),
   ) {
     const seats = r.seats?.length ? r.seats : defaultCoreSeats(r.locale, r.edition);
     this.db.prepare(
-      'INSERT INTO sessions(id, edition, locale, idea, stop_loss, owner, answers, seat_models, updated_at, source, seats, audience, mode, guide_json, parent_id, premise_json, human_notes_json, custom_seats) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO sessions(id, edition, locale, idea, stop_loss, owner, answers, seat_models, updated_at, source, seats, audience, mode, guide_json, parent_id, premise_json, human_notes_json, custom_seats, grounding_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
     ).run(
       r.id, r.edition, r.locale, r.idea, r.stopLossCny, r.owner,
       JSON.stringify(r.answers ?? []),
@@ -168,6 +190,7 @@ export class Store {
       r.premise ? JSON.stringify(r.premise) : null,
       JSON.stringify(r.humanNotes ?? []),
       r.customSeats ? 1 : 0,
+      r.groundingBrief ? JSON.stringify(r.groundingBrief) : null,
     );
   }
 
@@ -226,6 +249,10 @@ export class Store {
         if (Array.isArray(parsed)) humanNotes = parsed as MidRunNote[];
       } catch {}
     }
+    let groundingBrief: GroundingBrief | null = null;
+    if (r.grounding_json) {
+      try { groundingBrief = JSON.parse(r.grounding_json) as GroundingBrief; } catch {}
+    }
     return {
       id: r.id, edition: r.edition, locale: r.locale, idea: r.idea, stopLossCny: r.stop_loss, owner: r.owner,
       answers: JSON.parse(r.answers), orch: r.orch ? JSON.parse(r.orch) : null, seatModels: JSON.parse(r.seat_models),
@@ -239,7 +266,41 @@ export class Store {
       premise,
       humanNotes,
       customSeats: Boolean(r.custom_seats),
+      groundingBrief,
     };
+  }
+
+  listAllSessions(): SessionRow[] {
+    const ids = (this.db.prepare('SELECT id FROM sessions ORDER BY updated_at DESC, rowid DESC').all() as { id: string }[]).map((r) => r.id);
+    return ids.map((id) => this.get(id)).filter((x): x is SessionRow => Boolean(x));
+  }
+
+  saveGrounding(id: string, brief: GroundingBrief, updatedAt = Date.now()) {
+    this.db.prepare('UPDATE sessions SET grounding_json = ?, updated_at = ? WHERE id = ?')
+      .run(JSON.stringify(brief), updatedAt, id);
+  }
+
+  saveRsiRun(run: RsiIterationReport) {
+    this.db.prepare('INSERT OR REPLACE INTO rsi_runs(id, created_at, data) VALUES (?, ?, ?)')
+      .run(run.runId, run.createdAt, JSON.stringify(run));
+  }
+
+  listRsiRuns(limit = 20): RsiIterationReport[] {
+    const rows = this.db.prepare('SELECT data FROM rsi_runs ORDER BY created_at DESC, rowid DESC LIMIT ?')
+      .all(limit) as { data: string }[];
+    return rows.map((r) => JSON.parse(r.data) as RsiIterationReport);
+  }
+
+  upsertPromotedRsiPatch(patch: RsiCandidatePatch, promotedAt = Date.now()) {
+    const rec: PromotedRsiPatchRecord = { ...patch, promotedAt };
+    this.db.prepare('INSERT OR REPLACE INTO rsi_promoted_patches(id, promoted_at, data) VALUES (?, ?, ?)')
+      .run(patch.id, promotedAt, JSON.stringify(rec));
+  }
+
+  listPromotedRsiPatches(): PromotedRsiPatchRecord[] {
+    const rows = this.db.prepare('SELECT data FROM rsi_promoted_patches ORDER BY promoted_at DESC, rowid DESC')
+      .all() as { data: string }[];
+    return rows.map((r) => JSON.parse(r.data) as PromotedRsiPatchRecord);
   }
 
   saveGuide(id: string, guide: readonly GuideTurn[], updatedAt = Date.now()) {
@@ -502,7 +563,7 @@ export class Store {
   }
 
   /** 返回该会话内单调递增的事件 id（SSE 的 Last-Event-ID） */
-  append(sessionId: string, ev: ServerEvent<SeatId>): number {
+  append(sessionId: string, ev: ExtendedServerEvent): number {
     const { n } = this.db.prepare('SELECT COALESCE(MAX(id), 0) + 1 AS n FROM events WHERE session_id = ?').get(sessionId) as { n: number };
     this.db.prepare('INSERT INTO events(session_id, id, data) VALUES (?, ?, ?)').run(sessionId, n, JSON.stringify(ev));
     return n;

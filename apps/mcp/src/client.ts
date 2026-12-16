@@ -10,7 +10,14 @@ import type {
   SessionSource,
   SessionState,
 } from '@arkhe/shared-contracts';
-import type { EventRecord, SessionSnapshot } from './format.js';
+import type {
+  EventRecord,
+  GroundingBriefView,
+  McpGuideTurn,
+  RsiIterationReportView,
+  RsiStatusView,
+  SessionSnapshot,
+} from './format.js';
 
 export interface ArkheClientConfig {
   baseUrl?: string;
@@ -81,7 +88,8 @@ export class ArkheHttpClient {
     source: SessionSource;
     mode?: SessionMode;
     seats?: SeatSpec[];
-    guide?: GuideTurn[];
+    guide?: McpGuideTurn[];
+    groundingBrief?: GroundingBriefView;
   }> {
     return this.req('POST', '/api/sessions', {
       edition: body.edition ?? 'executive',
@@ -99,8 +107,31 @@ export class ArkheHttpClient {
   guide(
     id: string,
     body: { message: string },
-  ): Promise<{ turn: GuideTurn; guide: GuideTurn[]; seats?: SeatSpec[]; autoStarted: boolean }> {
+  ): Promise<{
+    turn: McpGuideTurn;
+    guide: McpGuideTurn[];
+    seats?: SeatSpec[];
+    groundingBrief?: GroundingBriefView;
+    autoStarted: boolean;
+  }> {
     return this.req('POST', `/api/sessions/${encodeURIComponent(id)}/guide`, body);
+  }
+
+  ground(
+    id: string,
+    body: { queries?: string[]; allowNetwork?: boolean } = {},
+  ): Promise<{ groundingBrief: GroundingBriefView; snapshot: SessionSnapshot }> {
+    return this.req('POST', `/api/sessions/${encodeURIComponent(id)}/ground`, body);
+  }
+
+  getRsiStatus(): Promise<RsiStatusView> {
+    return this.req('GET', '/api/rsi/status');
+  }
+
+  runRsiIterate(
+    body: { includeDefaultCandidates?: boolean } = {},
+  ): Promise<{ report: RsiIterationReportView; status: RsiStatusView }> {
+    return this.req('POST', '/api/rsi/iterate', body);
   }
 
   grill(id: string, body: { answer?: string; stopLossCny?: number; owner?: string }): Promise<SessionSnapshot['grill']> {

@@ -4,9 +4,11 @@ import type { ArkheHttpClient } from './client.js';
 import {
   extractStopLoss,
   formatCny,
+  formatGroundingReport,
   formatOpenInquiryFollowUp,
   formatOpenInquiryStart,
   formatProgress,
+  formatRsiStatusReport,
   formatVerdictMarkdown,
   sessionLink,
 } from './format.js';
@@ -227,6 +229,39 @@ export function createArkheMcpServer(client: ArkheHttpClient): McpServer {
         return textResult(formatVerdictMarkdown(snap, verdictRecord.ev.order, verdictRecord.ev.audit, client.baseUrl));
       }
       return textResult(formatProgress(snap, records, client.baseUrl));
+    },
+  );
+
+  server.tool(
+    'ground_decision',
+    '针对指定源策会话发动信息缺口识别与外部多源补数（实时公开网页/Wikipedia/GitHub开源项目 + 内置经管学科理论与正反商业案例），所有返回条目均严格标注真实出处（绝不伪造 URL 或绕过反滑跪证据锁）。',
+    {
+      id: z.string().min(1).describe('start_decision 返回的会话 id'),
+      queries: z.array(z.string().min(1)).max(5).optional().describe('可选自定义检索词列表（不传则自动根据信息缺口生成）'),
+      allowNetwork: z.boolean().optional().describe('是否允许发起外网公开检索（默认 true；离线或受限环境自动降级至内置权威语料）'),
+    },
+    async ({ id, queries, allowNetwork }) => {
+      const res = await client.ground(id, {
+        ...(queries?.length ? { queries } : {}),
+        ...(allowNetwork !== undefined ? { allowNetwork } : {}),
+      });
+      return textResult(formatGroundingReport(id, res.groundingBrief, client.baseUrl));
+    },
+  );
+
+  server.tool(
+    'get_rsi_status',
+    '查询源策（ArkheOS）防过拟合 RSI 自迭代状态（独立留出集基线评分、通过率、硬不变量状态、已晋升补丁与历史运行记录）；传入 iterate=true 可基于当前本地会话与 30 条独立留出集立即跑一轮门禁校验。',
+    {
+      iterate: z.boolean().optional().describe('是否立即执行一轮完整 RSI 评估与留出集回归门禁（默认 false，仅查询状态）'),
+    },
+    async ({ iterate }) => {
+      if (iterate) {
+        const res = await client.runRsiIterate({ includeDefaultCandidates: true });
+        return textResult(formatRsiStatusReport(res.status, res.report));
+      }
+      const status = await client.getRsiStatus();
+      return textResult(formatRsiStatusReport(status));
     },
   );
 

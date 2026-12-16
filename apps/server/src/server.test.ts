@@ -1413,3 +1413,125 @@ test('修复 1：不传自定义席位的 open_inquiry 走 /guide 动态更新 s
     await s.close();
   }
 });
+
+test('M2.1：POST /api/sessions/:id/ground 全网与经管补数 + SSE session.grounded + RSI 状态与自迭代台账落盘', async () => {
+  const prevOffline = process.env.ARKHE_OFFLINE_GROUNDING;
+  delete process.env.ARKHE_OFFLINE_GROUNDING;
+  const rsiTmpDir = mkdtempSync(join(tmpdir(), 'arkhe-rsi-ledger-'));
+  const m19Equity = JSON.parse(readFileSync(join(root, 'm19/m19-equity-open.json'), 'utf8')) as CaseFixture;
+
+  const mockGroundingFetch: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url.includes('wikipedia.org')) {
+      return new Response(
+        JSON.stringify([
+          'vesting',
+          ['Vesting'],
+          ['Vesting is the process by which an employee or founder accrues non-forfeitable rights over equity shares over time.'],
+          ['https://en.wikipedia.org/wiki/Vesting'],
+        ]),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    if (url.includes('api.github.com')) {
+      return new Response(
+        JSON.stringify({
+          items: [
+            {
+              full_name: 'stanford-oval/storm',
+              html_url: 'https://github.com/stanford-oval/storm',
+              stargazers_count: 25000,
+              license: { spdx_id: 'MIT' },
+              description: 'Co-STORM multi-agent knowledge curation.',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    return new Response('down', { status: 503 });
+  };
+
+  const s = await boot(new CassetteChannel(m19Equity), new Store(':memory:'), {
+    groundingFetch: mockGroundingFetch,
+    rsiDataDir: rsiTmpDir,
+  });
+  try {
+    // 1) open_inquiry 创建即零延迟附带本地 groundingBrief 及 matchedFrameworks/referenceCases
+    const created = await s.api('POST', '/api/sessions', {
+      edition: 'executive',
+      locale: 'zh-CN',
+      mode: 'open_inquiry',
+      idea: m19Equity.idea,
+    });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    const sid = created.body.id as string;
+    assert.ok(created.body.groundingBrief, 'open_inquiry 创建返回应自带零延迟本地 groundingBrief');
+    assert.equal(created.body.groundingBrief.networkAttempted, false);
+    assert.equal(created.body.groundingBrief.canFetchLiveWeb, true);
+    assert.ok(created.body.groundingBrief.curatedCount >= 2);
+    const turn1 = created.body.guide[0];
+    assert.ok((turn1.matchedFrameworks?.length ?? 0) >= 1, '首轮 GuideTurn 应附带 matchedFrameworks');
+    assert.ok((turn1.referenceCases?.length ?? 0) >= 1, '首轮 GuideTurn 应附带 referenceCases');
+
+    // 2) 调用 POST /api/sessions/:id/ground 触发多源全网补数 + 持久化 + SSE session.grounded
+    const groundRes = await s.api('POST', `/api/sessions/${sid}/ground`, { allowNetwork: true });
+    assert.equal(groundRes.status, 200, JSON.stringify(groundRes.body));
+    assert.equal(groundRes.body.groundingBrief.networkAttempted, true);
+    assert.ok(groundRes.body.groundingBrief.liveWebCount >= 1);
+    assert.ok(groundRes.body.groundingBrief.evidences.some((e: any) => e.urlOrCitation === 'https://en.wikipedia.org/wiki/Vesting'));
+    assert.ok(groundRes.body.snapshot.groundingBrief.liveWebCount >= 1);
+
+    const jsonEvents = await s.api('GET', `/api/sessions/${sid}/events?format=json`);
+    assert.equal(jsonEvents.status, 200);
+    assert.ok(
+      (jsonEvents.body as Array<{ ev: { type: string } }>).some((x) => x.ev.type === 'session.grounded'),
+      '事件流应包含 session.grounded 事件',
+    );
+
+    // 3) GET /api/rsi/status 查看留出集基线与不变量状态
+    const rsiStatus0 = await s.api('GET', '/api/rsi/status');
+    assert.equal(rsiStatus0.status, 200, JSON.stringify(rsiStatus0.body));
+    assert.ok(rsiStatus0.body.holdoutTotal >= 28);
+    assert.equal(rsiStatus0.body.invariantsPassed, true);
+    assert.equal(rsiStatus0.body.promotedPatches.length, 0);
+
+    // 4) POST /api/rsi/iterate 评估现有会话 + 留出集门禁（同时注入 1 个恶意过拟合补丁确保被拒）
+    const iterRes = await s.api('POST', '/api/rsi/iterate', {
+      includeDefaultCandidates: true,
+      extraCandidates: [
+        {
+          id: 'patch-server-overfit-probe',
+          category: 'knowledge_benchmark',
+          title: '服务端探针：拉低相关性阈值',
+          rationale: '验证服务端留出集拦截退化补丁',
+          targetSignals: [],
+          effects: { injectKnowledgeBenchmarks: true, relevanceThresholdDelta: -2.0 },
+          modifiesRebuttalGate: false,
+          createdAt: Date.now(),
+        },
+      ],
+    });
+    assert.equal(iterRes.status, 200, JSON.stringify(iterRes.body));
+    assert.equal(iterRes.body.report.evaluatedSessionCount, 1);
+    assert.ok(iterRes.body.report.promotedPatches.length >= 4);
+    assert.ok(
+      iterRes.body.report.rejectedPatches.some((p: any) => p.id === 'patch-server-overfit-probe'),
+      '退化过拟合补丁必须被服务端留出集门禁拒绝',
+    );
+    assert.ok(iterRes.body.status.promotedPatches.length >= 4);
+    assert.equal(iterRes.body.status.runs.length, 1);
+
+    // 5) 验证 RSI 台账已落盘 JSON 且 GET /api/rsi/status 持久化可见
+    const ledgerPath = join(rsiTmpDir, 'rsi-ledger.json');
+    assert.equal(existsSync(ledgerPath), true, 'RSI 台账 JSON 应已落盘');
+    const rsiStatus1 = await s.api('GET', '/api/rsi/status');
+    assert.equal(rsiStatus1.status, 200);
+    assert.equal(rsiStatus1.body.runs.length, 1);
+    assert.ok(rsiStatus1.body.promotedPatches.length >= 4);
+  } finally {
+    if (prevOffline !== undefined) process.env.ARKHE_OFFLINE_GROUNDING = prevOffline;
+    rmSync(rsiTmpDir, { recursive: true, force: true });
+    await s.close();
+  }
+});

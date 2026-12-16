@@ -15,6 +15,7 @@
     "test": "npm --workspace packages/shared-contracts run build && npm --workspace packages/i18n-locales run build && npm --workspace packages/core-engine run test && npm --workspace packages/seat-runtime run test && npm --workspace apps/server run test && npm --workspace apps/mcp run test && npm --workspace apps/workbench run test",
     "typecheck": "npm --workspace packages/shared-contracts run typecheck && npm --workspace packages/i18n-locales run typecheck && npm --workspace packages/core-engine run typecheck && npm --workspace packages/seat-runtime run typecheck && npm --workspace apps/server run typecheck && npm --workspace apps/mcp run typecheck && npm --workspace apps/workbench run typecheck",
     "check:licenses": "node scripts/check-licenses.mjs",
+    "rsi:iterate": "node scripts/rsi-iterate.mjs",
     "server": "npm --workspace apps/server run build && npm --workspace apps/server start",
     "mcp": "npm --workspace apps/mcp run build && npm --workspace apps/mcp start"
   },

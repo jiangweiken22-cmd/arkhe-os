@@ -14,9 +14,12 @@ import {
   buildGuideDecisionMap,
   buildGuidePrompt,
   buildSeatsFromGuideTurn,
+  classifyInquiryTopic,
   deriveAudienceDraft,
+  evaluateHoldoutBaseline,
   evaluateProblemCharter,
   extractJson,
+  groundInformationGaps,
   isSkipOrIrrelevant,
   isStartNowCommand,
   isValidDedicatedOwner,
@@ -24,10 +27,14 @@ import {
   redact,
   restore,
   runRebuttalGate,
+  runRsiIteration,
   simulateAudience,
   systemPrompt,
   validateSeatModelBinding,
   validateSeatReply,
+  type GroundingBrief,
+  type RsiCandidatePatch,
+  type RsiSessionSnapshotInput,
 } from '@arkhe/core-engine';
 import { initOrchestration, step, type OrchestrationInput } from '@arkhe/core-engine/orchestrator';
 import {
@@ -84,7 +91,7 @@ import {
   type ServerHoldoutQuestion,
   type ServerStoredPersona,
 } from './personaHoldout.js';
-import { Store, type SessionRow } from './store.js';
+import { Store, type ExtendedServerEvent, type SessionRow } from './store.js';
 
 export type {
   HoldoutBlindQuestion,
@@ -137,6 +144,10 @@ export interface AppOptions {
   audienceSimulator?: typeof simulateAudience;
   /** 测试可注入自定义分身盲测作答通道（绝不接收本人答案） */
   predictHoldoutAnswers?: HoldoutPredictor;
+  /** 测试可注入自定义全网补数 fetch 实现 */
+  groundingFetch?: typeof fetch;
+  /** 可选 RSI 台账 JSON 落盘目录（不设置时仅持久化至 SQLite） */
+  rsiDataDir?: string;
 }
 
 const MIME: Record<string, string> = {
@@ -166,12 +177,12 @@ export function createApp(o: AppOptions): Server {
   const audienceDir = o.audienceDir ?? '.arkhe/audience';
   const audienceTimeoutMs = o.audienceTimeoutMs ?? 180_000;
   const runAudienceSim = o.audienceSimulator ?? simulateAudience;
-  const subs = new Map<string, Set<(id: number | null, ev: ServerEvent<SeatId>) => void>>();
+  const subs = new Map<string, Set<(id: number | null, ev: ExtendedServerEvent) => void>>();
   const abort = new AbortController();
   const predictHoldout = o.predictHoldoutAnswers ?? createDefaultHoldoutPredictor(router, abort.signal);
 
-  const publish = (sid: string, id: number | null, ev: ServerEvent<SeatId>) => { for (const f of subs.get(sid) ?? []) f(id, ev); };
-  const record = (sid: string, ev: ServerEvent<SeatId>) => publish(sid, store.append(sid, ev), ev);
+  const publish = (sid: string, id: number | null, ev: ExtendedServerEvent) => { for (const f of subs.get(sid) ?? []) f(id, ev); };
+  const record = (sid: string, ev: ExtendedServerEvent) => publish(sid, store.append(sid, ev), ev);
 
   /** step → 落库（同一事务）→ 推流 → 执行 call_seat。node:sqlite 同步，单线程下天然按会话串行。 */
   function drive(sid: string, input: OrchestrationInput) {
@@ -337,6 +348,44 @@ export function createApp(o: AppOptions): Server {
     };
   }
 
+  async function computeAndSaveLocalGrounding(r: SessionRow): Promise<GroundingBrief> {
+    const latestGuide = r.guide.at(-1);
+    const kind = latestGuide?.kind ?? classifyInquiryTopic(r.idea).kind;
+    const answers = [
+      ...r.answers,
+      ...r.guide.map((g) => g.userInput).filter((x): x is string => Boolean(x && !isSkipOrIrrelevant(x) && !isStartNowCommand(x))),
+    ];
+    const localBrief = await groundInformationGaps({
+      sessionId: r.id,
+      idea: r.idea,
+      kind,
+      missing: latestGuide?.missing,
+      answers,
+      allowNetwork: false,
+      now: now(),
+    });
+    const prev = r.groundingBrief;
+    let merged: GroundingBrief = localBrief;
+    if (prev && prev.liveWebCount > 0) {
+      const prevLive = prev.evidences.filter((e) => e.sourceType === 'live_web');
+      const seen = new Set(prevLive.map((e) => `${e.sourceType}|${e.title}|${e.urlOrCitation}`));
+      const combined = [
+        ...prevLive,
+        ...localBrief.evidences.filter((e) => !seen.has(`${e.sourceType}|${e.title}|${e.urlOrCitation}`)),
+      ];
+      merged = {
+        ...localBrief,
+        evidences: combined,
+        liveWebCount: prevLive.length,
+        curatedCount: combined.length - prevLive.length,
+        networkAttempted: prev.networkAttempted,
+        degradedSources: prev.degradedSources,
+      };
+    }
+    store.saveGrounding(r.id, merged, now());
+    return merged;
+  }
+
   function startSessionRun(r: SessionRow, skipGrill: boolean) {
     if (r.orch) throw new HttpError(409, `already ${r.orch.state}`);
     if (!skipGrill) {
@@ -364,6 +413,7 @@ export function createApp(o: AppOptions): Server {
       premise: r.premise,
       ...(premiseGaps?.length ? { premiseGaps } : {}),
       ...(r.humanNotes.length ? { humanNotes: r.humanNotes } : {}),
+      ...(r.groundingBrief ? { groundingBrief: r.groundingBrief } : {}),
     }), now());
     if (r.audience?.mode === 'simulate') {
       void startWithAudienceSimulation(r);
@@ -531,7 +581,28 @@ export function createApp(o: AppOptions): Server {
       humanOpinions: r.humanOpinions,
       canvas,
       runtimeInfo: computeRuntimeInfo(),
+      ...(r.groundingBrief ? { groundingBrief: r.groundingBrief } : {}),
       ...(decisionMap ? { decisionMap } : {}),
+    };
+  }
+
+  function buildRsiStatusPayload() {
+    const baseline = evaluateHoldoutBaseline();
+    const promotedPatches = store.listPromotedRsiPatches();
+    const runs = store.listRsiRuns(20);
+    return {
+      baselineScore: baseline.avgScore,
+      holdoutTotal: baseline.holdoutTotal,
+      holdoutPassedCount: baseline.passedCount,
+      holdoutPassRate: baseline.passRate,
+      invariantsPassed: baseline.invariants.passed,
+      invariants: baseline.invariants,
+      perKindCounts: baseline.perKindCounts,
+      trapCoverage: baseline.trapCoverage,
+      promotedPatches,
+      runs,
+      evaluatedSessionCount: store.list().length,
+      updatedAt: runs[0]?.createdAt ?? now(),
     };
   }
 
@@ -562,12 +633,15 @@ export function createApp(o: AppOptions): Server {
       store.create({ id, edition: b.edition, locale: b.locale, idea, stopLossCny: 0, owner: '', seatModels, source, seats: parsedSeats, mode, customSeats: hasCustomSeats }, now());
       if (mode === 'open_inquiry') {
         if (b.asyncGuide === true) {
+          const groundingBrief = await computeAndSaveLocalGrounding(store.get(id)!);
           void generateGuideTurn(id, undefined);
-          return json(201, { id, state: 'grilling', source, seats: parsedSeats, mode, guide: [], runtimeInfo: computeRuntimeInfo() });
+          return json(201, { id, state: 'grilling', source, seats: parsedSeats, mode, guide: [], groundingBrief, runtimeInfo: computeRuntimeInfo() });
         }
         await generateGuideTurn(id, undefined);
+        const freshAfterGuide = store.get(id)!;
+        const groundingBrief = await computeAndSaveLocalGrounding(freshAfterGuide);
         const fresh = store.get(id)!;
-        return json(201, { id, state: 'grilling', source, seats: fresh.seats, mode, guide: fresh.guide, runtimeInfo: computeRuntimeInfo() });
+        return json(201, { id, state: 'grilling', source, seats: fresh.seats, mode, guide: fresh.guide, groundingBrief, runtimeInfo: computeRuntimeInfo() });
       }
       return json(201, { id, state: 'grilling', source, seats: parsedSeats });
     }
@@ -577,9 +651,47 @@ export function createApp(o: AppOptions): Server {
       if (r.orch) throw new HttpError(409, 'guide closed: session already running');
       const message = text(b.message, 'message');
       const { turn, autoStarted } = await generateGuideTurn(r.id, message);
+      const freshAfterGuide = store.get(r.id)!;
+      const groundingBrief = await computeAndSaveLocalGrounding(freshAfterGuide);
       const fresh = store.get(r.id)!;
       const snap = buildSnapshot(fresh);
-      return json(200, { turn, guide: fresh.guide, seats: fresh.seats, autoStarted, canvas: snap.canvas, decisionMap: snap.decisionMap, runtimeInfo: snap.runtimeInfo });
+      return json(200, { turn, guide: fresh.guide, seats: fresh.seats, autoStarted, canvas: snap.canvas, decisionMap: snap.decisionMap, groundingBrief, runtimeInfo: snap.runtimeInfo });
+    }
+    if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/ground$/))) {
+      const b = await body(req);
+      const r = session(g[1]);
+      let customQueries: string[] | undefined;
+      if (b.queries !== undefined) {
+        if (!Array.isArray(b.queries) || !b.queries.every((q: unknown) => typeof q === 'string' && q.trim().length > 0 && q.length <= 200)) {
+          throw new HttpError(400, 'queries must be an array of non-empty strings ≤ 200 chars');
+        }
+        customQueries = b.queries.map((q: string) => q.trim()).slice(0, 5);
+      }
+      if (b.allowNetwork !== undefined && typeof b.allowNetwork !== 'boolean') {
+        throw new HttpError(400, 'allowNetwork must be a boolean');
+      }
+      const allowNetwork = b.allowNetwork ?? true;
+      const latestGuide = r.guide.at(-1);
+      const kind = latestGuide?.kind ?? classifyInquiryTopic(r.idea).kind;
+      const answers = [
+        ...r.answers,
+        ...r.guide.map((gt) => gt.userInput).filter((x): x is string => Boolean(x && !isSkipOrIrrelevant(x) && !isStartNowCommand(x))),
+      ];
+      const groundingBrief = await groundInformationGaps({
+        sessionId: r.id,
+        idea: r.idea,
+        kind,
+        missing: latestGuide?.missing,
+        answers,
+        ...(customQueries?.length ? { queries: customQueries } : {}),
+        allowNetwork,
+        ...(o.groundingFetch ? { fetchImpl: o.groundingFetch } : {}),
+        now: now(),
+      });
+      store.saveGrounding(r.id, groundingBrief, now());
+      record(r.id, { type: 'session.grounded', groundingBrief });
+      const fresh = store.get(r.id)!;
+      return json(200, { groundingBrief, snapshot: buildSnapshot(fresh) });
     }
     if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/notes$/))) {
       const b = await body(req);
@@ -638,6 +750,7 @@ export function createApp(o: AppOptions): Server {
         premise,
         humanNotes: [],
         customSeats: r.customSeats,
+        groundingBrief: r.groundingBrief,
       }, now());
       const forked = store.get(newId)!;
       const shouldRun = b.autoRun !== false;
@@ -764,12 +877,12 @@ export function createApp(o: AppOptions): Server {
       const sid = session(g[1]).id;
       const last = Number(req.headers['last-event-id'] ?? url.searchParams.get('lastEventId') ?? 0) || 0;
       if (url.searchParams.get('format') === 'json') {
-        return json(200, store.eventsAfter(sid, last).map(e => ({ id: e.id, ev: JSON.parse(e.data) as ServerEvent<SeatId> })));
+        return json(200, store.eventsAfter(sid, last).map(e => ({ id: e.id, ev: JSON.parse(e.data) as ExtendedServerEvent })));
       }
       res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache', connection: 'keep-alive' });
       // 回放与订阅在同一同步段内完成，中间不会漏事件
       for (const e of store.eventsAfter(sid, last)) res.write(`id: ${e.id}\ndata: ${e.data}\n\n`);
-      const write = (id: number | null, ev: ServerEvent<SeatId>) => res.write(`${id === null ? '' : `id: ${id}\n`}data: ${JSON.stringify(ev)}\n\n`);
+      const write = (id: number | null, ev: ExtendedServerEvent) => res.write(`${id === null ? '' : `id: ${id}\n`}data: ${JSON.stringify(ev)}\n\n`);
       if (!subs.has(sid)) subs.set(sid, new Set());
       subs.get(sid)!.add(write);
       const ping = setInterval(() => res.write(': ping\n\n'), 15_000);
@@ -1034,6 +1147,69 @@ export function createApp(o: AppOptions): Server {
       const verification = evaluateHoldoutVerification(humanAnswers, predictedAnswers);
       const updated = store.updatePersonaVerification(existing.id, updatedQuestions, verification, now())!;
       return json(200, sanitizePersonaForHttp(updated));
+    }
+    if (req.method === 'GET' && url.pathname === '/api/rsi/status') {
+      return json(200, buildRsiStatusPayload());
+    }
+    if (req.method === 'POST' && url.pathname === '/api/rsi/iterate') {
+      const b = await body(req);
+      const includeDefaultCandidates = b.includeDefaultCandidates !== false;
+      let extraCandidates: RsiCandidatePatch[] | undefined;
+      if (b.extraCandidates !== undefined) {
+        if (!Array.isArray(b.extraCandidates)) throw new HttpError(400, 'extraCandidates must be an array');
+        extraCandidates = b.extraCandidates as RsiCandidatePatch[];
+      }
+      const allRows = store.listAllSessions();
+      const sessionInputs: RsiSessionSnapshotInput[] = allRows.map((row) => {
+        const rebuttals = store.getRebuttals(row.id);
+        const canvas = buildCanvasDiagnosis({
+          idea: row.idea,
+          utterances: row.orch?.utterances ?? [],
+          audience: row.orch?.audience ?? null,
+          humanOpinions: row.humanOpinions,
+          guideTurns: row.guide,
+          seats: row.seats,
+          rebuttals,
+          locale: row.locale,
+          edition: row.edition,
+        });
+        return {
+          id: row.id,
+          idea: row.idea,
+          mode: row.mode,
+          guide: row.guide,
+          answers: row.answers,
+          humanNotes: row.humanNotes,
+          premise: row.premise,
+          canvas,
+          groundingBrief: row.groundingBrief,
+          utterances: row.orch?.utterances ?? [],
+          rebuttals,
+          audit: row.orch?.audit ?? null,
+        };
+      });
+      const report = runRsiIteration({
+        sessions: sessionInputs,
+        ...(extraCandidates?.length ? { extraCandidates } : {}),
+        includeDefaultCandidates,
+        now: now(),
+      });
+      store.tx(() => {
+        store.saveRsiRun(report);
+        for (const p of report.promotedPatches) {
+          store.upsertPromotedRsiPatch(p, report.createdAt);
+        }
+      });
+      const status = buildRsiStatusPayload();
+      if (o.rsiDataDir) {
+        mkdirSync(o.rsiDataDir, { recursive: true, mode: 0o700 });
+        writeFileSync(
+          join(o.rsiDataDir, 'rsi-ledger.json'),
+          JSON.stringify({ updatedAt: report.createdAt, status, latestRun: report }, null, 2),
+          { mode: 0o600 },
+        );
+      }
+      return json(200, { report, status });
     }
     if (req.method === 'GET' && url.pathname === '/api/channels/health') return json(200, router.health());
     if (req.method === 'PUT' && url.pathname === '/api/bindings') throw new HttpError(501, 'bindings are fixed at startup in M1');
@@ -1536,6 +1712,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const staticDir = process.env.ARKHE_STATIC_DIR ?? (existsSync(defaultStatic) ? defaultStatic : undefined);
   const app = createApp({
     store: new Store('.arkhe/arkhe.db'), router: new Router(channels, DEFAULT_BINDINGS), token,
+    rsiDataDir: '.arkhe/rsi',
     ...(staticDir ? { staticDir } : {}),
     ...(process.env.ARKHE_ORIGINS ? { origins: process.env.ARKHE_ORIGINS.split(',') } : {}),
   });

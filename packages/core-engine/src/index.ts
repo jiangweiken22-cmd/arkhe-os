@@ -11,4 +11,7 @@ export * from './audience.js';
 export * from './ssr.js';
 export * from './decisionMap.js';
 export * from './ssrGuard.js';
+export * from './knowledge.js';
+export * from './webGrounding.js';
 export * from './openInquiry.js';
+export * from './rsi.js';
