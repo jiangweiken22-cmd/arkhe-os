@@ -132,7 +132,7 @@ export class Store {
   readonly db: DatabaseSync;
   constructor(path = ':memory:') {
     this.db = new DatabaseSync(path);
-    this.db.exec('PRAGMA journal_mode = WAL;' + SCHEMA);
+    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;' + SCHEMA);
     // 旧库没有 seat_models / updated_at / source / seats / audience / human_opinions_json 列：幂等补齐。
     try { this.db.exec("ALTER TABLE sessions ADD COLUMN seat_models TEXT NOT NULL DEFAULT '{}'"); } catch {}
     try { this.db.exec('ALTER TABLE sessions ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0'); } catch {}
@@ -153,7 +153,7 @@ export class Store {
   }
 
   tx<T>(fn: () => T): T {
-    this.db.exec('BEGIN');
+    this.db.exec('BEGIN IMMEDIATE');
     try { const r = fn(); this.db.exec('COMMIT'); return r; } catch (e) { this.db.exec('ROLLBACK'); throw e; }
   }
 
@@ -272,6 +272,12 @@ export class Store {
 
   listAllSessions(): SessionRow[] {
     const ids = (this.db.prepare('SELECT id FROM sessions ORDER BY updated_at DESC, rowid DESC').all() as { id: string }[]).map((r) => r.id);
+    return ids.map((id) => this.get(id)).filter((x): x is SessionRow => Boolean(x));
+  }
+
+  listRecentSessions(limit = 50): SessionRow[] {
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+    const ids = (this.db.prepare('SELECT id FROM sessions ORDER BY updated_at DESC, rowid DESC LIMIT ?').all(safeLimit) as { id: string }[]).map((r) => r.id);
     return ids.map((id) => this.get(id)).filter((x): x is SessionRow => Boolean(x));
   }
 

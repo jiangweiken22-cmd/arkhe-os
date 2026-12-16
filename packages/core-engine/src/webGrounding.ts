@@ -1,6 +1,7 @@
-// 信息缺口自动识别与全网多源检索补数引擎（Node 22 原生 fetch，零第三方依赖，诚实溯源）
+// 信息缺口自动识别与全网多源检索补数引擎（Node 22 原生 fetch，零第三方依赖，强脱敏 + SSRF 白名单 + 诚实溯源）
 import type { EvidenceRef, InquiryKind, SourceRef } from '@arkhe/shared-contracts';
-import { matchKnowledgeForInquiry } from './knowledge.js';
+import { matchKnowledgeForInquiry, type KnowledgeMatchInput } from './knowledge.js';
+import { redact } from './redact.js';
 
 export type InformationGapCategory =
   | 'industry_benchmark'
@@ -48,6 +49,12 @@ export interface GroundedEvidence {
   gapCategory?: InformationGapCategory;
 }
 
+export interface GroundingBriefItem extends GroundedEvidence {
+  url?: string;
+  source: string;
+  credibility: 'high' | 'medium' | 'low';
+}
+
 export interface GroundingBrief {
   sessionId?: string;
   kind: InquiryKind;
@@ -60,6 +67,11 @@ export interface GroundingBrief {
   canFetchLiveWeb: boolean;
   degradedSources: string[];
   generatedAt: number;
+  /** 前后端双向契约兼容字段（保留原生 evidences 不变） */
+  summary?: string;
+  mode?: 'live_web' | 'benchmark_corpus' | 'mixed';
+  updatedAt?: number;
+  items?: GroundingBriefItem[];
 }
 
 export interface GroundGapsInput {
@@ -68,6 +80,7 @@ export interface GroundGapsInput {
   kind: InquiryKind;
   gaps?: readonly InformationGap[];
   queries?: readonly string[];
+  focus?: string;
   missing?: readonly string[];
   answers?: readonly string[];
   allowNetwork?: boolean;
@@ -75,6 +88,7 @@ export interface GroundGapsInput {
   timeoutMs?: number;
   now?: number;
   extraCorpusPath?: string;
+  knowledgeOptions?: Pick<KnowledgeMatchInput, 'frameworkThreshold' | 'caseThreshold' | 'minLexicalScore' | 'requireBalancedCases' | 'topK'>;
 }
 
 interface CuratedBenchmark {
@@ -167,22 +181,145 @@ const TAX_LEGAL_RE = /(税|专票|发票|返佣|代理|渠道|合规|牌照|许�
 const PRICING_RE = /(定价|价格|客单价|收费|会员|月卡|订阅|付费|毛利|涨价|降价|竞品|替代品|套餐|99|199)/i;
 const HIRE_COMP_RE = /(招聘|招人|全职|兼职|底薪|薪资|薪酬|课时费|期权|高管|销售|外包|团队|合伙人|辞职|跳槽|读博)/i;
 
-function compactTopicPhrase(idea: string, maxLen = 28): string {
-  const cleaned = idea
-    .replace(/[？?！!。，,；;：:""''()（）【】\[\]]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  return cleaned.length <= maxLen ? cleaned : cleaned.slice(0, maxLen).trim();
+const PLACEHOLDER_RE = /\[(?:EMAIL|ID|PHONE|AMOUNT|ORG|PERSON)_\d+\]/g;
+const ANONPROP_RE = /\bANON-?PROP(?:[-_]?[A-Za-z0-9]+)*\b/gi;
+const QUOTED_BRAND_RE = /[“"「『《'][^”"」』》']{1,40}[”"」』》']/g;
+const BARE_LARGE_NUM_RE = /(?<!\d)\d{1,3}(?:,\d{3})+(?:\.\d+)?(?!\d)|(?<!\d)\d{4,}(?:\.\d+)?(?!\d)/g;
+const EXTRA_ORG_RE = /[\p{Script=Han}A-Za-z0-9]{2,12}?(?:科技有限公司|网络科技|信息科技|科技公司|股份有限公司|有限责任公司|实业公司|贸易公司|咨询公司|教育科技|文化传媒|控股集团|工作室)/gu;
+const PRIVATE_AMOUNT_RE = /\d+(?:\.\d+)?\s*(?:万|亿|千|百万|千万)(?:元|人民币|美元|美金)?/g;
+
+export const ALLOWED_GROUNDING_HOSTS: ReadonlySet<string> = new Set([
+  'zh.wikipedia.org',
+  'en.wikipedia.org',
+  'api.github.com',
+  'api.duckduckgo.com',
+]);
+
+export const GROUNDING_CACHE_TTL_MS = 15 * 60 * 1000;
+
+interface GroundingCacheEntry {
+  expiresAt: number;
+  evidences: GroundedEvidence[];
 }
 
-function isValidHttpsUrl(raw: unknown): raw is string {
+const groundingCacheByFetch = new WeakMap<typeof fetch, Map<string, GroundingCacheEntry>>();
+
+function getGroundingCache(fetchImpl: typeof fetch): Map<string, GroundingCacheEntry> {
+  let cache = groundingCacheByFetch.get(fetchImpl);
+  if (!cache) {
+    cache = new Map();
+    groundingCacheByFetch.set(fetchImpl, cache);
+  }
+  return cache;
+}
+
+export function clearGroundingCache(fetchImpl?: typeof fetch): void {
+  if (fetchImpl) {
+    groundingCacheByFetch.delete(fetchImpl);
+  } else if (typeof globalThis.fetch === 'function') {
+    groundingCacheByFetch.delete(globalThis.fetch);
+  }
+}
+
+/**
+ * 公网外发查询词强制脱敏：
+ * 1) 先经由 redact() 剥离邮箱/手机号/身份证/金额/公司名/带姓氏称谓；
+ * 2) 再剥离占位符、ANON-PROP、扩展公司后缀、引号内专有品牌名、私密金额与 4 位以上裸数字。
+ */
+export function sanitizeOutboundQuery(raw: string, maxLen = 48): string {
+  if (!raw || !raw.trim()) return '';
+  let s = redact(raw).text;
+  s = s.replace(EXTRA_ORG_RE, ' ');
+  s = s.replace(PRIVATE_AMOUNT_RE, ' ');
+  s = s.replace(ANONPROP_RE, ' ');
+  s = s.replace(PLACEHOLDER_RE, ' ');
+  s = s.replace(QUOTED_BRAND_RE, ' ');
+  s = s.replace(BARE_LARGE_NUM_RE, ' ');
+  s = s
+    .replace(/[¥￥$？?！!。，,；;：:""''()（）【】\[\]\/\\|]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const chars = [...s];
+  return chars.length <= maxLen ? s : chars.slice(0, maxLen).join('').trim();
+}
+
+function compactTopicPhrase(idea: string, maxLen = 28): string {
+  return sanitizeOutboundQuery(idea, maxLen);
+}
+
+export function isPrivateOrLoopbackHost(hostname: string): boolean {
+  const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return true;
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
+    return true;
+  }
+  if (host === '::1' || host === '::' || host.startsWith('fc') || host.startsWith('fd') || host.startsWith('fe80:')) {
+    return true;
+  }
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (ipv4) {
+    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+  }
+  return false;
+}
+
+export function isValidHttpsUrl(raw: unknown): raw is string {
   if (typeof raw !== 'string' || !raw.trim()) return false;
   try {
     const parsed = new URL(raw.trim());
-    return parsed.protocol === 'https:' && parsed.hostname.length >= 3 && parsed.hostname.includes('.');
+    if (parsed.protocol !== 'https:') return false;
+    if (parsed.hostname.length < 3 || !parsed.hostname.includes('.')) return false;
+    if (isPrivateOrLoopbackHost(parsed.hostname)) return false;
+    return true;
   } catch {
     return false;
   }
+}
+
+/** 严格外发端点 SSRF 白名单守卫：只放行公网白名单 HTTPS 端点，拒绝任何内网/回环/非白名单地址。 */
+export function isAllowedPublicGroundingEndpoint(raw: unknown): raw is string {
+  if (!isValidHttpsUrl(raw)) return false;
+  const parsed = new URL(raw);
+  return ALLOWED_GROUNDING_HOSTS.has(parsed.hostname.toLowerCase());
+}
+
+function assertAllowedOutboundEndpoint(endpoint: string): string {
+  if (!isAllowedPublicGroundingEndpoint(endpoint)) {
+    throw new Error(`SSRF blocked: endpoint not in public HTTPS whitelist (${endpoint})`);
+  }
+  return endpoint;
+}
+
+function buildGroundingItems(evidences: readonly GroundedEvidence[]): GroundingBriefItem[] {
+  return evidences.map((e) => {
+    const url = isValidHttpsUrl(e.urlOrCitation) ? e.urlOrCitation : undefined;
+    const credibility: 'high' | 'medium' | 'low' = e.provider === 'duckduckgo'
+      ? 'low'
+      : e.provider === 'wikipedia' || e.provider === 'github' || e.provider === 'knowledge_framework'
+        ? 'high'
+        : 'medium';
+    return {
+      ...e,
+      ...(url ? { url } : {}),
+      source: e.urlOrCitation,
+      credibility,
+    };
+  });
+}
+
+function buildGroundingSummary(liveWebCount: number, curatedCount: number): string {
+  if (liveWebCount > 0 && curatedCount > 0) {
+    return `已同步 ${liveWebCount} 条实时全网公开检索证据与 ${curatedCount} 条经管基准语料参考。`;
+  }
+  if (liveWebCount > 0) {
+    return `已同步 ${liveWebCount} 条实时全网公开检索证据。`;
+  }
+  return `已从经管基准语料库匹配 ${curatedCount} 条定量红线与真实商业案例参考。`;
 }
 
 /**
@@ -288,9 +425,13 @@ async function fetchWikipedia(
   now: number,
   gapCategory?: InformationGapCategory,
 ): Promise<GroundedEvidence[]> {
-  const hasZh = /[\u4e00-\u9fff]/.test(query);
+  const cleanQuery = sanitizeOutboundQuery(query, 48);
+  if (!cleanQuery) return [];
+  const hasZh = /[\u4e00-\u9fff]/.test(cleanQuery);
   const host = hasZh ? 'zh.wikipedia.org' : 'en.wikipedia.org';
-  const endpoint = `https://${host}/w/api.php?action=opensearch&search=${encodeURIComponent(query)}&limit=3&namespace=0&format=json`;
+  const endpoint = assertAllowedOutboundEndpoint(
+    `https://${host}/w/api.php?action=opensearch&search=${encodeURIComponent(cleanQuery)}&limit=3&namespace=0&format=json`,
+  );
   const res = await fetchImpl(endpoint, {
     headers: { 'user-agent': 'ArkheOS-Grounding/0.1 (local-decision-assistant)' },
     signal: AbortSignal.timeout(timeoutMs),
@@ -327,7 +468,11 @@ async function fetchGitHubRepos(
   timeoutMs: number,
   now: number,
 ): Promise<GroundedEvidence[]> {
-  const endpoint = `https://api.github.com/search/repositories?q=${encodeURIComponent(query)}&sort=stars&order=desc&per_page=3`;
+  const cleanQuery = sanitizeOutboundQuery(query, 48);
+  if (!cleanQuery) return [];
+  const endpoint = assertAllowedOutboundEndpoint(
+    `https://api.github.com/search/repositories?q=${encodeURIComponent(cleanQuery)}&sort=stars&order=desc&per_page=3`,
+  );
   const res = await fetchImpl(endpoint, {
     headers: {
       accept: 'application/vnd.github+json',
@@ -372,7 +517,11 @@ async function fetchDuckDuckGo(
   now: number,
   gapCategory?: InformationGapCategory,
 ): Promise<GroundedEvidence[]> {
-  const endpoint = `https://api.duckduckgo.com/?q=${encodeURIComponent(query)}&format=json&no_html=1&skip_disambig=1`;
+  const cleanQuery = sanitizeOutboundQuery(query, 48);
+  if (!cleanQuery) return [];
+  const endpoint = assertAllowedOutboundEndpoint(
+    `https://api.duckduckgo.com/?q=${encodeURIComponent(cleanQuery)}&format=json&no_html=1&skip_disambig=1`,
+  );
   const res = await fetchImpl(endpoint, {
     headers: { 'user-agent': 'ArkheOS-Grounding/0.1' },
     signal: AbortSignal.timeout(timeoutMs),
@@ -385,7 +534,7 @@ async function fetchDuckDuckGo(
       id: `web-ddg-abstract-${now}`,
       sourceType: 'live_web',
       provider: 'duckduckgo',
-      title: typeof data.Heading === 'string' && data.Heading.trim() ? data.Heading.trim() : query,
+      title: typeof data.Heading === 'string' && data.Heading.trim() ? data.Heading.trim() : cleanQuery,
       snippet: data.AbstractText.trim().slice(0, 260),
       urlOrCitation: data.AbstractURL,
       retrievedAt: now,
@@ -442,19 +591,23 @@ function collectCuratedBenchmarks(
 
 /**
  * 多源外部检索与本地经管权威语料融合补数。
- * 强制单源超时与静默降级；ARKHE_OFFLINE_GROUNDING=1 或 allowNetwork=false 时 100% 离线确定性执行。
+ * 强制查询脱敏、公网白名单 HTTPS 校验、单源超时（<= 8s）、15 分钟 TTL 缓存与静默降级；
+ * ARKHE_OFFLINE_GROUNDING=1 或 allowNetwork=false 时 100% 离线确定性执行。
  */
 export async function groundInformationGaps(input: GroundGapsInput): Promise<GroundingBrief> {
   const now = input.now ?? Date.now();
-  const timeoutMs = Math.max(200, Math.min(15_000, input.timeoutMs ?? 4000));
+  const timeoutMs = Math.max(200, Math.min(8_000, input.timeoutMs ?? 4000));
   const answers = input.answers ?? [];
   const detected = input.gaps?.length
     ? { gaps: [...input.gaps], queries: input.queries?.length ? [...input.queries] : input.gaps.map((g) => g.suggestedQuery) }
     : detectInformationGaps({ idea: input.idea, kind: input.kind, missing: input.missing, answers });
 
-  const queries = input.queries?.length
-    ? [...new Set(input.queries.map((q) => q.trim()).filter(Boolean))].slice(0, 5)
-    : detected.queries.slice(0, 4);
+  const cleanFocus = input.focus ? sanitizeOutboundQuery(input.focus, 28) : '';
+  const rawQueries = input.queries?.length
+    ? input.queries.map((q) => sanitizeOutboundQuery(cleanFocus ? `${q} ${cleanFocus}` : q, 48))
+    : detected.queries.map((q) => sanitizeOutboundQuery(cleanFocus ? `${q} ${cleanFocus}` : q, 48));
+
+  const queries = [...new Set(rawQueries.filter(Boolean))].slice(0, 5);
 
   const offlineEnv = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.ARKHE_OFFLINE_GROUNDING === '1';
   const allowNetwork = Boolean(input.allowNetwork) && !offlineEnv;
@@ -468,37 +621,54 @@ export async function groundInformationGaps(input: GroundGapsInput): Promise<Gro
     networkAttempted = true;
     const primaryQuery = queries[0];
     const ossGap = detected.gaps.find((g) => g.category === 'open_source_precedent');
-    const tasks: Array<{ name: string; run: () => Promise<GroundedEvidence[]> }> = [
-      {
-        name: 'wikipedia',
-        run: () => fetchWikipedia(primaryQuery, fetchImpl, timeoutMs, now, detected.gaps[0]?.category),
-      },
-      {
-        name: 'duckduckgo',
-        run: () => fetchDuckDuckGo(primaryQuery, fetchImpl, timeoutMs, now, detected.gaps[0]?.category),
-      },
-    ];
-    if (ossGap || SOFTWARE_OR_AI_RE.test([input.idea, ...queries].join(' '))) {
-      tasks.push({
-        name: 'github',
-        run: () => fetchGitHubRepos(ossGap?.suggestedQuery ?? primaryQuery, fetchImpl, timeoutMs, now),
-      });
-    }
+    const includeGithub = Boolean(ossGap || SOFTWARE_OR_AI_RE.test([input.idea, ...queries].join(' ')));
+    const ghQuery = sanitizeOutboundQuery(ossGap?.suggestedQuery ?? primaryQuery, 48) || primaryQuery;
+    const cacheKey = `${primaryQuery}|${includeGithub ? ghQuery : ''}`;
+    const cache = getGroundingCache(fetchImpl);
+    const cached = cache.get(cacheKey);
 
-    const settled = await Promise.allSettled(tasks.map((t) => t.run()));
-    settled.forEach((res, idx) => {
-      const name = tasks[idx].name;
-      if (res.status === 'fulfilled') {
-        for (const ev of res.value) {
-          // 双重校验：live_web 必须携带合法 https URL
-          if (ev.sourceType === 'live_web' && isValidHttpsUrl(ev.urlOrCitation)) {
-            liveEvidences.push(ev);
-          }
-        }
-      } else {
-        degradedSources.push(`${name}: ${String(res.reason?.message ?? res.reason).slice(0, 80)}`);
+    if (cached && cached.expiresAt > now) {
+      liveEvidences.push(...cached.evidences);
+    } else {
+      const tasks: Array<{ name: string; run: () => Promise<GroundedEvidence[]> }> = [
+        {
+          name: 'wikipedia',
+          run: () => fetchWikipedia(primaryQuery, fetchImpl, timeoutMs, now, detected.gaps[0]?.category),
+        },
+        {
+          name: 'duckduckgo',
+          run: () => fetchDuckDuckGo(primaryQuery, fetchImpl, timeoutMs, now, detected.gaps[0]?.category),
+        },
+      ];
+      if (includeGithub && ghQuery) {
+        tasks.push({
+          name: 'github',
+          run: () => fetchGitHubRepos(ghQuery, fetchImpl, timeoutMs, now),
+        });
       }
-    });
+
+      const settled = await Promise.allSettled(tasks.map((t) => t.run()));
+      settled.forEach((res, idx) => {
+        const name = tasks[idx].name;
+        if (res.status === 'fulfilled') {
+          for (const ev of res.value) {
+            // 双重校验：live_web 必须携带公网合法 https URL（拒绝内网/回环）
+            if (ev.sourceType === 'live_web' && isValidHttpsUrl(ev.urlOrCitation)) {
+              liveEvidences.push(ev);
+            }
+          }
+        } else {
+          degradedSources.push(`${name}: ${String(res.reason?.message ?? res.reason).slice(0, 80)}`);
+        }
+      });
+
+      if (liveEvidences.length > 0) {
+        cache.set(cacheKey, {
+          expiresAt: now + GROUNDING_CACHE_TTL_MS,
+          evidences: [...liveEvidences],
+        });
+      }
+    }
   }
 
   // 融合本地权威经管框架、正反案例与定量行业基准（始终标为 curated_corpus，绝不伪装 live_web）
@@ -506,8 +676,12 @@ export async function groundInformationGaps(input: GroundGapsInput): Promise<Gro
     idea: input.idea,
     kind: input.kind,
     answers,
-    topK: 3,
+    topK: input.knowledgeOptions?.topK ?? 3,
     extraCorpusPath: input.extraCorpusPath,
+    ...(input.knowledgeOptions?.frameworkThreshold !== undefined ? { frameworkThreshold: input.knowledgeOptions.frameworkThreshold } : {}),
+    ...(input.knowledgeOptions?.caseThreshold !== undefined ? { caseThreshold: input.knowledgeOptions.caseThreshold } : {}),
+    ...(input.knowledgeOptions?.minLexicalScore !== undefined ? { minLexicalScore: input.knowledgeOptions.minLexicalScore } : {}),
+    ...(input.knowledgeOptions?.requireBalancedCases !== undefined ? { requireBalancedCases: input.knowledgeOptions.requireBalancedCases } : {}),
   });
 
   const curatedEvidences: GroundedEvidence[] = [];
@@ -547,6 +721,11 @@ export async function groundInformationGaps(input: GroundGapsInput): Promise<Gro
 
   const liveWebCount = deduped.filter((e) => e.sourceType === 'live_web').length;
   const curatedCount = deduped.filter((e) => e.sourceType === 'curated_corpus').length;
+  const mode: 'live_web' | 'benchmark_corpus' | 'mixed' = liveWebCount > 0 && curatedCount > 0
+    ? 'mixed'
+    : liveWebCount > 0
+      ? 'live_web'
+      : 'benchmark_corpus';
 
   return {
     ...(input.sessionId ? { sessionId: input.sessionId } : {}),
@@ -560,22 +739,16 @@ export async function groundInformationGaps(input: GroundGapsInput): Promise<Gro
     canFetchLiveWeb: !offlineEnv,
     degradedSources,
     generatedAt: now,
+    updatedAt: now,
+    mode,
+    summary: buildGroundingSummary(liveWebCount, curatedCount),
+    items: buildGroundingItems(deduped),
   };
 }
 
-/** 将 GroundingBrief 转为可写入 AuditReport / Orchestration 的 EvidenceRef[]（不绕过任何门禁） */
+/** 将 GroundingBrief 转为可写入 AuditReport / Orchestration 的 EvidenceRef[]（严禁给 curated_corpus 借壳挂外链） */
 export function toGroundedEvidenceRefs(brief: GroundingBrief): EvidenceRef[] {
   if (!brief.evidences.length) return [];
-  const liveSources: SourceRef[] = brief.evidences
-    .filter((e) => e.sourceType === 'live_web' && isValidHttpsUrl(e.urlOrCitation))
-    .slice(0, 6)
-    .map((e) => ({
-      title: e.title,
-      url: e.urlOrCitation,
-      publishedAt: new Date(e.retrievedAt).toISOString().slice(0, 10),
-      credibility: e.provider === 'wikipedia' || e.provider === 'github' ? 'high' : 'medium',
-    }));
-
   return brief.evidences.slice(0, 8).map((e) => ({
     id: e.id,
     kind: 'public_report',
@@ -588,25 +761,31 @@ export function toGroundedEvidenceRefs(brief: GroundingBrief): EvidenceRef[] {
               title: e.title,
               url: e.urlOrCitation,
               publishedAt: new Date(e.retrievedAt).toISOString().slice(0, 10),
-              credibility: e.provider === 'wikipedia' || e.provider === 'github' ? 'high' : 'medium',
-            },
+              credibility: e.provider === 'duckduckgo' ? 'low' : 'high',
+            } satisfies SourceRef,
           ],
         }
-      : liveSources.length > 0 && e.provider === 'industry_benchmark'
-        ? { sources: liveSources.slice(0, 1) }
-        : {}),
+      : {}),
   }));
 }
 
-/** 格式化补数证据块，供顾问席位引用（同时提醒不得把补数当成用户实测订单证据） */
-export function formatGroundingBriefForPrompt(brief: GroundingBrief | null | undefined): string {
+function truncatePromptChars(text: string, maxChars: number): string {
+  const chars = [...text];
+  return chars.length <= maxChars ? text : `${chars.slice(0, Math.max(0, maxChars - 1)).join('')}…`;
+}
+
+/** 格式化补数证据块，供顾问席位引用（硬控 <= 470 字符，与知识块 520 字符合计 <= 1000 字符，绝不替代用户自身实测证据） */
+export function formatGroundingBriefForPrompt(
+  brief: GroundingBrief | null | undefined,
+  maxChars = 470,
+): string {
   if (!brief || brief.evidences.length === 0) return '';
   const lines: string[] = [
-    `【外部补数与行业基准证据（实时全网 ${brief.liveWebCount} 条 / 权威语料 ${brief.curatedCount} 条；引用时须标注来源，且不得替代真实客户付款/合同硬证据）】`,
+    `【外部补数参考（实时全网 ${brief.liveWebCount} 条 / 权威语料 ${brief.curatedCount} 条；仅作外部行业参考，绝不替代用户自身实测证据或松动 runRebuttalGate）】`,
   ];
-  for (const ev of brief.evidences.slice(0, 6)) {
+  for (const ev of brief.evidences.slice(0, 4)) {
     const tag = ev.sourceType === 'live_web' ? `全网·${ev.provider}` : `语料·${ev.provider}`;
-    lines.push(`- [${tag}] ${ev.title}：${ev.snippet}（出处：${ev.urlOrCitation}）`);
+    lines.push(`- [${tag}] ${truncatePromptChars(ev.title, 44)}：${truncatePromptChars(ev.snippet, 64)}（${truncatePromptChars(ev.urlOrCitation, 64)}）`);
   }
-  return lines.join('\n');
+  return truncatePromptChars(lines.join('\n'), maxChars);
 }

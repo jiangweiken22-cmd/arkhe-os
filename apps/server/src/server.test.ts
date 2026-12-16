@@ -1529,9 +1529,105 @@ test('M2.1：POST /api/sessions/:id/ground 全网与经管补数 + SSE session.g
     assert.equal(rsiStatus1.status, 200);
     assert.equal(rsiStatus1.body.runs.length, 1);
     assert.ok(rsiStatus1.body.promotedPatches.length >= 4);
+    // 校验双契约对齐：同时返回前端所需字段与运行时生效配置
+    assert.equal(rsiStatus1.body.source, 'server');
+    assert.equal(rsiStatus1.body.holdoutGate.passed, true);
+    assert.ok(rsiStatus1.body.holdoutGate.totalCases >= 40);
+    assert.equal(rsiStatus1.body.dimensions.length, 5);
+    assert.ok(rsiStatus1.body.recentPromotions.length >= 4);
+    assert.ok(rsiStatus1.body.evolutions.length >= 4);
+    assert.equal(rsiStatus1.body.activeConfig.tightenSeatRouting, true);
+    assert.equal(iterRes.body.promotedCount, iterRes.body.report.promotedPatches.length);
+    assert.equal(typeof iterRes.body.message, 'string');
+
+    // 6) 校验 /ground 兼容单字符串 query + focus，且返回 addedCount/matchedFrameworks/referenceCases/items
+    const groundSingle = await s.api('POST', `/api/sessions/${sid}/ground`, {
+      query: '深圳星辰科技有限公司 13800138000 技术合伙人成熟期',
+      focus: '张总 4年成熟期回购',
+      allowNetwork: false,
+    });
+    assert.equal(groundSingle.status, 200, JSON.stringify(groundSingle.body));
+    assert.equal(groundSingle.body.addedCount, groundSingle.body.groundingBrief.evidences.length);
+    assert.ok(Array.isArray(groundSingle.body.groundingBrief.items));
+    assert.ok(typeof groundSingle.body.groundingBrief.summary === 'string');
+    assert.ok(groundSingle.body.matchedFrameworks.length >= 1);
+    assert.ok(groundSingle.body.matchedFrameworks[0].redline && groundSingle.body.matchedFrameworks[0].domain);
+    assert.ok(groundSingle.body.referenceCases.length >= 1);
+    assert.ok(groundSingle.body.referenceCases[0].outcome && groundSingle.body.referenceCases[0].lesson);
+    assert.deepEqual(groundSingle.body.snapshot.capabilities, {
+      challenge: true,
+      humanOpinions: true,
+      distillPersona: true,
+      grounding: true,
+      rsi: true,
+    });
+
+    // 7) 已冻结（issued）会话调用 /ground 必须返回 409 禁止篡改快照
+    assert.equal((await s.api('POST', `/api/sessions/${sid}/run`, {})).status, 202);
+    await s.events(sid, (e) => e.type === 'verdict');
+    const groundFrozen = await s.api('POST', `/api/sessions/${sid}/ground`, { allowNetwork: false });
+    assert.equal(groundFrozen.status, 409);
+    assert.match(String(groundFrozen.body.error), /frozen/i);
   } finally {
     if (prevOffline !== undefined) process.env.ARKHE_OFFLINE_GROUNDING = prevOffline;
     rmSync(rsiTmpDir, { recursive: true, force: true });
+    await s.close();
+  }
+});
+
+test('P1 并发加固：POST /api/sessions/:id/guide 单会话防重入锁返回 409 且不重复调用模型 + SQLite WAL PRAGMA 生效', async () => {
+  const m19Equity = JSON.parse(readFileSync(join(root, 'm19/m19-equity-open.json'), 'utf8')) as CaseFixture;
+  const tape = new CassetteChannel(m19Equity);
+  let guideCallCount = 0;
+  let releaseSecondGuide!: () => void;
+  let enteredSecondGuide!: () => void;
+  const secondGate = new Promise<void>((r) => { releaseSecondGuide = r; });
+  const secondHit = new Promise<void>((r) => { enteredSecondGuide = r; });
+
+  const slowGuideChannel: SeatChannel = {
+    id: 'claude-cli',
+    call: async (req, model, signal, onDelta) => {
+      if (req.seat === 'guest:guide') {
+        guideCallCount++;
+        if (guideCallCount === 2) {
+          enteredSecondGuide();
+          await secondGate;
+        }
+      }
+      return tape.call(req, model, signal, onDelta);
+    },
+  };
+
+  const store = new Store(':memory:');
+  const busyTimeout = store.db.prepare('PRAGMA busy_timeout').get() as { timeout: number };
+  assert.equal(busyTimeout.timeout, 5000, 'SQLite busy_timeout 必须为 5000ms');
+
+  const s = await boot(slowGuideChannel, store);
+  try {
+    const created = await s.api('POST', '/api/sessions', {
+      edition: 'executive',
+      locale: 'zh-CN',
+      mode: 'open_inquiry',
+      idea: m19Equity.idea,
+    });
+    assert.equal(created.status, 201);
+    const sid = created.body.id as string;
+    assert.equal(guideCallCount, 1);
+
+    // 并发双击 POST /guide：第 1 个在途时，第 2 个必须立即返回 409，绝不重复调用底层模型或写入双轮次
+    const req1Promise = s.api('POST', `/api/sessions/${sid}/guide`, { message: '全部全职投入项目' });
+    await secondHit;
+    const req2 = await s.api('POST', `/api/sessions/${sid}/guide`, { message: '全部全职投入项目' });
+    assert.equal(req2.status, 409, `并发双击 /guide 应返回 409，实际 ${req2.status}`);
+    assert.match(String(req2.body.error), /in progress/i);
+
+    releaseSecondGuide();
+    const req1 = await req1Promise;
+    assert.equal(req1.status, 200);
+    assert.equal(guideCallCount, 2, '底层模型只应被调用一次，不得因并发双击重复调用');
+    assert.equal(s.store.get(sid)!.guide.length, 2, 'SQLite 只应写入 1 条新轮次，不得重复写入');
+  } finally {
+    releaseSecondGuide?.();
     await s.close();
   }
 });

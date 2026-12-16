@@ -388,6 +388,14 @@ export function useWorkbench(): Workbench {
                 if (prevRebs.some((x) => x.id === reb.id)) return prev;
                 return { ...prev, rebuttals: [...prevRebs, reb] };
               });
+            } else if ((ev as { type: string }).type === 'session.grounded') {
+              const groundedEv = ev as unknown as { type: 'session.grounded'; groundingBrief?: GroundingBrief };
+              if (groundedEv.groundingBrief) {
+                setSnapshot((prev) => (prev ? { ...prev, groundingBrief: groundedEv.groundingBrief } : prev));
+              }
+              void getSession(id).then((snap) => {
+                if (currentRef.current === id) setSnapshot(snap);
+              }).catch(() => {});
             } else if (ev.type === 'verdict') {
               notifyVerdict(ideaRef.current, copy.verdict.names[ev.order.verdict]);
               void refreshList();

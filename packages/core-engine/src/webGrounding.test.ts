@@ -1,11 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  clearGroundingCache,
   detectInformationGaps,
   formatGroundingBriefForPrompt,
   groundInformationGaps,
+  isAllowedPublicGroundingEndpoint,
+  sanitizeOutboundQuery,
   toGroundedEvidenceRefs,
 } from './webGrounding.js';
+import { formatKnowledgeBriefForPrompt, matchKnowledgeForInquiry } from './knowledge.js';
 
 test('detectInformationGaps：按议题类型精准识别财税、开源、定价与薪酬缺口', () => {
   const aiSaas = detectInformationGaps({
@@ -120,6 +124,118 @@ test('groundInformationGaps：注入 mock fetch 验证 Wikipedia + GitHub + Duck
     const promptBlock = formatGroundingBriefForPrompt(brief);
     assert.match(promptBlock, /实时全网 2 条/);
     assert.match(promptBlock, /https:\/\/github\.com\/stanford-oval\/storm/);
+    assert.match(promptBlock, /绝不替代用户自身实测证据/);
+
+    // P1-2: curated_corpus 绝不借壳挂 liveSources 外链
+    const refs = toGroundedEvidenceRefs(brief);
+    const curatedRefs = refs.filter((r) => r.id.startsWith('curated-'));
+    assert.ok(curatedRefs.length >= 1);
+    assert.ok(curatedRefs.every((r) => r.sources === undefined), 'curated_corpus 绝不可伪造外链 sources');
+
+    // P1-2: 知识块 + 外部补数块合计 <= 1000 字符
+    const km = matchKnowledgeForInquiry({
+      idea: '我们要基于开源多智能体架构做 AI 战略决策产品，定价 199 元/月',
+      kind: 'venture',
+      topK: 3,
+    });
+    const combinedPrompt = [formatKnowledgeBriefForPrompt(km, 'ceo'), promptBlock].join('\n');
+    assert.ok([...combinedPrompt].length <= 1000, `知识与补数注入合计应 <= 1000 字符，实际 ${[...combinedPrompt].length}`);
+  } finally {
+    if (prevOffline !== undefined) process.env.ARKHE_OFFLINE_GROUNDING = prevOffline;
+  }
+});
+
+test('P0-1 外发公网查询强制脱敏 + SSRF 白名单拦截 + DDG 低置信度与 15 分钟 TTL 缓存', async () => {
+  const prevOffline = process.env.ARKHE_OFFLINE_GROUNDING;
+  delete process.env.ARKHE_OFFLINE_GROUNDING;
+  const seenUrls: string[] = [];
+
+  const mockFetch: typeof fetch = async (input) => {
+    const url = String(input);
+    seenUrls.push(url);
+    if (url.includes('api.duckduckgo.com')) {
+      return new Response(
+        JSON.stringify({
+          Heading: 'SaaS Pricing',
+          AbstractText: 'Public SaaS pricing benchmark summary.',
+          AbstractURL: 'https://duckduckgo.com/SaaS_Pricing',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    return new Response(
+      JSON.stringify(['saas', ['SaaS'], ['Software as a service'], ['https://en.wikipedia.org/wiki/Software_as_a_service']]),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  };
+
+  try {
+    // 1) SSRF 白名单守卫
+    assert.equal(isAllowedPublicGroundingEndpoint('https://zh.wikipedia.org/w/api.php?q=test'), true);
+    assert.equal(isAllowedPublicGroundingEndpoint('https://api.github.com/search/repositories?q=test'), true);
+    assert.equal(isAllowedPublicGroundingEndpoint('https://api.duckduckgo.com/?q=test'), true);
+    for (const bad of [
+      'http://zh.wikipedia.org/w/api.php?q=test',
+      'https://127.0.0.1/admin',
+      'https://localhost:8787/api/sessions',
+      'https://10.0.0.1/secret',
+      'https://172.16.1.1/internal',
+      'https://192.168.1.10/router',
+      'https://169.254.169.254/latest/meta-data',
+      'https://[::1]/local',
+      'https://evil.example.com/exfil',
+    ]) {
+      assert.equal(isAllowedPublicGroundingEndpoint(bad), false, `SSRF 守卫应拒绝 ${bad}`);
+    }
+
+    // 2) 敏感商业信息/PII 强制脱敏（覆盖 idea 与自定义 queries）
+    const sensitiveText = '深圳星辰科技有限公司 13800138000 test@corp.cn 800万 张总 AI SaaS 定价策略';
+    const sanitized = sanitizeOutboundQuery(sensitiveText);
+    for (const secret of ['深圳星辰', '星辰科技', '13800138000', 'test@corp.cn', '800万', '张总']) {
+      assert.equal(sanitized.includes(secret), false, `sanitizeOutboundQuery 不得泄露 ${secret}，实际：${sanitized}`);
+    }
+
+    const brief1 = await groundInformationGaps({
+      sessionId: 's-pii',
+      idea: sensitiveText,
+      kind: 'pricing',
+      queries: [sensitiveText],
+      focus: '张总 13800138000 订阅毛利',
+      allowNetwork: true,
+      fetchImpl: mockFetch,
+      now: 1_700_000_010_000,
+    });
+
+    assert.ok(seenUrls.length >= 2, '应发起合法公网白名单检索');
+    for (const rawUrl of seenUrls) {
+      const decoded = decodeURIComponent(rawUrl);
+      for (const secret of ['深圳星辰', '星辰科技', '13800138000', 'test@corp.cn', '800万', '张总']) {
+        assert.equal(decoded.includes(secret), false, `外发 URL 绝不得包含敏感词 ${secret}：${decoded}`);
+      }
+    }
+
+    // DuckDuckGo 置信度必须为 low
+    const ddgRef = toGroundedEvidenceRefs(brief1).find((r) => r.id.startsWith('web-ddg-'));
+    assert.ok(ddgRef?.sources?.[0]);
+    assert.equal(ddgRef.sources[0].credibility, 'low');
+    assert.ok(Array.isArray(brief1.items) && brief1.items.length === brief1.evidences.length);
+    assert.equal(brief1.mode, 'mixed');
+
+    // 3) 15 分钟 TTL 缓存命中：相同脱敏 query 不重复请求公网
+    const callsBefore = seenUrls.length;
+    const brief2 = await groundInformationGaps({
+      sessionId: 's-pii-2',
+      idea: sensitiveText,
+      kind: 'pricing',
+      queries: [sensitiveText],
+      focus: '张总 13800138000 订阅毛利',
+      allowNetwork: true,
+      fetchImpl: mockFetch,
+      now: 1_700_000_010_000 + 60_000,
+    });
+    assert.equal(seenUrls.length, callsBefore, '15 分钟 TTL 内同查询应命中内存缓存不重复发公网请求');
+    assert.equal(brief2.liveWebCount, brief1.liveWebCount);
+    clearGroundingCache(mockFetch);
   } finally {
     if (prevOffline !== undefined) process.env.ARKHE_OFFLINE_GROUNDING = prevOffline;
   }

@@ -39,7 +39,7 @@ export function GuideCard({
   onExcerpt,
 }: GuideCardProps) {
   const [metaOpen, setMetaOpen] = useState(false);
-  const [knowledgeOpen, setKnowledgeOpen] = useState(true);
+  const [knowledgeOpen, setKnowledgeOpen] = useState(false);
   const modelLabel = formatModelBadge(turn.modelUsed, {
     isOfflineReplay,
     liveModel: turn.liveModel,
@@ -169,7 +169,10 @@ export function GuideCard({
                 type="button"
                 className="btn ghost rp-btn-sm ground-trigger-btn"
                 disabled={busy || grounding}
-                onClick={onGround}
+                onClick={() => {
+                  setKnowledgeOpen(true);
+                  onGround();
+                }}
               >
                 {grounding && <span className="spin" />}
                 {grounding ? '正在补数…' : '全网与案例补数'}

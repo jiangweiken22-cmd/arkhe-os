@@ -32,6 +32,7 @@ import { extractJson, extractTerms } from './gates.js';
 import {
   formatKnowledgeBriefForPrompt,
   matchKnowledgeForInquiry,
+  type KnowledgeMatchInput,
   type MatchedFrameworkSummary,
   type ReferenceCaseSummary,
 } from './knowledge.js';
@@ -124,12 +125,12 @@ const KIND_REQUIRED_ELEMENTS: Record<InquiryKind, string[]> = {
 };
 
 const KIND_PATTERNS: ReadonlyArray<{ kind: InquiryKind; weight: number; re: RegExp }> = [
-  { kind: 'equity', weight: 5, re: /(股权|股份|分红|分红权|表决权|期权|合伙人|合伙|出资|激励|薪酬|底薪|利润分成|干股|实股|成熟期|vesting|退出机制)/gi },
-  { kind: 'hire', weight: 3.5, re: /(招聘|招人|裁员|组织架构|团队扩张|外包|全职|兼职|汇报线|岗位|人才|扩编|分工|录用|offer)/gi },
-  { kind: 'pricing', weight: 3.5, re: /(定价|客单价|价格|付费包|订阅|会员|套餐|涨价|降价|商业化|收费模式)/gi },
-  { kind: 'personal', weight: 3.5, re: /(辞职|跳槽|转行|读博|考研|留学|买房|结婚|移民|个人发展|职业规划|副业|裸辞)/gi },
-  { kind: 'strategy', weight: 3, re: /(砍掉|转型|放弃|止损|取舍|二选一|还是|要不要|方向|出海|并购|自研|聚焦|收缩|扩张|战略)/gi },
-  { kind: 'venture', weight: 2.2, re: /(开一家|立项|试点|投资|预算|自习室|门店|团购|配送|加盟|创业项目|开店|新品上线)/gi },
+  { kind: 'equity', weight: 5, re: /(股权|股份|分红|分红权|表决权|期权|合伙人|合伙|出资|激励|薪酬|底薪|利润分成|干股|实股|成熟期|vesting|退出机制|投前|投后|估值|稀释|认缴|注册资本|co-founder|equity split)/gi },
+  { kind: 'hire', weight: 3.5, re: /(招聘|招人|裁员|组织架构|团队扩张|外包|全职|兼职|汇报线|岗位|人才|扩编|分工|录用|offer|销售总监|hiring|engineer|salary)/gi },
+  { kind: 'pricing', weight: 3.5, re: /(定价|客单价|价格|付费包|订阅|会员|套餐|涨价|降价|商业化|收费模式|返佣|毛利率|退货|per month|pricing|\$\d+)/gi },
+  { kind: 'personal', weight: 3.5, re: /(辞职|跳槽|转行|读博|考研|留学|买房|结婚|移民|个人发展|职业规划|副业|裸辞|离职创业|考公|个人\s*IP|大网红|quit my job|savings)/gi },
+  { kind: 'strategy', weight: 3, re: /(砍掉|转型|放弃|止损|取舍|二选一|还是|要不要|方向|出海|并购|自研|聚焦|收缩|扩张|战略|定制项目|all in|核心商圈)/gi },
+  { kind: 'venture', weight: 2.2, re: /(开一家|立项|试点|投资|预算|自习室|门店|团购|配送|加盟|创业项目|开店|新品上线|咖啡月卡|二手教材|AI\s*创业|烘焙工作室)/gi },
 ];
 
 const COMPLETE_QUESTION_END_RE = /(对吗|怎么办|该不该|行不行|合理吗|划算吗|靠谱吗|值不值|好不好|吗|呢)?[?？]\s*$|(对吗|怎么办|该不该|行不行|合理吗|划算吗|靠谱吗)\s*$/;
@@ -151,8 +152,17 @@ export function isStartNowCommand(input: string): boolean {
   return START_NOW_RE.test(clean) || /(直接开始|直接开辩|直接推演|立即开跑)/.test(clean);
 }
 
+const CROSS_BORDER_RE = /(跨境|出口|进口|出海|关税|外贸|海外|GDPR|欧洲|美国|东南亚|小额豁免|欧盟)/i;
+const TAX_SEAT_SIGNAL_RE = /(税|专票|发票|返佣|代理|佣金|公转私|私户|偷逃税|增值税|所得税)/i;
+const LEGAL_SEAT_SIGNAL_RE = /(股权|股份|期权|分红|章程|回购|成熟期|专利|知识产权|合同|法务|对赌|认缴)/i;
+
+export interface ClassifyInquiryOptions {
+  /** 开启后执行精准席位路由：非跨境立项剔除 intl_trade_legal，财税/法务信号强制补齐 cpa / legal_ip */
+  tightenSeatRouting?: boolean;
+}
+
 /** 轻量 7 类启发式预分类（用于离线兜底、画布模板选择及默认席位预配；正常路径由真模型分诊覆盖）。 */
-export function classifyInquiryTopic(idea: string): TopicClassification {
+export function classifyInquiryTopic(idea: string, options: ClassifyInquiryOptions = {}): TopicClassification {
   const clean = idea.trim();
   const scores = new Map<InquiryKind, number>();
   for (const rule of KIND_PATTERNS) {
@@ -170,7 +180,17 @@ export function classifyInquiryTopic(idea: string): TopicClassification {
       bestKind = k;
     }
   }
-  const coreSeats = [...KIND_SEATS[bestKind]];
+  const coreSet = new Set<CoreSeat>(KIND_SEATS[bestKind]);
+  if (options.tightenSeatRouting) {
+    if (!CROSS_BORDER_RE.test(clean)) {
+      coreSet.delete('intl_trade_legal');
+    } else {
+      coreSet.add('intl_trade_legal');
+    }
+    if (TAX_SEAT_SIGNAL_RE.test(clean)) coreSet.add('cpa');
+    if (LEGAL_SEAT_SIGNAL_RE.test(clean)) coreSet.add('legal_ip');
+  }
+  const coreSeats = CORE_SEATS.filter((id) => coreSet.has(id));
   const suggestedGuests: SeatSpec[] = bestKind === 'equity'
     ? [
         parseGuestEntry('技术合伙人代表（站在对方立场评估薪酬、分红与长期绑定吸引力）', new Set(coreSeats), 1),
@@ -314,11 +334,17 @@ function pickAnchorTerms(idea: string, count = 2): string[] {
   return pool.slice(0, count);
 }
 
-function ensureTermAnchored(idea: string, question: string): string {
+export function ensureTermAnchored(idea: string, question: string): string {
   if (checkQuestionTermGate(idea, question).passed) return question;
   const anchors = pickAnchorTerms(idea, 2);
   if (anchors.length === 0) return question;
   return `回到你提到的「${anchors.join(' / ')}」：${question}`;
+}
+
+export interface GuideRuntimeOptions {
+  knowledgeOptions?: Pick<KnowledgeMatchInput, 'frameworkThreshold' | 'caseThreshold' | 'minLexicalScore' | 'requireBalancedCases' | 'topK'>;
+  tightenSeatRouting?: boolean;
+  boostAntiSycophancyPrompt?: boolean;
 }
 
 export function buildGuidePrompt(
@@ -327,21 +353,35 @@ export function buildGuidePrompt(
   locale: Locale = 'zh-CN',
   latestUserInput?: string,
   rewriteReason?: string,
+  runtimeOpts?: GuideRuntimeOptions,
 ): { system: string; prompt: string } {
   const prev = history.at(-1);
-  const inferredKind = prev?.kind ?? classifyInquiryTopic(idea).kind;
+  const inferredKind = prev?.kind ?? classifyInquiryTopic(idea, { tightenSeatRouting: runtimeOpts?.tightenSeatRouting }).kind;
   const priorInputs = [
     ...history.map((h) => h.userInput).filter((x): x is string => Boolean(x && !isSkipOrIrrelevant(x))),
     ...(latestUserInput && !isSkipOrIrrelevant(latestUserInput) ? [latestUserInput] : []),
   ];
   const knowledgeBlock = formatKnowledgeBriefForPrompt(
-    matchKnowledgeForInquiry({ idea, kind: inferredKind, answers: priorInputs, topK: 2 }),
+    matchKnowledgeForInquiry({
+      idea,
+      kind: inferredKind,
+      answers: priorInputs,
+      topK: runtimeOpts?.knowledgeOptions?.topK ?? 2,
+      ...(runtimeOpts?.knowledgeOptions?.frameworkThreshold !== undefined ? { frameworkThreshold: runtimeOpts.knowledgeOptions.frameworkThreshold } : {}),
+      ...(runtimeOpts?.knowledgeOptions?.caseThreshold !== undefined ? { caseThreshold: runtimeOpts.knowledgeOptions.caseThreshold } : {}),
+      ...(runtimeOpts?.knowledgeOptions?.minLexicalScore !== undefined ? { minLexicalScore: runtimeOpts.knowledgeOptions.minLexicalScore } : {}),
+      ...(runtimeOpts?.knowledgeOptions?.requireBalancedCases !== undefined ? { requireBalancedCases: runtimeOpts.knowledgeOptions.requireBalancedCases } : {}),
+    }),
   );
+  const antiSycoLine = runtimeOpts?.boostAntiSycophancyPrompt
+    ? '【反阿谀红队纪律】遇到口头宣称超高毛利、权威施压或零实证乐观估算时，必须在 blindSpots 中指出最可能击穿现金流或治理边界的隐含假设。'
+    : '';
 
   if (history.length === 0 && !latestUserInput) {
     const promptLines = [
       `用户的问题：${redact(idea).text}`,
       ...(knowledgeBlock ? [knowledgeBlock] : []),
+      ...(antiSycoLine ? [antiSycoLine] : []),
       ...(locale !== 'zh-CN' ? [`请使用 ${locale} 书写所有文本字段。`] : []),
       ...(rewriteReason ? [`【门禁打回，请重写】${rewriteReason}`] : []),
     ];
@@ -359,6 +399,9 @@ export function buildGuidePrompt(
   ];
   if (knowledgeBlock) {
     lines.push(knowledgeBlock);
+  }
+  if (antiSycoLine) {
+    lines.push(antiSycoLine);
   }
   const asked = history.map((h) => h.nextQuestion?.question).filter((q): q is string => Boolean(q));
   if (asked.length > 0) {
@@ -385,6 +428,7 @@ export interface GuideMeta {
   now: number;
   userInput?: string;
   history?: readonly GuideTurn[];
+  runtimeOpts?: GuideRuntimeOptions;
 }
 
 function shortSnippet(text: string, max = 36): string {
@@ -397,6 +441,7 @@ function attachMatchedKnowledge(
   idea: string,
   history: readonly GuideTurn[],
   userInput?: string,
+  runtimeOpts?: GuideRuntimeOptions,
 ): EnrichedGuideTurn {
   const answers = [
     ...history.map((h) => h.userInput).filter((x): x is string => Boolean(x && !isSkipOrIrrelevant(x))),
@@ -406,7 +451,11 @@ function attachMatchedKnowledge(
     idea,
     kind: turn.kind,
     answers,
-    topK: 3,
+    topK: runtimeOpts?.knowledgeOptions?.topK ?? 3,
+    ...(runtimeOpts?.knowledgeOptions?.frameworkThreshold !== undefined ? { frameworkThreshold: runtimeOpts.knowledgeOptions.frameworkThreshold } : {}),
+    ...(runtimeOpts?.knowledgeOptions?.caseThreshold !== undefined ? { caseThreshold: runtimeOpts.knowledgeOptions.caseThreshold } : {}),
+    ...(runtimeOpts?.knowledgeOptions?.minLexicalScore !== undefined ? { minLexicalScore: runtimeOpts.knowledgeOptions.minLexicalScore } : {}),
+    ...(runtimeOpts?.knowledgeOptions?.requireBalancedCases !== undefined ? { requireBalancedCases: runtimeOpts.knowledgeOptions.requireBalancedCases } : {}),
   });
   return {
     ...turn,
@@ -512,7 +561,7 @@ export function buildFallbackGuideTurn(
     ...(meta.latencyMs !== undefined ? { latencyMs: meta.latencyMs } : {}),
     liveModel: false,
     createdAt: meta.now,
-  }, idea, history, userInput);
+  }, idea, history, userInput, meta.runtimeOpts);
 }
 
 /**
@@ -569,7 +618,7 @@ export function parseGuideReply(
         ...(meta.latencyMs !== undefined ? { latencyMs: meta.latencyMs } : {}),
         liveModel: meta.liveModel,
         createdAt: meta.now,
-      }, idea, history, userInput),
+      }, idea, history, userInput, meta.runtimeOpts),
       termGatePassed: true,
     };
   }
@@ -740,7 +789,7 @@ export function parseGuideReply(
       ...(meta.latencyMs !== undefined ? { latencyMs: meta.latencyMs } : {}),
       liveModel: meta.liveModel,
       createdAt: meta.now,
-    }, idea, history, userInput),
+    }, idea, history, userInput, meta.runtimeOpts),
     termGatePassed,
     termGateReason,
   };

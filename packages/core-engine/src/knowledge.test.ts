@@ -15,9 +15,9 @@ import {
   matchKnowledgeForInquiry,
 } from './knowledge.js';
 
-test('经管知识库内置数量与结构完整性：>=18 框架、>=24 案例覆盖全部 7 类且兼具正反例', () => {
-  assert.ok(BUSINESS_FRAMEWORKS.length >= 18, `期望 >=18 个框架，实际 ${BUSINESS_FRAMEWORKS.length}`);
-  assert.ok(BUSINESS_CASES.length >= 24, `期望 >=24 个案例，实际 ${BUSINESS_CASES.length}`);
+test('经管知识库内置数量与结构完整性：>=24 框架、>=30 案例覆盖全部 7 类且兼具正反例与证据层级标注', () => {
+  assert.ok(BUSINESS_FRAMEWORKS.length >= 24, `期望 >=24 个框架，实际 ${BUSINESS_FRAMEWORKS.length}`);
+  assert.ok(BUSINESS_CASES.length >= 30, `期望 >=30 个案例，实际 ${BUSINESS_CASES.length}`);
   assert.ok(AGENT_DEBATE_OPERATORS.length >= 4, '应包含 Co-STORM/TradingAgents/MAD/Anti-Sycophancy 算子');
 
   const fwIds = new Set(BUSINESS_FRAMEWORKS.map((f) => f.id));
@@ -28,15 +28,19 @@ test('经管知识库内置数量与结构完整性：>=18 框架、>=24 案例�
     assert.ok(fw.diagnosticAngle.length >= 10);
     assert.ok(fw.kinds.length >= 1);
     assert.ok(fw.keywords.length >= 3);
+    assert.equal(fw.keywords.includes('黑客松'), false, `框架 ${fw.id} 不应含截图特调词「黑客松」`);
   }
 
   const caseIds = new Set(BUSINESS_CASES.map((c) => c.id));
   assert.equal(caseIds.size, BUSINESS_CASES.length, '案例 id 不得重复');
+  for (const cs of BUSINESS_CASES) {
+    assert.equal(cs.keywords.includes('黑客松'), false, `案例 ${cs.id} 不应含截图特调词「黑客松」`);
+  }
 
   const allKinds: InquiryKind[] = ['venture', 'equity', 'hire', 'pricing', 'strategy', 'personal', 'other'];
   for (const kind of allKinds) {
     const subset = BUSINESS_CASES.filter((c) => c.kind === kind);
-    assert.ok(subset.length >= 2, `${kind} 类至少需要 2 个案例`);
+    assert.ok(subset.length >= 4, `${kind} 类至少需要 4 个正反案例，实际 ${subset.length}`);
     assert.ok(subset.some((c) => c.polarity === 'positive'), `${kind} 类缺少正面案例`);
     assert.ok(subset.some((c) => c.polarity === 'negative'), `${kind} 类缺少反面案例`);
   }

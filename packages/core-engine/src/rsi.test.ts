@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import type { InquiryKind } from '@arkhe/shared-contracts';
 import {
   buildDefaultCandidatePatches,
+  DEFAULT_RSI_RUNTIME_CONFIG,
   evaluateHoldoutBaseline,
   evaluateSessionQuality,
   proposeRsiPatches,
+  resolveRsiRuntimeConfig,
   RSI_HOLDOUT_SUITE,
   runRsiIteration,
   verifyRebuttalGateInvariants,
@@ -14,15 +16,20 @@ import {
   type RsiCandidatePatch,
 } from './rsi.js';
 
-test('RSI 独立留出集规模与覆盖度：>=28 条、覆盖全部 7 类 kind 与 6 类对抗陷阱', () => {
-  assert.ok(RSI_HOLDOUT_SUITE.length >= 28, `期望 >=28 条留出用例，实际 ${RSI_HOLDOUT_SUITE.length}`);
+test('RSI 独立留出集规模与覆盖度：>=40 条物理去泄漏、覆盖全部 7 类 kind 与 6 类对抗陷阱、通过率 >= 95%', () => {
+  assert.ok(RSI_HOLDOUT_SUITE.length >= 40, `期望 >=40 条留出用例，实际 ${RSI_HOLDOUT_SUITE.length}`);
+  assert.equal(
+    RSI_HOLDOUT_SUITE.some((c) => c.idea.includes('少年黑客松')),
+    false,
+    '留出集严禁复用历史截图同源原题',
+  );
   const baseline = evaluateHoldoutBaseline();
   assert.equal(baseline.holdoutTotal, RSI_HOLDOUT_SUITE.length);
   assert.equal(baseline.invariants.passed, true, '所有安全不变量必须 100% 通过');
 
   const allKinds: InquiryKind[] = ['venture', 'equity', 'hire', 'pricing', 'strategy', 'personal', 'other'];
   for (const kind of allKinds) {
-    assert.ok(baseline.perKindCounts[kind] >= 2, `${kind} 类留出用例不足`);
+    assert.ok(baseline.perKindCounts[kind] >= 4, `${kind} 类留出用例不足：${baseline.perKindCounts[kind]}`);
   }
 
   const allTraps: AdversarialTrapKind[] = [
@@ -36,7 +43,7 @@ test('RSI 独立留出集规模与覆盖度：>=28 条、覆盖全部 7 类 kind
   for (const trap of allTraps) {
     assert.ok(baseline.trapCoverage[trap] >= 2, `对抗陷阱 ${trap} 留出用例不足`);
   }
-  assert.ok(baseline.passRate >= 0.85, `基线留出集通过率应 >= 85%，实际 ${(baseline.passRate * 100).toFixed(1)}%`);
+  assert.ok(baseline.passRate >= 0.95, `基线留出集通过率应 >= 95%，实际 ${(baseline.passRate * 100).toFixed(1)}%`);
 });
 
 test('五维会话质量遥测与缺陷归因补丁提炼', () => {
@@ -223,7 +230,7 @@ test('防过拟合留出集门禁：零退化正增益补丁晋升；任意 1 �
   assert.equal(noopRes.netGain, 0);
 });
 
-test('runRsiIteration 端到端闭环返回完整迭代报告', () => {
+test('runRsiIteration 端到端闭环返回完整迭代报告并可合成真实运行时配置', () => {
   const report = runRsiIteration({
     sessions: [],
     includeDefaultCandidates: true,
@@ -233,4 +240,15 @@ test('runRsiIteration 端到端闭环返回完整迭代报告', () => {
   assert.equal(report.baseline.invariants.passed, true);
   assert.ok(report.promotedPatches.length >= 4);
   assert.equal(report.rejectedPatches.length, 0);
+
+  const cfg = resolveRsiRuntimeConfig(report.promotedPatches);
+  assert.equal(cfg.enforceTermAnchoring, true);
+  assert.equal(cfg.tightenSeatRouting, true);
+  assert.equal(cfg.requireBalancedCases, true);
+  assert.equal(cfg.boostAntiSycophancyPrompt, true);
+  assert.ok(cfg.knowledgeTopK > DEFAULT_RSI_RUNTIME_CONFIG.knowledgeTopK);
+
+  const promotedBaseline = evaluateHoldoutBaseline(cfg);
+  assert.ok(promotedBaseline.avgScore > report.baseline.avgScore, '晋升后的真实运行时配置必须在留出集上带来净增益');
+  assert.ok(promotedBaseline.passRate >= 0.95);
 });

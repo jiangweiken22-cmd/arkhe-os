@@ -262,7 +262,7 @@ function shortText(text: string, max = 66): string {
 
 export function normalizeBmcDedupKey(text: string): string {
   return text
-    .replace(/^(?:待补要素|前提缺口|核心顾虑|盲点|风险|建议|总管|模拟客户|账本实测|用户补充|原话要点)[：:\s]+/u, '')
+    .replace(/^(?:待补要素|前提缺口|核心顾虑|盲点|风险|建议|总管|模拟客户|账本实测|用户补充|原话要点|补充事实|中途补充|红线叫停|主要顾虑|用户现有替代品)[：:\s]+/u, '')
     .replace(/[，。！？、；：“”‘’"'()（）【】[\]\s·—–\-:：,.!?;]+/g, '')
     .toLowerCase()
     .trim();
@@ -341,13 +341,23 @@ function collectUtterances(thread?: Thread | null): SeatUtterance<SeatId>[] {
   return [...bySeat.values()];
 }
 
-function extractPricesCny(text: string): number[] {
+const PRICE_CONTEXT_RE = /(?:定价|客单价|售价|月卡|年卡|套餐|收费|订阅|报名费|学费|每期|每单|单价|卖价|付费包)/;
+const NON_PRICE_AMOUNT_RE = /(?:预算|投入|启动|资金|房租|租金|装修|底薪|年薪|月薪|营收|止损|流水|融资|估值|亏损|成本|开支|支出|注册资本|积蓄|押金|备用金)/;
+
+export function extractPricesCny(text: string): number[] {
   const out: number[] = [];
-  const rx = /(\d+(?:\.\d+)?)\s*(?:元|块|rmb|cny)(?:\/(?:月|年|次|人|期|套))?/gi;
+  const rx = /(\d+(?:\.\d+)?)\s*(?:元|块|rmb|cny)(\/(?:月|年|次|人|期|套|杯))?/gi;
   let m: RegExpExecArray | null;
   while ((m = rx.exec(text)) !== null) {
     const val = Number(m[1]);
-    if (Number.isFinite(val) && val > 0 && val < 10_000_000) out.push(val);
+    if (!Number.isFinite(val) || val <= 0 || val >= 10_000_000) continue;
+    const before = text.slice(Math.max(0, m.index - 12), m.index);
+    const after = text.slice(m.index + m[0].length, Math.min(text.length, m.index + m[0].length + 10));
+    const hasUnitSuffix = Boolean(m[2]);
+    // 紧邻预算/启动资金/房租/底薪/年薪/营收/止损等非定价金额，严格排除
+    if (NON_PRICE_AMOUNT_RE.test(before) && !PRICE_CONTEXT_RE.test(before.slice(-6))) continue;
+    if (!hasUnitSuffix && !PRICE_CONTEXT_RE.test(before) && !PRICE_CONTEXT_RE.test(after)) continue;
+    out.push(val);
   }
   return out;
 }
@@ -882,19 +892,20 @@ export function detectBmcCrossCellConflicts(
     );
   }
 
-  // 规则 2：③/⑧ 渠道返佣或采购缺专票 vs ⑨ 税后账本冲突
+  // 规则 2：③/⑧ 渠道返佣或采购缺专票 vs ⑨ 税后账本冲突（仅在真实负面风险信号或 CPA 反对/否决时触发，防正向合规表述假阳性）
   const cfSummary = cashflow ? computeCashflowSummary(cashflow) : null;
   const ledgerNegativeOrBreach = Boolean(
     cfSummary && (cfSummary.pessimisticBreachMonth !== null || cfSummary.baseTotal < 0),
   );
-  const taxOrRebateSignal = /(缺专票|无专票|没专票|专票|进项|增值税|私户|返佣|渠道抽成|税负|税后|个税|利润分成.*重复|重复抽水|同一笔收入.*拿|计税)/.test(
+  const cpaRedFlag = utterances.some((u) => u.seat === 'cpa' && (u.stance === 'oppose' || Boolean(u.veto)));
+  const taxOrRebateRiskSignal = /(缺专票|无专票|没专票|开不出.{0,6}专票|私户|走私账|无票返佣|不开票|利润分成.{0,14}(?:重复|抽水)|重复抽水|同一笔收入.{0,10}拿|税负倒挂)/.test(
     fullText,
   );
-  if (ledgerNegativeOrBreach || taxOrRebateSignal) {
+  if (ledgerNegativeOrBreach || taxOrRebateRiskSignal || cpaRedFlag) {
     const partnerFocused = /(合伙人|返佣|私户|外包|供应商|采购|兼职|课时费)/.test(fullText);
     const fromId: BmcCellId = partnerFocused ? 'partners' : 'channels';
     const detail = ledgerNegativeOrBreach && cfSummary?.pessimisticBreachMonth
-      ? `税后账本在悲观情景第 ${cfSummary.pessimisticBreachMonth} 个月即触及止损线${taxOrRebateSignal ? '，且存在返佣/税票或利润口径重叠风险' : ''}，极易把账面毛利吃穿。`
+      ? `税后账本在悲观情景第 ${cfSummary.pessimisticBreachMonth} 个月即触及止损线${taxOrRebateRiskSignal ? '，且存在返佣/税票或利润口径重叠风险' : ''}，极易把账面毛利吃穿。`
       : '存在渠道返佣、私户结算、缺增值税进项专票或利润/分红重复抽水风险，扣税后真实净利可能远低于账面预期。';
     pushConflict(
       'channel_tax_vs_ledger',
@@ -933,12 +944,15 @@ export function detectBmcCrossCellConflicts(
     );
   }
 
-  // 规则 4：⑥/⑧ 合伙股权与投入错配冲突
+  // 规则 4：⑥/⑧ 合伙股权与投入错配冲突（仅在负面治理风险信号或法务/人力反对否决时触发，防正向合规条款误报）
   const equitySignal = /(股份|股权|分红权|利润分成|期权池|合伙人|平分股份|同股不同权)/.test(fullText);
-  const governanceGap = /(兼职|低底薪|中高底薪|成熟期|回购|悬崖期|口头约定|离开.*带走|一次性|全职.*兼职|出资比例|退出)/.test(
+  const legalOrHrdRedFlag = utterances.some(
+    (u) => (u.seat === 'legal_ip' || u.seat === 'hrd') && (u.stance === 'oppose' || Boolean(u.veto)),
+  );
+  const negativeGovernanceRisk = /(不设成熟期|无成熟期|未设成熟期|没设成熟期|直接平分|平分股份|口头约定|离开.{0,8}带走|兼职.{0,12}(?:实股|股份)|无回购|没签章程|未写进章程|偏高股份|四项叠加|三项都给)/.test(
     fullText,
   );
-  if (equitySignal && governanceGap) {
+  if (equitySignal && (negativeGovernanceRisk || legalOrHrdRedFlag)) {
     pushConflict(
       'equity_mismatch',
       'moat_resources',
@@ -950,11 +964,11 @@ export function detectBmcCrossCellConflicts(
     );
   }
 
-  // 规则 5：⑦ 交付产能 vs ⑤ 营收目标冲突
+  // 规则 5：⑦ 交付产能 vs ⑤ 营收目标冲突（去除特例词，仅基于通用人力交付与规模扩张张力判定）
   const manualDeliverySignal = /(课时费|带课|个人交付|手工|亲自|1对1|一对一|老师|兼职授课|创始人自己|人力交付|手工作业)/.test(
     fullText,
   );
-  const scaleRevenueSignal = /(规模化|百万|126万|连锁|扩张|增长|俱乐部|黑客松|年营收|多期|高营收|持续放大|卖课)/.test(
+  const scaleRevenueSignal = /(规模化|百万|千万|连锁|扩张|增长|年营收|多期|高营收|持续放大|卖课|批量|多店)/.test(
     fullText,
   );
   if (manualDeliverySignal && scaleRevenueSignal) {
@@ -1194,26 +1208,42 @@ export function deriveSessionKnowledge(opts: {
   const serverFrameworks = dedupBy(rawFrameworks, (f) => f.name.trim());
   const serverCases = dedupBy(rawCases, (c) => c.title.trim());
 
+  // 尊重服务端“宁缺毋滥”的空匹配结果：当服务端明确返回 matchedFrameworks/referenceCases 数组（即使为 []）时，不强塞默认兜底
+  const serverProvidedKnowledge = Boolean(
+    Array.isArray(opts.localOverride?.frameworks)
+    || Array.isArray(opts.localOverride?.cases)
+    || Array.isArray(snap?.matchedFrameworks)
+    || Array.isArray(snap?.referenceCases)
+    || Array.isArray(turn?.matchedFrameworks)
+    || Array.isArray(turn?.referenceCases),
+  );
+
   const bucketKey = inferKnowledgeBucket(opts.idea || snap?.idea || '', turn?.kind);
   const fallback = FALLBACK_FRAMEWORKS[bucketKey] ?? FALLBACK_FRAMEWORKS.default;
 
-  const frameworks = serverFrameworks.length > 0 ? serverFrameworks : fallback.frameworks;
-  const cases = serverCases.length > 0 ? serverCases : fallback.cases;
+  const frameworks = serverProvidedKnowledge
+    ? serverFrameworks
+    : (serverFrameworks.length > 0 ? serverFrameworks : fallback.frameworks);
+  const cases = serverProvidedKnowledge
+    ? serverCases
+    : (serverCases.length > 0 ? serverCases : fallback.cases);
   const evidence: GroundingEvidenceItem[] = rawEvidence.length > 0
     ? rawEvidence
-    : [
-        {
-          id: `corpus-${bucketKey}`,
-          title: `${frameworks[0]?.name ?? '商业模式闭环基线'} · 定量红线核对`,
-          snippet: frameworks[0]?.redline ?? frameworks[0]?.summary ?? '依据经管基准语料库自动匹配的定量校验口径。',
-          source: '经管基准语料库',
-          sourceType: 'benchmark_corpus',
-          credibility: 'high',
-        },
-      ];
+    : serverProvidedKnowledge
+      ? []
+      : [
+          {
+            id: `corpus-${bucketKey}`,
+            title: `${frameworks[0]?.name ?? '商业模式闭环基线'} · 定量红线核对`,
+            snippet: frameworks[0]?.redline ?? frameworks[0]?.summary ?? '依据经管基准语料库自动匹配的定量校验口径。',
+            source: '经管基准语料库',
+            sourceType: 'benchmark_corpus',
+            credibility: 'high',
+          },
+        ];
 
   const hasLiveWeb = evidence.some((e) => isLiveWebSource(e.sourceType, e.url));
-  const isFallback = serverFrameworks.length === 0 && serverCases.length === 0 && rawEvidence.length === 0;
+  const isFallback = !serverProvidedKnowledge && serverFrameworks.length === 0 && serverCases.length === 0 && rawEvidence.length === 0;
 
   return {
     frameworks,

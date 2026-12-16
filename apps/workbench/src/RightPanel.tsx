@@ -151,7 +151,7 @@ export function getAvailableTabs(
   tabs.push('notes');
   if (verdict?.order.cashflow != null) tabs.push('ledger');
   if (audience != null) tabs.push('audience');
-  if (verdict != null) tabs.push('audit');
+  if (verdict != null || snapshot?.mode === 'open_inquiry') tabs.push('audit');
   return tabs;
 }
 
@@ -370,6 +370,15 @@ export function RightPanel({
             onExport={onExport}
             exporting={exporting}
           />
+        ) : effectiveTab === 'audit' ? (
+          <div className="rp-preverdict-audit">
+            <div className="rp-notice">
+              <span className="rp-notice-strong">讨论前质量自检</span>
+              <span className="rp-notice-sep">·</span>
+              <span>顾问团正式出结论后，这里会自动补全完整的改主意条件与审计留痕</span>
+            </div>
+            <RsiAuditPanel snapshot={snapshot} thread={thread} bmc={bmc} />
+          </div>
         ) : null}
       </div>
     </aside>
@@ -1464,13 +1473,12 @@ function RsiAuditPanel({
   };
 
   return (
-    <section className="rsi-panel" aria-label="RSI 自迭代与质量体检">
+    <section className="rsi-panel" aria-label="决策质量自检与系统演进">
       <div className="rsi-head">
         <div>
-          <h3 className="h" style={{ margin: 0 }}>RSI 自迭代与质量体检</h3>
+          <h3 className="h" style={{ margin: 0 }}>决策质量自检与系统演进</h3>
           <span className="meta">
-            {active.source === 'server' ? '已连接自迭代引擎' : '本机会话实时核算'}
-            {active.version ? ` · ${active.version}` : ''}
+            {active.source === 'server' ? '已连接本机自检引擎' : '本机会话实时核算'}
           </span>
         </div>
         <button
@@ -1480,16 +1488,18 @@ function RsiAuditPanel({
           onClick={() => void handleRunIterate()}
         >
           {running && <span className="spin" />}
-          {running ? '校验中…' : '运行 RSI 自迭代校验'}
+          {running ? '复检中…' : '立即运行质量复检'}
         </button>
       </div>
 
-      {/* 留出集（Holdout）回归门禁状态 */}
+      {/* 历史盲测门禁状态（主审计区不裸露打分条，只给清晰结论与通过用例数） */}
       <div className={`rsi-holdout ${active.holdoutGate.passed ? 'pass' : 'warn'}`}>
         <div className="rsi-holdout-top">
-          <b>留出集回归门禁：{active.holdoutGate.passed ? '通过' : '待补强'}</b>
-          {active.holdoutGate.passRatePct !== undefined && (
-            <span className="num">{Math.round(active.holdoutGate.passRatePct)}%</span>
+          <b>历史盲测门禁：{active.holdoutGate.passed ? '通过' : '待补强'}</b>
+          {active.holdoutGate.passedCases !== undefined && active.holdoutGate.totalCases !== undefined && (
+            <span className="num">
+              {active.holdoutGate.passedCases}/{active.holdoutGate.totalCases} 项通过
+            </span>
           )}
         </div>
         {active.holdoutGate.summary && <div className="rsi-holdout-desc">{active.holdoutGate.summary}</div>}
@@ -1497,26 +1507,10 @@ function RsiAuditPanel({
 
       {feedback && <div className="rsi-msg" role="status">{feedback}</div>}
 
-      {/* 5 维质量指标 */}
-      <div className="rsi-dim-list">
-        {active.dimensions.map((dim) => (
-          <div className="rsi-dim-row" key={dim.id}>
-            <div className="rsi-dim-top">
-              <span className="rsi-dim-label">{dim.label}</span>
-              <span className={`rsi-dim-pct num st-${dim.status}`}>{Math.round(dim.score)}%</span>
-            </div>
-            <div className="rsi-bar-track" aria-hidden="true">
-              <div className={`rsi-bar-fill st-${dim.status}`} style={{ width: `${Math.max(4, Math.min(100, dim.score))}%` }} />
-            </div>
-            <div className="rsi-dim-detail">{dim.detail}</div>
-          </div>
-        ))}
-      </div>
-
       {/* 最近晋升的知识与规则演进条目 */}
       {active.evolutions.length > 0 && (
         <div className="rsi-evo-sec">
-          <div className="rsi-evo-head">最近晋升的知识与规则演进</div>
+          <div className="rsi-evo-head">已生效的规则演进</div>
           <div className="rsi-evo-list">
             {active.evolutions.slice(0, 4).map((evo, idx) => (
               <div className="rsi-evo-item" key={evo.id ?? idx}>
@@ -1530,6 +1524,25 @@ function RsiAuditPanel({
           </div>
         </div>
       )}
+
+      {/* 5 维详细指标收进默认折叠区，遵守主审计区零打分数字条审美红线 */}
+      <details className="rp-tech-details rsi-dim-details">
+        <summary>底层质量自检明细与 5 维指标（默认折叠）</summary>
+        <div className="rsi-dim-list">
+          {active.dimensions.map((dim) => (
+            <div className="rsi-dim-row" key={dim.id}>
+              <div className="rsi-dim-top">
+                <span className="rsi-dim-label">{dim.label}</span>
+                <span className={`rsi-dim-pct num st-${dim.status}`}>{Math.round(dim.score)}%</span>
+              </div>
+              <div className="rsi-bar-track" aria-hidden="true">
+                <div className={`rsi-bar-fill st-${dim.status}`} style={{ width: `${Math.max(4, Math.min(100, dim.score))}%` }} />
+              </div>
+              <div className="rsi-dim-detail">{dim.detail}</div>
+            </div>
+          ))}
+        </div>
+      </details>
     </section>
   );
 }

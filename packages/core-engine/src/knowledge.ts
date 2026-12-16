@@ -31,9 +31,12 @@ function getNodeRuntime(): {
   return { fs, path, env: proc.env ?? {}, cwd: () => proc.cwd!() };
 }
 
+export type CaseEvidenceLevel = 'real_company_case' | 'industry_pattern';
+
 export interface BusinessFramework {
   id: string;
   name: string;
+  domain?: string;
   academicOrigin: string;
   kinds: InquiryKind[];
   keywords: string[];
@@ -46,6 +49,7 @@ export interface BusinessCase {
   kind: InquiryKind;
   title: string;
   polarity: 'positive' | 'negative';
+  evidenceLevel?: CaseEvidenceLevel;
   industry: string;
   keywords: string[];
   benchmarkMetrics: string;
@@ -65,6 +69,7 @@ export interface AgentDebateOperator {
 export interface MatchedFrameworkSummary {
   id: string;
   name: string;
+  domain: string;
   academicOrigin: string;
   quantitativeRule: string;
   diagnosticAngle: string;
@@ -76,6 +81,7 @@ export interface ReferenceCaseSummary {
   kind: InquiryKind;
   title: string;
   polarity: 'positive' | 'negative';
+  evidenceLevel: CaseEvidenceLevel;
   industry: string;
   benchmarkMetrics: string;
   failureOrSuccessMechanism: string;
@@ -84,8 +90,8 @@ export interface ReferenceCaseSummary {
 }
 
 export interface ExtraCorpusPayload {
-  frameworks?: BusinessFramework[];
-  cases?: BusinessCase[];
+  frameworks?: Array<BusinessFramework | Record<string, unknown>>;
+  cases?: Array<BusinessCase | Record<string, unknown>>;
   debateOperators?: AgentDebateOperator[];
 }
 
@@ -95,6 +101,14 @@ export interface KnowledgeMatchInput {
   answers?: readonly string[];
   topK?: number;
   extraCorpusPath?: string;
+  /** 可调框架相关性阈值（供 RSI 真实参数化评测与运行时生效） */
+  frameworkThreshold?: number;
+  /** 可调案例相关性阈值（供 RSI 真实参数化评测与运行时生效） */
+  caseThreshold?: number;
+  /** 最低词项命中门槛（防噪声强行匹配） */
+  minLexicalScore?: number;
+  /** 是否在双极性均过阈值时强制保留正反案例平衡（防确认偏误） */
+  requireBalancedCases?: boolean;
 }
 
 export interface KnowledgeMatchResult {
@@ -284,11 +298,92 @@ export const BUSINESS_FRAMEWORKS: readonly BusinessFramework[] = [
   {
     id: 'fw-cold-start-cohort',
     name: '双边网络冷启动与留存同期群分析（Cohort & Cold Start）',
+    domain: '增长与留存',
     academicOrigin: 'Andrew Chen《The Cold Start Problem》(2021)',
     kinds: ['venture', 'strategy', 'pricing'],
-    keywords: ['社区', '平台', '俱乐部', '黑客松', '双边', '撮合', '冷启动', '留存', '复购', '活跃', '小程序', '社群', '增长'],
+    keywords: ['社区', '平台', '俱乐部', '双边', '撮合', '冷启动', '留存', '复购', '活跃', '小程序', '社群', '增长'],
     quantitativeRule: '原子网络（Atomic Network）最小密度必须能在局部自循环；次月留存率 < 25% 时禁止规模化投放拉新。',
     diagnosticAngle: '先锁定最小可自循环的“原子社群”（例如 30–50 个高粘性种子用户），而不是一上来铺大盘子导致漏斗空转。',
+  },
+  {
+    id: 'fw-good-bad-leaver',
+    name: 'Good Leaver / Bad Leaver 退出回购定价机制',
+    domain: '公司治理',
+    academicOrigin: 'NVCA / 英美及中国创投标准股东协议实务',
+    kinds: ['equity', 'hire'],
+    keywords: ['回购', '离职', '退出', '违约', '过错', '竞业', '合伙人', '股份', '实股', '净资产', '章程', '死股'],
+    quantitativeRule: 'Good Leaver（非过错退出）已成熟股可按净资产或最近一轮折价（50%–70%）回购，未成熟股按原出资额回购；Bad Leaver（违约/竞业）一律按名义价或原出资额低价收回。',
+    diagnosticAngle: '提前把离职回购价格公式与违约情形写进章程，避免合伙人中途退出时发生天价敲竹杠或长期持股僵局。',
+  },
+  {
+    id: 'fw-break-even-cm',
+    name: '边际贡献与盈亏平衡点核算（Contribution Margin & Break-Even）',
+    domain: '财务与成本',
+    academicOrigin: 'Charles Horngren《Cost Accounting: A Managerial Emphasis》',
+    kinds: ['venture', 'pricing', 'strategy'],
+    keywords: ['盈亏平衡', '回本', '固定成本', '变动成本', '边际贡献', '房租', '底薪', '门店', '产能', '出杯', '销量', '毛利'],
+    quantitativeRule: '盈亏平衡销量 = 固定成本 ÷（单价 − 单位变动成本）；若单件边际贡献 <= 0，规模越大亏得越快；常规线下店静态回本周期红线 <= 15 个月。',
+    diagnosticAngle: '把固定刚性成本（房租/底薪/折旧）与随单变动成本拆清，反推出每天必须卖出多少单才不亏钱，再核对现实客流能否支撑。',
+  },
+  {
+    id: 'fw-esop-dilution',
+    name: '员工期权池（ESOP）与投前/投后估值稀释测算',
+    domain: '股权与融资',
+    academicOrigin: 'Brad Feld & Jason Mendelson《Venture Deals》(2019)',
+    kinds: ['equity', 'strategy'],
+    keywords: ['期权池', 'ESOP', '稀释', '融资', '估值', '投前', '投后', '控制权', '表决权', '67%', '51%', '34%', '增资'],
+    quantitativeRule: '早期期权池常规 10%–15%；投资人要求投前预留期权池会完全稀释原股东比例；创始团队需守住 67%（绝对控制）/ 51%（相对控制）/ 34%（一票否决）三条治理红线。',
+    diagnosticAngle: '融资与发期权前必须拉平模拟两轮稀释后的持股表，防止盲目许诺高比例干股导致 A 轮前创始人丧失控制权。',
+  },
+  {
+    id: 'fw-vam-company-law',
+    name: '新《公司法》五年实缴出资与对赌回购风险边界',
+    domain: '法务与合规',
+    academicOrigin: '《中华人民共和国公司法（2023修订）》第47条与最高法九民纪要',
+    kinds: ['equity', 'venture', 'strategy'],
+    keywords: ['认缴', '实缴', '注册资本', '五年', '对赌', '回购', '连带责任', '章程', '减资', '个人资产', '融资', '条款'],
+    quantitativeRule: '新公司法要求有限责任公司认缴出资自成立起 5 年内实缴到位；个人连带无限回购对赌一旦触发将穿透家庭资产，非必要绝不签个人无限连带责任。',
+    diagnosticAngle: '核查注册资本是否虚高（需在 5 年内真金白银缴清）以及融资/合作条款中是否藏有触发个人无限连带赔付的隐形对赌。',
+  },
+  {
+    id: 'fw-nrr-grr-cohort',
+    name: '净收入留存率（NRR / GRR）与同期群续费衰减检验',
+    domain: '增长与留存',
+    academicOrigin: 'Bessemer Venture Partners & SaaS Capital Benchmarks',
+    kinds: ['pricing', 'strategy', 'venture'],
+    keywords: ['留存', '续费', 'NRR', 'GRR', '流失率', 'churn', '订阅', '年费', '月卡', 'SaaS', '增购', '复购'],
+    quantitativeRule: '健康 B2B SaaS：GRR >= 85%、NRR >= 105%（优秀 >= 120%）；月流失率 5% 意味着 1 年后仅剩 54% 存量客户，必须先补漏水桶再谈买量扩张。',
+    diagnosticAngle: '按签约月份拆分同期群（Cohort）看真实续费曲线，避免用新客增长掩盖老客批量流失的假繁荣。',
+  },
+  {
+    id: 'fw-fully-loaded-headcount',
+    name: '全口径人力成本与人均产出比（Fully-Loaded Cost & Rev/HC）',
+    domain: '组织与人力',
+    academicOrigin: 'Corporate FP&A & Organizational Economics Standard',
+    kinds: ['hire', 'strategy', 'venture'],
+    keywords: ['人力成本', '五险一金', '社保', '薪资', '底薪', '人效', '人均产出', '扩编', '招聘', '全职', '外包', '团队'],
+    quantitativeRule: '全口径用工成本 = 税前月薪 × 1.35–1.45（含五险一金、个税结构、工位及管理摊销）；一线业务岗位人均年创毛利需 >= 全口径人力成本 3×。',
+    diagnosticAngle: '算人工账不能只看税前月薪，必须按 1.4 倍全口径核对现金流耐受力，避免扩招 3–5 人就把公司现金垫烧穿。',
+  },
+  {
+    id: 'fw-gabor-granger-elasticity',
+    name: 'Gabor-Granger 价格阶梯测试与需求价格弹性',
+    domain: '商业定价',
+    academicOrigin: 'André Gabor & Clive Granger (1966) / Microeconomic Price Elasticity',
+    kinds: ['pricing', 'venture'],
+    keywords: ['价格弹性', '涨价', '降价', '提价', '打折', '价格带', '定价', '客单价', '转化率', '毛利', '营收最大化'],
+    quantitativeRule: '利润弹性远大于销量弹性：在 30% 毛利下，降价 10% 需销量暴增 50% 才能保住原毛利额；提价 10% 即使流失 20% 销量，总毛利仍可能上升。',
+    diagnosticAngle: '用不同价位梯度实测购买概率乘以单价毛利寻找利润峰值，严防无底线打折陷入“越卖越亏”的弹性陷阱。',
+  },
+  {
+    id: 'fw-ice-rice-priority',
+    name: 'RICE / ICE 资源受限优先级与机会成本排序',
+    domain: '战略与执行',
+    academicOrigin: 'Intercom Product Management RICE Framework / Sean Ellis ICE',
+    kinds: ['strategy', 'personal', 'other', 'hire'],
+    keywords: ['优先级', '排序', '二选一', '取舍', '精力', '资源', '聚焦', '同时做', '多线', '计划', '路线图', '安排'],
+    quantitativeRule: 'RICE = (触达 Reach × 影响 Impact × 确定性 Confidence) ÷ 投入工时 Effort；小团队同一季度 P0 核心战役严禁超过 2 项。',
+    diagnosticAngle: '当团队资源与时间同时被多条线拉扯时，强迫按确定性与工时投入比排出唯一主线，先砍掉高消耗低确定性支线。',
   },
 ];
 
@@ -311,8 +406,9 @@ export const BUSINESS_CASES: readonly BusinessCase[] = [
     kind: 'equity',
     title: '兼职技术团队拿高额利润分成 + 课时费 + 实股导致现金流被抽干',
     polarity: 'negative',
+    evidenceLevel: 'industry_pattern',
     industry: '少儿编程与科技教育',
-    keywords: ['利润分成', '课时费', '底薪', '兼职', '技术合伙人', '激励', '黑客松', '俱乐部', '分红权', '股份', '绑定'],
+    keywords: ['利润分成', '课时费', '底薪', '兼职', '技术合伙人', '激励', '俱乐部', '分红权', '股份', '绑定'],
     benchmarkMetrics: '教育/俱乐部业态稳态税前净利率仅 15%–25%；前端叠加课时费 + 20% 利润分成易使实际人力成本率突破 55% 红线。',
     failureOrSuccessMechanism: '在未验证营收规模与净利口径前，同时允诺高现金抽成、底薪与高比例实股，且未区分「税后可分配利润」与「毛利」，导致公司账面微利甚至亏损时仍被迫持续失血分钱，且兼职方随时可抽身。',
     sourceCitation: '教培与科技营地行业运营基准报告 / 早期合伙激励实务反例',
@@ -379,8 +475,9 @@ export const BUSINESS_CASES: readonly BusinessCase[] = [
     kind: 'venture',
     title: '社区精品体验课/写字楼订阅服务通过 2000 元预售落地页 7 天验证后再投入',
     polarity: 'positive',
+    evidenceLevel: 'industry_pattern',
     industry: '本地订阅服务与教育科技',
-    keywords: ['预售', '试点', 'MVP', '验证', '写字楼', '月卡', '黑客松', '俱乐部', '家长', '定金', '冷启动', '预算', '立项'],
+    keywords: ['预售', '试点', 'MVP', '验证', '写字楼', '月卡', '俱乐部', '家长', '定金', '冷启动', '预算', '立项'],
     benchmarkMetrics: '7 天投入 < 3000 元，拿到 >= 20 笔真实定金（非口头点赞）、复购/续费率 >= 45% 后再签场地与购设备。',
     failureOrSuccessMechanism: '严格遵循「先收真定金再租场招人」的 48 小时/7 天证伪纪律，用真实支付动作筛掉“口头夸好但不付钱”的伪需求，将最大沉没试错成本锁死在止损线内。',
     sourceCitation: 'Ash Maurya《Running Lean》预售验证法 / 国内轻资产试点实操案例',
@@ -631,11 +728,157 @@ export const BUSINESS_CASES: readonly BusinessCase[] = [
     kind: 'other',
     title: 'TradingAgents / 多智能体辩论架构引入独立风控反方席位显著降低群盲误判',
     polarity: 'positive',
+    evidenceLevel: 'real_company_case',
     industry: '多智能体决策与量化研究',
     keywords: ['多智能体', '智能体', '辩论', '反方', '风控', '博弈', '幻觉', '阿谀', '决策', 'AI', '迭代', 'RSI'],
     benchmarkMetrics: '异构角色辩论 + 独立风控否决席在多篇实证论文中将事实错误与盲目顺从率降低 20%–38%。',
     failureOrSuccessMechanism: '强制拆分为看多/看空/风控/审计等职责隔离角色，禁用互相复读（回音室门禁），并要求任何立场改口必须提供外部可核验新证据。',
     sourceCitation: 'Du et al. (ICML 2024 Multi-Agent Debate) / TradingAgents (2024) / Liang et al. (Anti-Sycophancy)',
+  },
+  // ---- 新增 12 条具名中外真实企业正反案例（evidenceLevel: 'real_company_case'）----
+  {
+    id: 'case-equity-neg-zhengongfu-5050',
+    kind: 'equity',
+    title: '真功夫 50/47 近似均分股权酿成长期家族控制权内耗',
+    polarity: 'negative',
+    evidenceLevel: 'real_company_case',
+    industry: '中式连锁快餐',
+    keywords: ['股权', '均分', '50', '控制权', '表决权', '内耗', '僵局', '创始人', '章程', '家族', '合伙人'],
+    benchmarkMetrics: '双大股东持股极为接近且缺乏明确决策拍板机制与退出回购条款，导致持续多年治理僵局并错失黄金上市窗口。',
+    failureOrSuccessMechanism: '早期凭亲情与默契均分股权，未设置绝对控制核心（>51%/67%）及僵局破解回购条款，业务做大后战略分歧升级为控制权争夺。',
+    sourceCitation: '公开司法文书与主流财经媒体对真功夫股权纠纷的历史报道',
+  },
+  {
+    id: 'case-equity-pos-huawei-tup',
+    kind: 'equity',
+    title: '华为采用虚拟受限股 + TUP 五年滚动分红权实现控股权与激励双赢',
+    polarity: 'positive',
+    evidenceLevel: 'real_company_case',
+    industry: 'ICT 与科技制造',
+    keywords: ['虚拟股', '分红权', 'TUP', '滚动激励', '股权', '干股', '留存', '核心骨干', '控制权', '激励'],
+    benchmarkMetrics: 'TUP 以 5 年为周期按期分红并在期末清零结算，既绑定核心骨干长期创造增量价值，又彻底杜绝离职或躺平员工永久沉淀“死股”。',
+    failureOrSuccessMechanism: '将“收益分享权”与“工商实股表决权”解耦，并用周期清零机制让激励持续向在岗奋斗者倾斜，兼顾了现金回报与长期治理洁净。',
+    sourceCitation: '华为公司年报与公开人力资源激励制度研究文献',
+  },
+  {
+    id: 'case-venture-pos-mixue-supplychain',
+    kind: 'venture',
+    title: '蜜雪冰城以自建供应链与极致单店回本模型跑出万店级规模',
+    polarity: 'positive',
+    evidenceLevel: 'real_company_case',
+    industry: '现制饮品与连锁加盟',
+    keywords: ['供应链', '加盟', '茶饮', '单店', '成本结构', '坪效', '下沉市场', '低价', '规模经济', '回本'],
+    benchmarkMetrics: '依托自建原料工厂与仓储物流压降终端原料成本，使 4–8 元低客单仍保有稳健单店毛利与 <= 15 个月回本周期。',
+    failureOrSuccessMechanism: '并非靠烧钱补贴换低价，而是通过波特价值链核心环节（原料生产+冷链配送）建立真实成本壁垒，再以标准化小店模型规模复制。',
+    sourceCitation: '蜜雪冰城招股书（2024-2025 公开披露单店与供应链数据）',
+  },
+  {
+    id: 'case-venture-neg-wework-mismatch',
+    kind: 'venture',
+    title: 'WeWork 用长期刚性租约匹配短期灵活用工会员致资金链重创',
+    polarity: 'negative',
+    evidenceLevel: 'real_company_case',
+    industry: '共享办公与空间租赁',
+    keywords: ['共享空间', '租约', '房租', '固定成本', '空置率', '现金流', '错配', '空间租赁', '估值', '重资产'],
+    benchmarkMetrics: '签订 10–15 年不可逆长期商业物业租约（数百亿美元刚性负债），却按月向会员收取可随时退订的工位费，估值从 470 亿美元暴跌并申请破产重组。',
+    failureOrSuccessMechanism: '典型的期限与固定/变动成本结构错配：把空间租赁包装成高估值科技平台，忽视淡季空置率与刚性租金对现金流安全垫的毁灭性冲击。',
+    sourceCitation: 'WeWork S-1 招股书（2019）及 2023 年美国破产法院公开重整文件',
+  },
+  {
+    id: 'case-pricing-pos-costco-membership',
+    kind: 'pricing',
+    title: 'Costco 用商品毛利上限锁死信任、靠高续费会员费贡献核心净利',
+    polarity: 'positive',
+    evidenceLevel: 'real_company_case',
+    industry: '会员制仓储零售',
+    keywords: ['会员费', '订阅', '续费', '毛利', '定价', '低价', '复购', '商业模式', '信任', '锚定'],
+    benchmarkMetrics: '商品综合毛利率严控在 ~11%–14% 以内，北美会员续费率长期稳定 > 90%，会员费收入贡献了大部分营业利润。',
+    failureOrSuccessMechanism: '将前端低价商品转化为极强信任与获客锚点，把利润池结构性转移到高确定性的年度会员续费上，形成极难模仿的反定位壁垒。',
+    sourceCitation: 'Costco Wholesale Corporation Form 10-K 公开年报',
+  },
+  {
+    id: 'case-pricing-neg-zhongxuegao',
+    kind: 'pricing',
+    title: '钟薛高高溢价定位缺乏长期复购护城河，在消费分层与舆情波动下失速',
+    polarity: 'negative',
+    evidenceLevel: 'real_company_case',
+    industry: '新消费品与食品饮料',
+    keywords: ['高价', '定价', '客单价', '新消费', '复购', '溢价', '品牌', '营销', '投流', '替代品'],
+    benchmarkMetrics: '单支售价 15–66 元远高于大众替代品带（3–8 元），高度依赖社媒种草拉新，但高频日常复购粘性不足导致渠道动销骤降。',
+    failureOrSuccessMechanism: '用短期营销拉高价格锚点却未建立不可替代的功能或情绪壁垒，一旦宏观支付意愿收紧或遭遇价格舆论反噬，客户迅速回流平价替代品。',
+    sourceCitation: '公开行业消费品研报与主流财经媒体复盘（2023-2024）',
+  },
+  {
+    id: 'case-hire-neg-apple-browett',
+    kind: 'hire',
+    title: '苹果高薪空降零售主管 John Browett 文化与目标错配仅 10 个月离职',
+    polarity: 'negative',
+    evidenceLevel: 'real_company_case',
+    industry: '科技零售与组织管理',
+    keywords: ['空降', '高管', '招聘', '文化', '考核', '离职', '零售', '人效', '组织', '试错'],
+    benchmarkMetrics: '空降大厂高管将原东家纯成本削减思路照搬到体验驱动型门店，不到 1 年即引发一线团队动荡被迫止损换帅。',
+    failureOrSuccessMechanism: '未在入职前用真实业务场景对齐核心价值排序与 90 天验收口径，凸显了关键高管招聘宁缺毋滥与快速止损的重要性。',
+    sourceCitation: '苹果公司公开人事公告与商业管理案例复盘（2012）',
+  },
+  {
+    id: 'case-hire-pos-xiaomi-early-founders',
+    kind: 'hire',
+    title: '小米创立初期聚焦“少量能独当一面的一号位”拒绝过早盲目扩编',
+    polarity: 'positive',
+    evidenceLevel: 'real_company_case',
+    industry: '消费电子与互联网研发',
+    keywords: ['联合创始人', '一号位', '招聘', '核心人才', '研发', '精兵', '团队', '分工', '期权'],
+    benchmarkMetrics: '创始阶段坚持先找到硬件、软件、供应链各核心环节可独当一面的资深负责人，大幅压缩早期试错沟通与管理内耗。',
+    failureOrSuccessMechanism: '0 到 1 阶段用少量高密度关键人才配合清晰股权与权责切分，远胜于雇佣大量需要手把手带教的初级人力。',
+    sourceCitation: '小米集团公开创业史与招股书管理层履历披露',
+  },
+  {
+    id: 'case-strategy-neg-letv-overextension',
+    kind: 'strategy',
+    title: '乐视多线押注高资本开支“生态化反”触发供应链与现金流全面断裂',
+    polarity: 'negative',
+    evidenceLevel: 'real_company_case',
+    industry: '消费电子与泛娱乐科技',
+    keywords: ['多元化', '扩张', '多线', '资金链', '烧钱', '现金流', '止损', '战略', '聚焦', '垫资'],
+    benchmarkMetrics: '同时跨越视频、电视、手机、体育、汽车等 7 条重资产战线，硬件负毛利补贴叠加长账期应付款，在融资窗口收窄时瞬间引发全面危机。',
+    failureOrSuccessMechanism: '违背安索夫风险阶梯与现金流安全垫铁律：在单一主业尚未形成强劲自由现金流前，同时切入多个新产品 × 新市场重资本象限。',
+    sourceCitation: '乐视网公开年报及深交所退市公告历史资料',
+  },
+  {
+    id: 'case-strategy-pos-neworiental-pivot',
+    kind: 'strategy',
+    title: '新东方守住账面现金安全垫并在政策剧变后借既有讲师能力转型东方甄选',
+    polarity: 'positive',
+    evidenceLevel: 'real_company_case',
+    industry: '教育服务与内容电商',
+    keywords: ['转型', '止损', '现金流', '安全垫', '政策', '双减', '核心能力', '复盘', '战略', '自营'],
+    benchmarkMetrics: '长期坚持账面现金足以退还全部学员预收款与员工遣散费的财务铁律，使企业在行业剧变时得以体面止损并保留核心人才完成跨界转型。',
+    failureOrSuccessMechanism: '一方面靠保守的现金安全垫活过极端黑天鹅，另一方面复用存量优质内容表达能力切入农产品直播与自营供应链，实现二次增长。',
+    sourceCitation: '新东方教育科技集团及东方甄选港股公开财报（2022-2024）',
+  },
+  {
+    id: 'case-personal-neg-viya-tax-redline',
+    kind: 'personal',
+    title: '头部主播通过虚构业务转换收入性质隐匿纳税被追缴处罚 13.41 亿元',
+    polarity: 'negative',
+    evidenceLevel: 'real_company_case',
+    industry: '个人 IP 与直播电商',
+    keywords: ['税务', '偷逃税', '个税', '个人工作室', '公转私', '私户', '合规', '个人IP', '红线', '返佣'],
+    benchmarkMetrics: '通过空壳个独/工作室将劳务报酬违规转为低税率经营所得，被税务机关追缴税款、加收滞纳金并处罚款合计 13.41 亿元，职业生涯直接归零。',
+    failureOrSuccessMechanism: '把短期节税筹划凌驾于“三流一致”与法定纳税红线之上，对个人创业者与高收入自由职业者而言，税务违规属于不可逆的单向门毁灭风险。',
+    sourceCitation: '浙江省杭州市税务局稽查局公开行政处罚通报（2021）',
+  },
+  {
+    id: 'case-other-neg-crossborder-deminimis',
+    kind: 'other',
+    title: '跨境直邮小包过度依赖单一市场关税豁免政策（de minimis）面临成本突升',
+    polarity: 'negative',
+    evidenceLevel: 'real_company_case',
+    industry: '跨境电商与外贸合规',
+    keywords: ['跨境', '出口', '关税', '政策', '合规', '清关', '小额豁免', '海外', '供应链', '法规'],
+    benchmarkMetrics: '欧美多地推进收紧低货值包裹免税门槛并加严产品合规查验，依赖单一免税套利的直邮模式单票履约成本面临 15%–35% 结构性抬升。',
+    failureOrSuccessMechanism: '将商业盈利完全押注于政策套利窗口而未预留本地仓、合规认证与多市场分散方案，外部监管变化即可瞬间击穿毛利线。',
+    sourceCitation: '美国 CBP / 欧盟海关关税改革公开政策文件与跨境贸易行业研报（2024-2025）',
   },
 ];
 
@@ -692,30 +935,126 @@ const BUSINESS_SIGNAL_GROUPS: ReadonlyArray<{ re: RegExp; boostTags: string[] }>
 export const FRAMEWORK_RELEVANCE_THRESHOLD = 2.6;
 export const CASE_RELEVANCE_THRESHOLD = 2.8;
 
-function isValidFramework(x: unknown): x is BusinessFramework {
-  if (!x || typeof x !== 'object' || Array.isArray(x)) return false;
-  const o = x as Record<string, unknown>;
-  return typeof o.id === 'string' && o.id.trim().length > 0
-    && typeof o.name === 'string' && o.name.trim().length > 0
-    && typeof o.academicOrigin === 'string' && o.academicOrigin.trim().length > 0
-    && Array.isArray(o.kinds) && o.kinds.length > 0
-    && Array.isArray(o.keywords) && o.keywords.length > 0
-    && typeof o.quantitativeRule === 'string' && o.quantitativeRule.trim().length > 0
-    && typeof o.diagnosticAngle === 'string' && o.diagnosticAngle.trim().length > 0;
+const DOMAIN_BY_KIND: Record<InquiryKind, string> = {
+  venture: '创业与商业模式',
+  equity: '公司治理与股权',
+  hire: '组织与人力',
+  pricing: '商业定价与财税',
+  strategy: '商业战略',
+  personal: '个人决策',
+  other: '通用决策框架',
+};
+
+function inferFrameworkDomain(fw: BusinessFramework): string {
+  if (fw.domain && fw.domain.trim()) return fw.domain.trim();
+  return DOMAIN_BY_KIND[fw.kinds[0] ?? 'other'] ?? '经管方法论';
 }
 
-function isValidCase(x: unknown): x is BusinessCase {
-  if (!x || typeof x !== 'object' || Array.isArray(x)) return false;
+function inferCaseEvidenceLevel(cs: BusinessCase): CaseEvidenceLevel {
+  if (cs.evidenceLevel === 'real_company_case' || cs.evidenceLevel === 'industry_pattern') {
+    return cs.evidenceLevel;
+  }
+  return /(瑞幸|Notion|Cursor|Netflix|Vanguard|Figma|Zoom|西少爷|TradingAgents|Co-STORM|LangGraph|真功夫|华为|蜜雪冰城|WeWork|Costco|钟薛高|苹果|小米|乐视|新东方|东方甄选|主播|欧盟)/i.test(
+    `${cs.title} ${cs.sourceCitation}`,
+  )
+    ? 'real_company_case'
+    : 'industry_pattern';
+}
+
+function normalizeExternalFramework(x: unknown): BusinessFramework | null {
+  if (!x || typeof x !== 'object' || Array.isArray(x)) return null;
   const o = x as Record<string, unknown>;
-  return typeof o.id === 'string' && o.id.trim().length > 0
-    && typeof o.kind === 'string' && o.kind.trim().length > 0
-    && typeof o.title === 'string' && o.title.trim().length > 0
-    && (o.polarity === 'positive' || o.polarity === 'negative')
-    && typeof o.industry === 'string' && o.industry.trim().length > 0
-    && Array.isArray(o.keywords) && o.keywords.length > 0
-    && typeof o.benchmarkMetrics === 'string' && o.benchmarkMetrics.trim().length > 0
-    && typeof o.failureOrSuccessMechanism === 'string' && o.failureOrSuccessMechanism.trim().length > 0
-    && typeof o.sourceCitation === 'string' && o.sourceCitation.trim().length > 0;
+  const id = typeof o.id === 'string' ? o.id.trim() : '';
+  const name = typeof o.name === 'string' ? o.name.trim() : '';
+  const academicOrigin = typeof o.academicOrigin === 'string'
+    ? o.academicOrigin.trim()
+    : typeof o.origin === 'string'
+      ? o.origin.trim()
+      : '';
+  const rawKinds = Array.isArray(o.kinds)
+    ? o.kinds
+    : Array.isArray(o.applicableKinds)
+      ? o.applicableKinds
+      : [];
+  const kinds = rawKinds.filter((k): k is InquiryKind => typeof k === 'string' && k.trim().length > 0);
+  const rawKeywords = Array.isArray(o.keywords)
+    ? o.keywords
+    : Array.isArray(o.triggers)
+      ? o.triggers
+      : [];
+  const keywords = rawKeywords.filter((k): k is string => typeof k === 'string' && k.trim().length > 0);
+  const quantitativeRule = typeof o.quantitativeRule === 'string'
+    ? o.quantitativeRule.trim()
+    : typeof o.formulaOrThreshold === 'string'
+      ? o.formulaOrThreshold.trim()
+      : '';
+  const diagnosticAngle = typeof o.diagnosticAngle === 'string'
+    ? o.diagnosticAngle.trim()
+    : typeof o.blindSpotPrompt === 'string'
+      ? o.blindSpotPrompt.trim()
+      : '';
+  if (!id || !name || !academicOrigin || kinds.length === 0 || keywords.length === 0 || !quantitativeRule || !diagnosticAngle) {
+    return null;
+  }
+  return {
+    id,
+    name,
+    ...(typeof o.domain === 'string' && o.domain.trim() ? { domain: o.domain.trim() } : {}),
+    academicOrigin,
+    kinds,
+    keywords,
+    quantitativeRule,
+    diagnosticAngle,
+  };
+}
+
+function normalizeExternalCase(x: unknown): BusinessCase | null {
+  if (!x || typeof x !== 'object' || Array.isArray(x)) return null;
+  const o = x as Record<string, unknown>;
+  const id = typeof o.id === 'string' ? o.id.trim() : '';
+  const kind = typeof o.kind === 'string' ? (o.kind.trim() as InquiryKind) : ('' as InquiryKind);
+  const title = typeof o.title === 'string' ? o.title.trim() : '';
+  const polarity = o.polarity === 'positive' || o.polarity === 'negative' ? o.polarity : null;
+  const industry = typeof o.industry === 'string' ? o.industry.trim() : '';
+  const rawKeywords = Array.isArray(o.keywords)
+    ? o.keywords
+    : Array.isArray(o.triggers)
+      ? o.triggers
+      : [];
+  const keywords = rawKeywords.filter((k): k is string => typeof k === 'string' && k.trim().length > 0);
+  const benchmarkMetrics = typeof o.benchmarkMetrics === 'string'
+    ? o.benchmarkMetrics.trim()
+    : typeof o.keyMetrics === 'string'
+      ? o.keyMetrics.trim()
+      : '';
+  const failureOrSuccessMechanism = typeof o.failureOrSuccessMechanism === 'string'
+    ? o.failureOrSuccessMechanism.trim()
+    : typeof o.lesson === 'string'
+      ? o.lesson.trim()
+      : '';
+  const sourceCitation = typeof o.sourceCitation === 'string'
+    ? o.sourceCitation.trim()
+    : typeof o.sourceNote === 'string'
+      ? o.sourceNote.trim()
+      : '';
+  if (!id || !kind || !title || !polarity || !industry || keywords.length === 0 || !benchmarkMetrics || !failureOrSuccessMechanism || !sourceCitation) {
+    return null;
+  }
+  const evidenceLevel: CaseEvidenceLevel = o.evidenceLevel === 'real_company_case' || o.evidenceLevel === 'industry_pattern'
+    ? o.evidenceLevel
+    : 'industry_pattern';
+  return {
+    id,
+    kind,
+    title,
+    polarity,
+    evidenceLevel,
+    industry,
+    keywords,
+    benchmarkMetrics,
+    failureOrSuccessMechanism,
+    sourceCitation,
+  };
 }
 
 /** 可选加载外部扩展语料 JSON（ARKHE_EXTRA_CORPUS_PATH 或 data/knowledge-extra.json），存在时自动合并去重。 */
@@ -746,16 +1085,18 @@ export function loadMergedKnowledgeCorpus(extraCorpusPath?: string): {
         const parsed = JSON.parse(nodeRt.fs.readFileSync(filePath, 'utf8')) as ExtraCorpusPayload;
         if (parsed && typeof parsed === 'object') {
           if (Array.isArray(parsed.frameworks)) {
-            for (const fw of parsed.frameworks) {
-              if (isValidFramework(fw) && !fwMap.has(fw.id)) {
+            for (const rawFw of parsed.frameworks) {
+              const fw = normalizeExternalFramework(rawFw);
+              if (fw && !fwMap.has(fw.id)) {
                 fwMap.set(fw.id, fw);
                 extraLoaded = true;
               }
             }
           }
           if (Array.isArray(parsed.cases)) {
-            for (const cs of parsed.cases) {
-              if (isValidCase(cs) && !caseMap.has(cs.id)) {
+            for (const rawCs of parsed.cases) {
+              const cs = normalizeExternalCase(rawCs);
+              if (cs && !caseMap.has(cs.id)) {
                 caseMap.set(cs.id, cs);
                 extraLoaded = true;
               }
@@ -803,6 +1144,7 @@ function scoreEntryRelevance(
   entryKeywords: readonly string[],
   entryBody: string,
   kindMatches: boolean,
+  minLexicalScore = 1.5,
 ): number {
   let lexicalScore = 0;
 
@@ -836,7 +1178,7 @@ function scoreEntryRelevance(
   lexicalScore += Math.min(3.0, termOverlap * 0.65);
 
   // 铁律（宁缺毋滥）：若没有任何词项或信号命中，绝不因类别相同而强行返回
-  if (lexicalScore < 1.5) return 0;
+  if (lexicalScore < minLexicalScore) return 0;
 
   const kindBonus = kindMatches ? 1.2 : 0;
   return Number((lexicalScore + kindBonus).toFixed(2));
@@ -850,6 +1192,10 @@ export function matchKnowledgeForInquiry(input: KnowledgeMatchInput): KnowledgeM
   const corpus = loadMergedKnowledgeCorpus(input.extraCorpusPath);
   const queryText = [input.idea, ...(input.answers ?? [])].join(' ').trim();
   const topK = Math.max(1, Math.min(6, input.topK ?? 3));
+  const fwThreshold = input.frameworkThreshold ?? FRAMEWORK_RELEVANCE_THRESHOLD;
+  const csThreshold = input.caseThreshold ?? CASE_RELEVANCE_THRESHOLD;
+  const minLexicalScore = input.minLexicalScore ?? 1.5;
+  const requireBalancedCases = input.requireBalancedCases ?? true;
 
   if (queryText.length < 4) {
     return {
@@ -879,11 +1225,13 @@ export function matchKnowledgeForInquiry(input: KnowledgeMatchInput): KnowledgeM
       fw.keywords,
       `${fw.name} ${fw.quantitativeRule} ${fw.diagnosticAngle}`,
       kindMatches,
+      minLexicalScore,
     );
-    if (score >= FRAMEWORK_RELEVANCE_THRESHOLD) {
+    if (score >= fwThreshold) {
       scoredFrameworks.push({
         id: fw.id,
         name: fw.name,
+        domain: inferFrameworkDomain(fw),
         academicOrigin: fw.academicOrigin,
         quantitativeRule: fw.quantitativeRule,
         diagnosticAngle: fw.diagnosticAngle,
@@ -904,13 +1252,15 @@ export function matchKnowledgeForInquiry(input: KnowledgeMatchInput): KnowledgeM
       cs.keywords,
       `${cs.title} ${cs.industry} ${cs.failureOrSuccessMechanism}`,
       kindMatches,
+      minLexicalScore,
     );
-    if (score >= CASE_RELEVANCE_THRESHOLD) {
+    if (score >= csThreshold) {
       scoredCases.push({
         id: cs.id,
         kind: cs.kind,
         title: cs.title,
         polarity: cs.polarity,
+        evidenceLevel: inferCaseEvidenceLevel(cs),
         industry: cs.industry,
         benchmarkMetrics: cs.benchmarkMetrics,
         failureOrSuccessMechanism: cs.failureOrSuccessMechanism,
@@ -921,9 +1271,9 @@ export function matchKnowledgeForInquiry(input: KnowledgeMatchInput): KnowledgeM
   }
   scoredCases.sort((a, b) => b.relevanceScore - a.relevanceScore || a.id.localeCompare(b.id));
 
-  // 尽量同时保留至少 1 个反例与 1 个正例（在均达阈值前提下）
+  // 尽量同时保留至少 1 个反例与 1 个正例（在均达阈值前提下，防单边确认偏误）
   let pickedCases = scoredCases.slice(0, topK);
-  if (topK >= 2 && pickedCases.length >= 2) {
+  if (requireBalancedCases && topK >= 2 && pickedCases.length >= 2) {
     const hasNeg = pickedCases.some((c) => c.polarity === 'negative');
     const hasPos = pickedCases.some((c) => c.polarity === 'positive');
     if (!hasNeg) {
@@ -951,22 +1301,31 @@ export function matchKnowledgeForInquiry(input: KnowledgeMatchInput): KnowledgeM
   };
 }
 
-/** 将命中的经管理论、正反案例与智能体反阿谀纪律格式化为席位/引导上下文块 */
+function truncateChars(text: string, maxChars: number): string {
+  const chars = [...text];
+  return chars.length <= maxChars ? text : `${chars.slice(0, Math.max(0, maxChars - 1)).join('')}…`;
+}
+
+/** 将命中的经管理论、正反案例与智能体反阿谀纪律格式化为席位/引导上下文块（硬控字符预算 <= 520，防止稀释反阿谀门禁） */
 export function formatKnowledgeBriefForPrompt(
   match: KnowledgeMatchResult,
   seat?: SeatId,
+  maxChars = 520,
 ): string {
   if (match.frameworks.length === 0 && match.cases.length === 0) return '';
-  const lines: string[] = ['【内置经管理论与正反案例参考（仅引用与本议题相关的定量基准，严禁生搬硬套）】'];
-  for (const fw of match.frameworks.slice(0, 3)) {
-    lines.push(`- 理论框架「${fw.name}」（${fw.academicOrigin}）：红线=${fw.quantitativeRule}；切入点=${fw.diagnosticAngle}`);
+  const lines: string[] = [
+    '【内置经管理论与正反案例参考（仅作外部行业参考，绝不替代用户自身实测证据或松动 runRebuttalGate）】',
+  ];
+  for (const fw of match.frameworks.slice(0, 2)) {
+    lines.push(`- 框架「${fw.name}」：${truncateChars(fw.quantitativeRule, 72)}`);
   }
-  for (const cs of match.cases.slice(0, 3)) {
+  for (const cs of match.cases.slice(0, 2)) {
     const tag = cs.polarity === 'negative' ? '反面教训' : '正面参考';
-    lines.push(`- [${tag}] ${cs.title}（基准：${cs.benchmarkMetrics}；机制：${cs.failureOrSuccessMechanism}；出处：${cs.sourceCitation}）`);
+    const level = cs.evidenceLevel === 'real_company_case' ? '实案' : '行业规律';
+    lines.push(`- [${tag}·${level}] ${truncateChars(cs.title, 38)}：${truncateChars(cs.benchmarkMetrics, 56)}`);
   }
   if (seat && seat !== 'steward' && match.debateOperators.length > 0) {
-    lines.push(`- 博弈纪律：${match.debateOperators.map((o) => o.protocolRule).join(' ')}`);
+    lines.push(`- 博弈纪律：${truncateChars(match.debateOperators[0].protocolRule, 68)}`);
   }
-  return lines.join('\n');
+  return truncateChars(lines.join('\n'), maxChars);
 }

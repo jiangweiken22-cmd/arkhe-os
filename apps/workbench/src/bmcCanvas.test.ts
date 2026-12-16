@@ -10,6 +10,7 @@ import {
   computeLocalRsiStatus,
   deriveSessionKnowledge,
   detectBmcCrossCellConflicts,
+  extractPricesCny,
   normalizeBmcDedupKey,
   normalizeRsiStatus,
 } from './bmcCanvas.js';
@@ -373,4 +374,64 @@ test('buildBmcMarkdownSection 完整输出九宫格、思考盲区、跨格冲�
   assert.ok(md.includes('跨格商业闭环冲突清单'), '应包含跨格冲突清单段落');
   assert.ok(md.includes('参考经管理论、正反案例与外部证据出处'), '应包含经管框架与证据出处段落');
   assert.ok(!/\bblindspot\b|\bopen_inquiry\b|\bconditional\b/.test(md), '导出的 Markdown 不应泄露英文内部枚举');
+});
+
+test('P1-3 & P1-4 防假阳性：extractPricesCny 排除启动预算/房租/底薪，正向合规税票与股权方案不误亮红灯，前缀去重完整', () => {
+  // 1) extractPricesCny 只抓定价语义金额，不把启动预算 350000 元或月租 80000 元误判为商品售价
+  const extracted = extractPricesCny('启动预算 350000 元，月租 80000 元，底薪 25000 元，门店推出 199 元/月卡定价 299 元');
+  assert.deepEqual(extracted, [199, 299]);
+
+  // 2) 正向合规文本（已合规开具增值税专票、已签 4 年成熟期与离职回购协议）绝不误报税票或股权冲突
+  const cleanSnapshot: ExtendedSessionSnapshot = {
+    id: 'sess-clean-compliant',
+    edition: 'executive',
+    locale: 'zh-CN',
+    idea: '启动预算 350000 元开写字楼快取店，定价 28 元/杯，全部采购合规开具增值税专票，核心团队已签署 4 年成熟期与离职回购公司章程。',
+    questions: [],
+    answers: [],
+    stopLossCny: 100000,
+    owner: '林舟',
+    state: 'grilling',
+    mode: 'open_inquiry',
+    grill: { clarity: 0.9, nextQuestion: null, blockers: [], blockerCodes: [] },
+    guide: [],
+    matchedFrameworks: [],
+    referenceCases: [],
+  };
+  const cleanBmc = buildBmcNineGrid({
+    snapshot: cleanSnapshot,
+    thread: null,
+    audience: {
+      mode: 'simulate',
+      simulated: true,
+      label: '模拟目标白领',
+      sampleSize: 40,
+      inMarketCount: 32,
+      intentDist: { certain: 10, probable: 14, maybe: 10, unlikely: 4, never: 2, total: 40 },
+      willingness: { lower: 0.35, upper: 0.55, k: 0.6, calibrationN: 0, calibratedLabel: '未校准' },
+      priceRange: { pmc: 18, pme: 38, opp: 28, currency: 'CNY' },
+      topAlternatives: ['便利店现磨'],
+      topTrustBlockers: [],
+      warnings: [],
+      resampled: false,
+      deepDives: [],
+      sources: [],
+    },
+  });
+  const cleanRuleIds = new Set(cleanBmc.conflicts.map((c) => c.ruleId));
+  assert.equal(cleanRuleIds.has('pricing_vs_willingness'), false, '启动预算 350000 元不应被误判为高于 pme 的商品售价');
+  assert.equal(cleanRuleIds.has('channel_tax_vs_ledger'), false, '正向合规开具增值税专票不应误亮税票红灯');
+  assert.equal(cleanRuleIds.has('equity_mismatch'), false, '已签 4 年成熟期与离职回购章程不应误报股权冲突');
+
+  // 3) P1-4 前缀归一化去重覆盖补充事实/中途补充/红线叫停/主要顾虑/用户现有替代品
+  assert.equal(normalizeBmcDedupKey('补充事实：家长更看重周末时间'), normalizeBmcDedupKey('中途补充：家长更看重周末时间'));
+  assert.equal(normalizeBmcDedupKey('红线叫停：缺少进项专票'), normalizeBmcDedupKey('核心顾虑：缺少进项专票'));
+  assert.equal(normalizeBmcDedupKey('主要顾虑：价格偏高'), normalizeBmcDedupKey('价格偏高'));
+  assert.equal(normalizeBmcDedupKey('用户现有替代品：学校社团免费课'), normalizeBmcDedupKey('学校社团免费课'));
+
+  // 4) P1-6 尊重服务端显式返回的空数组 []（宁缺毋滥，不强塞默认兜底）
+  const emptyKnowledge = deriveSessionKnowledge({ idea: '随便聊聊天气', snapshot: cleanSnapshot });
+  assert.equal(emptyKnowledge.frameworks.length, 0);
+  assert.equal(emptyKnowledge.cases.length, 0);
+  assert.equal(emptyKnowledge.isFallback, false);
 });

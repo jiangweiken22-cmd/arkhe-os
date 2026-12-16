@@ -1494,23 +1494,29 @@ test('用例 15（M2.1 九宫格融合画布 + 跨格冲突联动 + 一键补数
       await firstGuide.locator('button:has-text("直接让专家团开辩")').click();
       await page.locator('.card.verdict').waitFor({ state: 'visible', timeout: 20_000 });
 
-      // 4) 打开右侧「审计」页签，核验「RSI 自迭代与质量体检」面板、5 维指标、留出集门禁与自迭代按钮
+      // 4) 打开右侧「审计」页签，核验白话版「决策质量自检与系统演进」面板、历史盲测门禁、折叠区 5 维指标与复检按钮
       await page.locator('aside.drawer [data-tab="audit"]').click();
       const rsiPanel = page.locator('aside.drawer .rsi-panel');
       await rsiPanel.waitFor({ state: 'visible', timeout: 5_000 });
       const rsiBeforeText = (await rsiPanel.textContent()) ?? '';
-      assert.ok(rsiBeforeText.includes('留出集回归门禁：通过'), `应显示留出集门禁通过状态，实际：${rsiBeforeText.slice(0, 200)}`);
-      assert.ok(
-        ['追问聚焦度', '证据扎实度', '九宫格覆盖度', '多席位观点张力', '风险闭环度'].every((k) => rsiBeforeText.includes(k)),
-        'RSI 面板应完整展示 5 维质量指标',
-      );
-      assert.ok(!rsiBeforeText.includes('/ 100'), '审计页 RSI 面板不应出现 / 100 评分字样');
+      assert.ok(rsiBeforeText.includes('历史盲测门禁：通过'), `应显示历史盲测门禁通过状态，实际：${rsiBeforeText.slice(0, 200)}`);
+      assert.ok(!rsiBeforeText.includes('/ 100'), '审计页自检面板不应出现 / 100 评分字样');
 
-      await rsiPanel.locator('button:has-text("运行 RSI 自迭代校验")').click();
+      // 5 维指标默认收在折叠区内，展开后完整呈现
+      const dimDetails = rsiPanel.locator('details.rsi-dim-details');
+      assert.equal(await dimDetails.evaluate((el) => el.open), false, '5 维详细指标默认应折叠以遵守主审计区零打分条红线');
+      await dimDetails.locator('summary').click();
+      const expandedText = (await rsiPanel.textContent()) ?? '';
+      assert.ok(
+        ['追问聚焦度', '证据扎实度', '九宫格覆盖度', '多席位观点张力', '风险闭环度'].every((k) => expandedText.includes(k)),
+        '展开底层明细后应完整展示 5 维质量指标',
+      );
+
+      await rsiPanel.locator('button:has-text("立即运行质量复检")').click();
       await rsiPanel.locator('.rsi-msg:has-text("留出集回归门禁通过")').waitFor({ state: 'visible', timeout: 5_000 });
-      assert.equal(rsiIterated, true, '点击「运行 RSI 自迭代校验」应调用 POST /api/rsi/iterate');
+      assert.equal(rsiIterated, true, '点击「立即运行质量复检」应调用 POST /api/rsi/iterate');
       const rsiAfterText = (await rsiPanel.textContent()) ?? '';
-      assert.ok(rsiAfterText.includes('税后利润口径强制校验规则'), '自迭代后应刷新最近晋升规则列表');
+      assert.ok(rsiAfterText.includes('税后利润口径强制校验规则'), '自迭代后应刷新已生效规则演进列表');
 
       // 5) 导出升级版 Markdown 简报，核验包含九宫格、跨格冲突清单与外部证据出处
       const [download] = await Promise.all([
@@ -1540,6 +1546,107 @@ test('用例 15（M2.1 九宫格融合画布 + 跨格冲突联动 + 一键补数
       assert.deepEqual(consoleErrors, [], `M2.1 E2E 控制台报错：${consoleErrors.join('; ')}`);
     });
   } finally {
+    await context.close();
+    await srv.close();
+  }
+});
+
+test('用例 16（M2.1 全栈真联调 0-Mock 0-404）：真实 /ground 胶囊触发 + 九宫格去重与跨格税后冲突高亮 + 右侧审计真实 /api/rsi/iterate + /tmp/arkhe-m21-verify/ 桌面与 390px 截图', async () => {
+  const verifyDir = '/tmp/arkhe-m21-verify';
+  mkdirSync(verifyDir, { recursive: true });
+  const prevOffline = process.env.ARKHE_OFFLINE_GROUNDING;
+  process.env.ARKHE_OFFLINE_GROUNDING = '1';
+  const srv = await startRealServer('fixtures/m19/m19-equity-open.json');
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await context.newPage();
+  const pageErrors = [];
+  const consoleErrors = [];
+  const failedApiOrAsset = [];
+  const apiHits = [];
+
+  page.on('pageerror', (e) => pageErrors.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text()); });
+  page.on('response', (res) => {
+    const u = new URL(res.url());
+    if (res.status() >= 400) failedApiOrAsset.push(`${res.status()} ${res.url()}`);
+    if (u.pathname.startsWith('/api/')) apiHits.push(`${res.request().method()} ${u.pathname} -> ${res.status()}`);
+  });
+
+  try {
+    await withFailureShot(page, 'm21-fullstack-real-integration', async () => {
+      await page.goto(srv.url, { waitUntil: 'networkidle' });
+      await typeAndEnter(page, m19Equity.idea);
+
+      // 1) 首轮引导卡默认折叠溯源详情（首屏减负），点击「全网与案例补数」直连真实 POST /api/sessions/:id/ground（0 Mock）
+      const firstGuide = page.locator('.guide-card[data-guide-turn="1"]');
+      await firstGuide.waitFor({ state: 'visible', timeout: 10_000 });
+      const toggleBtn = firstGuide.locator('.guide-k-toggle');
+      await toggleBtn.waitFor({ state: 'visible', timeout: 5_000 });
+      assert.equal(await toggleBtn.getAttribute('aria-expanded'), 'false', '首屏溯源卡片默认应折叠为紧凑摘要条');
+
+      const [groundRes] = await Promise.all([
+        page.waitForResponse((r) => /\/api\/sessions\/[\w-]+\/ground$/.test(new URL(r.url()).pathname) && r.request().method() === 'POST'),
+        firstGuide.locator('button:has-text("全网与案例补数")').click(),
+      ]);
+      assert.equal(groundRes.status(), 200, `真实 /ground 应返回 200，实际 ${groundRes.status()}`);
+      const groundPayload = await groundRes.json();
+      assert.ok(groundPayload.addedCount >= 2, '真实 /ground 应返回 >= 2 条证据');
+      assert.ok(groundPayload.matchedFrameworks.length >= 1, '真实 /ground 应返回匹配经管框架');
+      assert.ok(groundPayload.referenceCases.some((c) => c.outcome === 'negative') && groundPayload.referenceCases.some((c) => c.outcome === 'positive'), '应包含对称正反案例');
+      await firstGuide.locator('.guide-fw-item').first().waitFor({ state: 'visible', timeout: 5_000 });
+
+      // 2) 切到右侧「脑图与画布 → 体检画布」验证 9 格独占去重 + 跨格税后冲突高亮，并保存桌面端截图 1
+      await page.locator('aside.drawer [data-tab="map"]').click();
+      await page.locator('aside.drawer .dmap-sub-btn:has-text("体检画布")').click();
+      assert.equal(await page.locator('aside.drawer .canvas-cell').count(), 9);
+      const pts = (await page.locator('aside.drawer .canvas-cell .canvas-cell-pts li').allTextContents()).map((x) => x.trim()).filter(Boolean);
+      assert.equal(new Set(pts).size, pts.length, '9 格要点必须全局去重');
+      await page.locator('aside.drawer .canvas-conflict-toggle').first().click();
+      assert.equal(await page.locator('aside.drawer .canvas-cell.conflict-linked').count(), 2, '跨格冲突应高亮联动两格');
+      await page.screenshot({ path: join(verifyDir, '01-desktop-grounding-bmc9.png') });
+
+      // 3) 直接在开放提问态点击右侧「审计」页签，直连真实 GET /api/rsi/status 与 POST /api/rsi/iterate（0 Mock / 0 404）
+      const [rsiStatusRes] = await Promise.all([
+        page.waitForResponse((r) => new URL(r.url()).pathname === '/api/rsi/status' && r.request().method() === 'GET'),
+        page.locator('aside.drawer [data-tab="audit"]').click(),
+      ]);
+      assert.equal(rsiStatusRes.status(), 200, '真实 GET /api/rsi/status 应返回 200');
+      const rsiPanel = page.locator('aside.drawer .rsi-panel');
+      await rsiPanel.waitFor({ state: 'visible', timeout: 5_000 });
+      await rsiPanel.locator('.rsi-holdout:has-text("历史盲测门禁：通过")').waitFor({ state: 'visible', timeout: 5_000 });
+
+      const [rsiIterRes] = await Promise.all([
+        page.waitForResponse((r) => new URL(r.url()).pathname === '/api/rsi/iterate' && r.request().method() === 'POST'),
+        rsiPanel.locator('button:has-text("立即运行质量复检")').click(),
+      ]);
+      assert.equal(rsiIterRes.status(), 200, '真实 POST /api/rsi/iterate 应返回 200');
+      const iterPayload = await rsiIterRes.json();
+      assert.ok(iterPayload.holdoutGate?.totalCases >= 40, `真实留出集应 >= 40 条，实际 ${iterPayload.holdoutGate?.totalCases}`);
+      assert.ok(iterPayload.promotedCount >= 4, `真实自迭代应晋升 >= 4 条零退化规则，实际 ${iterPayload.promotedCount}`);
+      await rsiPanel.locator('.rsi-msg:has-text("留出集回归门禁通过")').waitFor({ state: 'visible', timeout: 5_000 });
+      await page.screenshot({ path: join(verifyDir, '02-desktop-rsi-audit-real.png') });
+
+      // 4) 390×844 移动端窄屏验证零横向溢出并保存截图
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.locator('.topbar .rp-toggle-btn').click();
+      await page.locator('aside.drawer:not(.closed)').waitFor({ state: 'visible', timeout: 5_000 });
+      await page.locator('aside.drawer [data-tab="map"]').click();
+      await page.locator('aside.drawer .dmap-sub-btn:has-text("体检画布")').click();
+      await page.locator('aside.drawer .canvas-cell').first().waitFor({ state: 'visible', timeout: 5_000 });
+      const overflowX = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      assert.ok(overflowX <= 1, `390px 窄屏不应横向溢出，实际 ${overflowX}px`);
+      await page.screenshot({ path: join(verifyDir, '03-mobile-390px-bmc9.png') });
+
+      assert.deepEqual(failedApiOrAsset, [], `真联调存在 4xx/5xx 请求：${failedApiOrAsset.join('; ')}`);
+      assert.deepEqual(pageErrors, [], `真联调页面异常：${pageErrors.join('; ')}`);
+      assert.deepEqual(consoleErrors, [], `真联调控制台报错：${consoleErrors.join('; ')}`);
+      assert.ok(apiHits.some((h) => h.includes('/ground -> 200')));
+      assert.ok(apiHits.some((h) => h.includes('GET /api/rsi/status -> 200')));
+      assert.ok(apiHits.some((h) => h.includes('POST /api/rsi/iterate -> 200')));
+    });
+  } finally {
+    if (prevOffline === undefined) delete process.env.ARKHE_OFFLINE_GROUNDING;
+    else process.env.ARKHE_OFFLINE_GROUNDING = prevOffline;
     await context.close();
     await srv.close();
   }

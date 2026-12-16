@@ -17,6 +17,7 @@ import { classifyInquiryTopic } from './openInquiry.js';
 import { seatPrompt, systemPrompt } from './prompts.js';
 import { REGIME_WEIGHTS } from './quantAndPnlEngine.js';
 import { redact, restore } from './redact.js';
+import type { RsiRuntimeConfig } from './rsi.js';
 import { formatGroundingBriefForPrompt, toGroundedEvidenceRefs, type GroundingBrief } from './webGrounding.js';
 
 export type Effect = { kind: 'call_seat'; req: SeatCallRequest<SeatId> } | { kind: 'emit'; event: ServerEvent<SeatId> };
@@ -52,6 +53,7 @@ export interface Orchestration {
   audiencePredictions?: Prediction<SeatId>[];
   audienceEvidence?: EvidenceRef[];
   groundingBrief?: GroundingBrief | null;
+  rsiConfig?: Partial<RsiRuntimeConfig> | null;
   autoPreMortem?: boolean;
   preMortemActive?: boolean;
   round: 1 | 2; seq: number;
@@ -82,6 +84,7 @@ export function initOrchestration(p: {
   audiencePredictions?: readonly Prediction<SeatId>[];
   audienceEvidence?: readonly EvidenceRef[];
   groundingBrief?: GroundingBrief | null;
+  rsiConfig?: Partial<RsiRuntimeConfig> | null;
   autoPreMortem?: boolean;
 }): Orchestration {
   return {
@@ -97,6 +100,7 @@ export function initOrchestration(p: {
     ...(p.audiencePredictions?.length ? { audiencePredictions: p.audiencePredictions.map(x => ({ ...x })) } : {}),
     ...(p.audienceEvidence?.length ? { audienceEvidence: structuredClone([...p.audienceEvidence]) } : {}),
     ...(p.groundingBrief ? { groundingBrief: structuredClone(p.groundingBrief) } : {}),
+    ...(p.rsiConfig ? { rsiConfig: { ...p.rsiConfig } } : {}),
     ...(p.autoPreMortem ? { autoPreMortem: true } : {}),
     round: 1, seq: 0, phase: 0, subQuestions: [],
     utterances: [], replies: {}, pending: {}, suspended: null,
@@ -178,18 +182,29 @@ class Ctx {
         parts.push(formatAudienceOpponentsBrief(s.audience));
       }
     }
+    const rsiCfg = s.rsiConfig ?? undefined;
     const knowledgeBrief = formatKnowledgeBriefForPrompt(
       matchKnowledgeForInquiry({
         idea: s.idea,
-        kind: s.groundingBrief?.kind ?? classifyInquiryTopic(s.idea).kind,
+        kind: s.groundingBrief?.kind ?? classifyInquiryTopic(s.idea, { tightenSeatRouting: rsiCfg?.tightenSeatRouting }).kind,
         answers: s.context,
-        topK: 2,
+        topK: rsiCfg?.knowledgeTopK ?? 2,
+        ...(rsiCfg?.frameworkThreshold !== undefined ? { frameworkThreshold: rsiCfg.frameworkThreshold } : {}),
+        ...(rsiCfg?.caseThreshold !== undefined ? { caseThreshold: rsiCfg.caseThreshold } : {}),
+        ...(rsiCfg?.minLexicalScore !== undefined ? { minLexicalScore: rsiCfg.minLexicalScore } : {}),
+        ...(rsiCfg?.requireBalancedCases !== undefined ? { requireBalancedCases: rsiCfg.requireBalancedCases } : {}),
       }),
       seat,
+      520,
     );
-    if (knowledgeBrief) parts.push(knowledgeBrief);
-    const groundingText = formatGroundingBriefForPrompt(s.groundingBrief);
-    if (groundingText) parts.push(groundingText);
+    const groundingText = formatGroundingBriefForPrompt(s.groundingBrief, 460);
+    const combinedExternal = [knowledgeBrief, groundingText].filter(Boolean).join('\n');
+    if (combinedExternal) {
+      parts.push([...combinedExternal].length <= 1000 ? combinedExternal : `${[...combinedExternal].slice(0, 999).join('')}…`);
+    }
+    if (rsiCfg?.boostAntiSycophancyPrompt && seat !== 'steward') {
+      parts.push('【反阿谀红队提示】严禁仅凭口头乐观预期放行方案；任何无外部实证的高利润或高转化假设必须指出反证与量化止损边界。');
+    }
     const mergedExtra = parts.length ? parts.join('\n') : undefined;
     this.call(seat, 0, { anonId: s.anonId!, proposal: s.proposal, subQuestions: s.subQuestions, prior, round: s.round, ...(mergedExtra ? { extra: mergedExtra } : {}) });
   }
