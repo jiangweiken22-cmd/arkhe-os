@@ -163,6 +163,39 @@ export interface ChatRoomReplyRecord<S extends SeatId = SeatId> {
   blockedSycophancy?: boolean;
   createdAt: number;
 }
+
+export interface SessionSnapshot<S extends SeatId = SeatId> {
+  id: string;
+  edition: Edition;
+  locale: Locale;
+  idea: string;
+  mode?: SessionMode;
+  guide?: readonly GuideTurn[];
+  parentId?: string;
+  premise?: ForkPremise;
+  humanNotes?: readonly MidRunNote[];
+  questions: readonly string[];
+  answers: readonly string[];
+  stopLossCny: number;
+  owner: string;
+  state: SessionState;
+  source?: SessionSource;
+  seats?: readonly SeatSpec[];
+  audience?: AudienceDraft | null;
+  grill: {
+    clarity: number;
+    nextQuestion: string | null;
+    blockers: readonly string[];
+    blockerCodes: readonly ('owner' | 'stop_loss' | 'clarity')[];
+  };
+  rebuttals?: SeatRebuttalRecord<S>[];
+  humanOpinions?: HumanOpinion[];
+  canvas?: CanvasDiagnosis;
+  runtimeInfo?: RuntimeInfo;
+  decisionMap?: DecisionMap;
+  chatReplies?: ChatRoomReplyRecord<S>[];
+  orcadLink?: OrcadSessionLink | null;
+}
 export const CORE_SEATS = [
   'steward', 'ceo', 'hrd', 'cost_analyst',
   'cpa', 'legal_ip', 'industry_compliance', 'intl_trade_legal', 'cto',

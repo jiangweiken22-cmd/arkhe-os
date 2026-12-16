@@ -525,3 +525,38 @@ export function deriveFallbackOrcadStatus(
     checkedAt: Date.now(),
   };
 }
+
+const REDACTED_TOKEN_RE = /\[(?:EMAIL|ID|PHONE|AMOUNT|ORG|PERSON)_\d+\]/g;
+
+function normalizeNoteText(s: string): string {
+  return s.trim().replace(/\s+/g, ' ');
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * 判断一条 human_note 是否已作为 @点名 的 userMessage 渲染在 OrcaGroupStream 群聊流中，
+ * 同时兼容服务端对 userNote.text 做隐私脱敏（如 [AMOUNT_1] / [PHONE_1]）后的文本比对。
+ */
+export function isDuplicateChatMentionNote(
+  noteText: string,
+  chatReplies: readonly ChatRoomReplyRecord[],
+): boolean {
+  if (chatReplies.length === 0) return false;
+  const normNote = normalizeNoteText(noteText);
+  if (!normNote) return false;
+
+  const normalizedMessages = chatReplies.map((r) => normalizeNoteText(r.userMessage)).filter(Boolean);
+  if (normalizedMessages.includes(normNote)) return true;
+
+  if (REDACTED_TOKEN_RE.test(normNote)) {
+    REDACTED_TOKEN_RE.lastIndex = 0;
+    const parts = normNote.split(REDACTED_TOKEN_RE).map(escapeRegExp);
+    const pattern = new RegExp(`^${parts.join('.+')}$`);
+    if (normalizedMessages.some((msg) => pattern.test(msg))) return true;
+  }
+
+  return false;
+}

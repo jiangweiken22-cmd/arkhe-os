@@ -2,11 +2,13 @@ import type {
   AudienceDraft,
   AudiencePanelSummary,
   AuditReport,
+  ChatRoomReplyRecord,
   Edition,
   ForkPremise,
   GuideTurn,
   Locale,
   MidRunNote,
+  OrcadSessionLink,
   SeatId,
   SeatSpec,
   SeatUtterance,
@@ -39,6 +41,8 @@ export interface SessionSnapshot {
   parentId?: string;
   premise?: ForkPremise;
   humanNotes?: readonly MidRunNote[];
+  chatReplies?: readonly ChatRoomReplyRecord<SeatId>[];
+  orcadLink?: OrcadSessionLink | null;
   grill: {
     clarity: number;
     nextQuestion: string | null;
@@ -238,6 +242,24 @@ export function segments(text: string): TextSegment[] {
     .map((v): TextSegment => (PLACEHOLDER_EXACT.test(v) ? { t: 'mask' } : { t: 'text', v }));
 }
 
+const DELIBERATION_RUN_EVENT_TYPES = new Set<string>([
+  'state',
+  'audience.progress',
+  'audience.panel',
+  'seat.start',
+  'seat.delta',
+  'seat.done',
+  'gate.reject',
+  'channel.degraded',
+  'verdict',
+  'error',
+]);
+
+/** 仅正式多席位交锋生命周期事件才判定为已进入推演，防止开辩前 @专家点名、orcad 同步或补数事件触发幽灵 ProcessItem。 */
+export function isDeliberationRunEvent(ev: { type: string }): boolean {
+  return DELIBERATION_RUN_EVENT_TYPES.has(ev.type);
+}
+
 export function buildThread(
   snap: Readonly<SessionSnapshot>,
   recs: readonly EventRecord[],
@@ -336,9 +358,7 @@ export function buildThread(
     }
   }
 
-  const hasRunEvents = recs.some(
-    ({ ev }) => ev.type !== 'guide.turn' && ev.type !== 'guide.delta' && ev.type !== 'human.note' && ev.type !== 'seat.rebuttal',
-  );
+  const hasRunEvents = recs.some(({ ev }) => isDeliberationRunEvent(ev));
   const audienceMode = snap.audience?.mode ?? 'off';
   const autoRun = !isOpenInquiry && !hasRunEvents && snap.state === 'grilling' && items.at(-1)?.kind === 'ready' && audienceMode === 'off';
   if (!hasRunEvents) {

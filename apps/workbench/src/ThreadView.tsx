@@ -34,6 +34,7 @@ import { SEAT_PRESETS, type GuestDraft, type SeatPreset } from './SeatsConfigPan
 import { VerdictCard } from './VerdictCard';
 import { RichText } from './RichText';
 import { extractStopLoss } from './stopLoss';
+import { isDuplicateChatMentionNote } from './orcaWorkbench';
 import { plainBlockerReason, plainSuspendReason } from './plainCopy';
 
 /**
@@ -217,6 +218,7 @@ export function ThreadView({
               />
             );
           case 'human_note':
+            if (isDuplicateChatMentionNote(item.note.text, chatReplies)) return null;
             return (
               <div className="msg human-note-msg" key={item.id}>
                 <div className="human-note-pill">

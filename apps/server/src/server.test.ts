@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,7 +8,7 @@ import vm from 'node:vm';
 import type { AddressInfo } from 'node:net';
 import type { ChannelId, SeatCallRequest, SeatChannel, ServerEvent } from '@arkhe/shared-contracts';
 import { CassetteChannel, ChannelError, OrcadRuntimeClient, Router, type CaseFixture } from '@arkhe/seat-runtime';
-import { createApp, DEFAULT_BINDINGS, type AppOptions } from './server.js';
+import { createApp, DEFAULT_BINDINGS, resolveOrCreateServerToken, type AppOptions } from './server.js';
 import { Store } from './store.js';
 
 const root = fileURLToPath(new URL('../../../fixtures/', import.meta.url));
@@ -1775,5 +1775,36 @@ test('M2.2：GET /api/orcad/status + POST /api/sessions/:id/mention（@财税解
     assert.ok(evTypes.has('orcad.synced'));
   } finally {
     await s.close();
+  }
+});
+
+test('Fix 5：resolveOrCreateServerToken 支持环境变量优先、热重启复用 64 位 hex 文件与损坏重建（0o600）', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'arkhe-token-test-'));
+  const tokenPath = join(dir, '.arkhe', 'token');
+  try {
+    // 1) 文件不存在时生成 64 位 hex 并按 0o600 落盘
+    const t1 = resolveOrCreateServerToken(tokenPath, undefined);
+    assert.match(t1, /^[0-9a-f]{64}$/i);
+    assert.equal(readFileSync(tokenPath, 'utf8').trim(), t1);
+    assert.equal(statSync(tokenPath).mode & 0o777, 0o600);
+
+    // 2) 热重启时存在合法 64 位 hex 文件 → 原样复用，不换 token（避免前端/MCP 401）
+    const t2 = resolveOrCreateServerToken(tokenPath, undefined);
+    assert.equal(t2, t1);
+
+    // 3) 文件损坏或非 64 位 hex → 重新生成合法 token
+    writeFileSync(tokenPath, 'corrupted-short-token', { mode: 0o600 });
+    const t3 = resolveOrCreateServerToken(tokenPath, undefined);
+    assert.match(t3, /^[0-9a-f]{64}$/i);
+    assert.notEqual(t3, 'corrupted-short-token');
+    assert.equal(readFileSync(tokenPath, 'utf8').trim(), t3);
+
+    // 4) 环境变量 ARKHE_TOKEN 优先并同步写入文件
+    const envTok = 'a'.repeat(64);
+    const t4 = resolveOrCreateServerToken(tokenPath, `  ${envTok}  `);
+    assert.equal(t4, envTok);
+    assert.equal(readFileSync(tokenPath, 'utf8').trim(), envTok);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

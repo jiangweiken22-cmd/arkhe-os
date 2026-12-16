@@ -352,7 +352,7 @@ export function VerdictCard({
               {syncingOrcad
                 ? '同步中…'
                 : orcadLink
-                  ? `已同步 orcad · ${orcadLink.gateStatus === 'pending' ? '待拍板' : '已归档'}`
+                  ? `已同步 orcad · ${orcadLink.gateStatus === 'pending' ? '待拍板' : orcadLink.gateStatus === 'resolved' ? '已归档' : '已挂载'}`
                   : '同步 Orca 门禁'}
             </button>
           )}

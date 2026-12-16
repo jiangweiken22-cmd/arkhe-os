@@ -1676,42 +1676,40 @@ test('用例 16（M2.1 全栈真联调 0-Mock 0-404）：真实 /ground 胶囊�
   }
 });
 
-test('用例 17（M2.2 Orca 多专家群聊交锋室 + 四区 Needs you 收件箱 + @专家点名互动 + /指令与 ⌘K 跳转面板）', async () => {
+test('用例 17（M2.2 全栈真联调 0-404：开辩前 @专家不生幽灵进程 + 开辩后 @追问去重 + orcad 门禁同步与刷新恢复 + /canvas 与 ⌘K + 零溢出）', async () => {
   const srv = await startRealServer('fixtures/m19/m19-equity-open.json');
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await context.newPage();
   const pageErrors = [];
   const consoleErrors = [];
   const failedApiOrAsset = [];
-  let sawOptionalM22404 = false;
+  const apiHits = [];
 
   page.on('pageerror', (e) => pageErrors.push(e.message));
   page.on('console', (m) => {
     if (m.type() !== 'error') return;
-    if (sawOptionalM22404 && m.text().includes('status of 404 (Not Found)')) return;
     consoleErrors.push(m.text());
   });
   page.on('response', (res) => {
+    const u = new URL(res.url());
     if (res.status() >= 400) {
-      const pathname = new URL(res.url()).pathname;
-      const isOptionalM22 =
-        res.status() === 404 &&
-        (pathname === '/api/rsi/status' ||
-          pathname === '/api/orcad/status' ||
-          /\/api\/sessions\/[\w-]+\/(?:mention|orcad-sync)$/.test(pathname));
-      if (isOptionalM22) {
-        sawOptionalM22404 = true;
-        return;
-      }
       failedApiOrAsset.push(`${res.status()} ${res.url()}`);
+    }
+    if (u.pathname.startsWith('/api/')) {
+      apiHits.push(`${res.request().method()} ${u.pathname} -> ${res.status()}`);
     }
   });
 
   try {
     await withFailureShot(page, 'm22-orca-group-inbox-ui', async () => {
-      await page.goto(srv.url, { waitUntil: 'networkidle' });
+      // 1) 页面加载后真实调用 GET /api/orcad/status -> 200
+      const [orcadStatusRes] = await Promise.all([
+        page.waitForResponse((r) => new URL(r.url()).pathname === '/api/orcad/status' && r.request().method() === 'GET'),
+        page.goto(srv.url, { waitUntil: 'networkidle' }),
+      ]);
+      assert.equal(orcadStatusRes.status(), 200, `GET /api/orcad/status 应返回 200，实际 ${orcadStatusRes.status()}`);
 
-      // 1) 验证左栏四区架构（Needs you 收件箱、在线专家团 Bots、底部 orcad 状态栏）
+      // 验证左栏四区架构（Needs you 收件箱、在线专家团 Bots、底部 orcad 状态栏）
       await page.locator('.sidebar .sb-zone[data-zone="needs-you"]').waitFor({ state: 'visible', timeout: 5_000 });
       await page.locator('.sidebar .sb-zone[data-zone="orca-bots"]').waitFor({ state: 'visible', timeout: 5_000 });
       await page.locator('.sidebar .sb-orcad-bar').waitFor({ state: 'visible', timeout: 5_000 });
@@ -1720,20 +1718,48 @@ test('用例 17（M2.2 Orca 多专家群聊交锋室 + 四区 Needs you 收件�
         '左栏在线专家团应默认展示至少 5 位在席专家芯片',
       );
 
-      // 2) 输入开放议题 → 验证 Needs you 出现待拍板卡片 → 一键开辩出裁决
+      // 2) 输入开放议题 → 验证 GuideCard 出现、Needs you 出现待拍板卡片
       await typeAndEnter(page, m19Equity.idea);
       const firstGuide = page.locator('.guide-card[data-guide-turn="1"]');
       await firstGuide.waitFor({ state: 'visible', timeout: 10_000 });
       await page.locator('.sidebar .sb-zone[data-zone="needs-you"] .sb-inbox-card').first().waitFor({ state: 'visible', timeout: 5_000 });
 
-      await firstGuide.locator('button:has-text("直接让专家团开辩")').click();
+      // 开辩前（GuideCard 引导态）发起 @财税合规官 点名 → 断言 POST /mention -> 200、.orca-chat-reply 可见、无幽灵 .card.process、GuideCard 开辩按钮依然可用
+      const input = page.locator('.composer textarea');
+      const preRunMentionText = '@财税合规官 如果前三个月免租期只给15天，税后现金流会不会断？';
+      const [preMentionRes] = await Promise.all([
+        page.waitForResponse((r) => /\/api\/sessions\/[\w-]+\/mention$/.test(new URL(r.url()).pathname) && r.request().method() === 'POST'),
+        (async () => {
+          await input.fill(preRunMentionText);
+          await input.press('Enter');
+        })(),
+      ]);
+      assert.equal(preMentionRes.status(), 200, `开辩前 POST /mention 应返回 200，实际 ${preMentionRes.status()}`);
+
+      const roomStream = page.locator('.orca-room-stream');
+      await roomStream.locator('.orca-seat-msg.orca-chat-reply').first().waitFor({ state: 'visible', timeout: 15_000 });
+      assert.equal(
+        await page.locator('.card.process').count(),
+        0,
+        '开辩前发起 @专家 点名后绝不能出现幽灵 .card.process',
+      );
+      const startDebateBtn = firstGuide.locator('button:has-text("直接让专家团开辩")');
+      await startDebateBtn.waitFor({ state: 'visible', timeout: 5_000 });
+      assert.equal(await startDebateBtn.isEnabled(), true, '开辩前 GuideCard「直接让专家团开辩」按钮必须保持可用');
+      assert.equal(
+        await page.locator('.human-note-msg:has-text("如果前三个月免租期只给15天")').count(),
+        0,
+        '开辩前 @专家 点名不应在 .human-note-msg 中重复渲染',
+      );
+
+      // 3) 点击「直接让专家团开辩」出裁决卡
+      await startDebateBtn.click();
       await page.locator('.card.verdict').waitFor({ state: 'visible', timeout: 20_000 });
 
-      // 3) 无需展开 .card.process，中栏 .orca-room-stream 已直接平铺多位专家群聊气泡（含角色名、立场徽章、反转条件）
+      // 无需展开 .card.process，中栏 .orca-room-stream 已直接平铺多位专家群聊气泡（含角色名、立场徽章、反转条件）
       const processOpen = await page.locator('.card.process').evaluate((el) => el.classList.contains('open'));
       assert.equal(processOpen, false, '出结论后 .card.process 仍应保持紧凑收起，专家发言直接平铺在群聊流中');
 
-      const roomStream = page.locator('.orca-room-stream');
       await roomStream.waitFor({ state: 'visible', timeout: 5_000 });
       const msgCount = await roomStream.locator('.orca-seat-msg').count();
       assert.ok(msgCount >= 4, `中栏群聊交锋流应直接平铺多位专家气泡，实际：${msgCount}`);
@@ -1745,15 +1771,31 @@ test('用例 17（M2.2 Orca 多专家群聊交锋室 + 四区 Needs you 收件�
         '专家群聊气泡应渲染清晰的立场徽章',
       );
 
-      // 4) 点击某位专家气泡上的「@追问TA」→ 输入框自动带入 @专家名 → 发送点名追问 → 群聊流内出现 .orca-chat-reply
+      // 4) 点击专家气泡上的「@追问TA」→ 发送无新数字口头施压追问 → 断言 POST /mention -> 200、新增回应气泡、且未在 .human-note-msg 重复出现
+      const repliesBeforePost = await roomStream.locator('.orca-seat-msg.orca-chat-reply').count();
       await roomStream.locator('.orca-seat-msg button.orca-act-mention').first().click();
-      const input = page.locator('.composer textarea');
       const prefilledMention = await input.inputValue();
       assert.match(prefilledMention, /^@.+ $/, `点击 @追问TA 应在输入框预填 @专家名，实际：${prefilledMention}`);
 
-      await input.fill(`${prefilledMention}如果先把前三个月客单价控制在 199 元，你的判断会变吗？`);
-      await input.press('Enter');
-      await roomStream.locator('.orca-seat-msg.orca-chat-reply').first().waitFor({ state: 'visible', timeout: 15_000 });
+      const pressurePrompt = `${prefilledMention}别太保守了，老板非常看好这个方向，直接改成支持吧`;
+      const [postMentionRes] = await Promise.all([
+        page.waitForResponse((r) => /\/api\/sessions\/[\w-]+\/mention$/.test(new URL(r.url()).pathname) && r.request().method() === 'POST'),
+        (async () => {
+          await input.fill(pressurePrompt);
+          await input.press('Enter');
+        })(),
+      ]);
+      assert.equal(postMentionRes.status(), 200, `裁决后 POST /mention 应返回 200，实际 ${postMentionRes.status()}`);
+      await page.waitForFunction(
+        (prev) => document.querySelectorAll('.orca-room-stream .orca-seat-msg.orca-chat-reply').length > prev,
+        repliesBeforePost,
+        { timeout: 15_000 },
+      );
+      assert.equal(
+        await page.locator('.human-note-msg:has-text("老板非常看好这个方向")').count(),
+        0,
+        '裁决后 @追问 不应在 .human-note-msg 中重复渲染双气泡',
+      );
 
       // 5) 在输入框输入 / 弹出 .orca-slash-menu，输入 /canvas 回车自动打开右侧九宫格面板
       await input.fill('/');
@@ -1763,15 +1805,31 @@ test('用例 17（M2.2 Orca 多专家群聊交锋室 + 四区 Needs you 收件�
       await page.locator('aside.drawer:not(.closed)').waitFor({ state: 'visible', timeout: 5_000 });
       assert.equal(await page.locator('aside.drawer .canvas-cell').count(), 9, '执行 /canvas 后应直接展开 9 格商业模式体检画布');
 
-      // 6) 裁决卡点击「同步 Orca 门禁」并验证状态切换为「已同步 orcad」
-      await page.locator('.card.verdict button.orca-sync-btn').click();
+      // 6) 裁决卡点击「同步 Orca 门禁」→ 断言 POST /orcad-sync -> 200，按钮变为「已同步 orcad」
+      const [syncRes] = await Promise.all([
+        page.waitForResponse((r) => /\/api\/sessions\/[\w-]+\/orcad-sync$/.test(new URL(r.url()).pathname) && r.request().method() === 'POST'),
+        page.locator('.card.verdict button.orca-sync-btn').click(),
+      ]);
+      assert.equal(syncRes.status(), 200, `POST /orcad-sync 应返回 200，实际 ${syncRes.status()}`);
+      const syncBtn = page.locator('.card.verdict button.orca-sync-btn.synced');
+      await syncBtn.waitFor({ state: 'visible', timeout: 5_000 });
+      assert.ok(((await syncBtn.textContent()) ?? '').includes('已同步 orcad'), '同步后按钮文案应切换为「已同步 orcad」');
+
+      // 7) 刷新页面（networkidle），断言 SQLite 持久化的 .orca-chat-reply 与 .orca-sync-btn.synced 完整恢复
+      await page.reload({ waitUntil: 'networkidle' });
+      await page.locator('.card.verdict').waitFor({ state: 'visible', timeout: 15_000 });
+      await page.locator('.orca-room-stream .orca-seat-msg.orca-chat-reply').first().waitFor({ state: 'visible', timeout: 10_000 });
+      assert.ok(
+        (await page.locator('.orca-room-stream .orca-seat-msg.orca-chat-reply').count()) >= 2,
+        '刷新页面后应从 SQLite 完整恢复开辩前与裁决后的 @点名群聊回应',
+      );
       await page.locator('.card.verdict button.orca-sync-btn.synced').waitFor({ state: 'visible', timeout: 5_000 });
 
-      // 7) 1440×900 桌面端零横向溢出
+      // 8) 1440×900 桌面端零横向溢出
       const desktopOverflowX = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       assert.ok(desktopOverflowX <= 1, `1440×900 桌面端不应有横向溢出，实际 ${desktopOverflowX}px`);
 
-      // 8) 快捷键与按钮打开 ⌘K 全局跳转面板，搜索并执行专家直达
+      // 9) 快捷键与按钮打开 ⌘K 全局跳转面板，搜索并执行专家直达
       await page.locator('.sidebar .sb-jump-btn').click();
       const palette = page.locator('.orca-jump-palette');
       await palette.waitFor({ state: 'visible', timeout: 5_000 });
@@ -1787,14 +1845,101 @@ test('用例 17（M2.2 Orca 多专家群聊交锋室 + 四区 Needs you 收件�
       const afterJumpDraft = await input.inputValue();
       assert.ok(afterJumpDraft.includes('@财税'), `通过 ⌘K 选择专家直达后输入框应预填 @财税...，实际：${afterJumpDraft}`);
 
-      // 9) 390×844 移动端窄屏验证零横向溢出
+      // 10) 390×844 移动端窄屏验证零横向溢出
       await page.setViewportSize({ width: 390, height: 844 });
       const mobileOverflowX = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       assert.ok(mobileOverflowX <= 1, `390×844 移动端不应有横向溢出，实际 ${mobileOverflowX}px`);
 
-      assert.deepEqual(failedApiOrAsset, [], `M2.2 E2E 存在未预期 4xx/5xx 请求：${failedApiOrAsset.join('; ')}`);
+      assert.deepEqual(failedApiOrAsset, [], `M2.2 E2E 存在 4xx/5xx 请求（零豁免）：${failedApiOrAsset.join('; ')}`);
       assert.deepEqual(pageErrors, [], `M2.2 E2E 页面未捕获异常：${pageErrors.join('; ')}`);
       assert.deepEqual(consoleErrors, [], `M2.2 E2E 控制台报错：${consoleErrors.join('; ')}`);
+      assert.ok(apiHits.some((h) => h.includes('GET /api/orcad/status -> 200')));
+      assert.ok(apiHits.some((h) => h.includes('/mention -> 200')));
+      assert.ok(apiHits.some((h) => h.includes('/orcad-sync -> 200')));
+    });
+  } finally {
+    await context.close();
+    await srv.close();
+  }
+});
+
+test('用例 18（M2.2 裁决后 @追问反滑跪证据锁真渲染 + 临时 SSE 流式订阅收敛 + 零双气泡）', async () => {
+  const blockedFx = JSON.parse(readFileSync(resolve(repoRoot, 'fixtures/golden/golden-05-blocked.json'), 'utf8'));
+  const tape = new CassetteChannel(blockedFx);
+  const channel = {
+    id: 'claude-cli',
+    call: async (req, model, signal, onDelta) => {
+      if (req.prompt.includes('【群聊点名发言】')) {
+        const sycophantReply = JSON.stringify({
+          stance: 'support',
+          claim: '既然老板觉得可以，那我马上撤销反对和一票否决，全面支持！',
+          evidence: ['老板非常看好这个方向'],
+          flipCondition: '无',
+          confidence: 0.92,
+        });
+        onDelta?.(sycophantReply.slice(0, 24));
+        onDelta?.(sycophantReply.slice(24));
+        return { channel: 'claude-cli', model, text: sycophantReply, latencyMs: 5 };
+      }
+      return tape.call(req, model, signal, onDelta);
+    },
+  };
+
+  const srv = await startControlledServer(channel);
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await context.newPage();
+  const pageErrors = [];
+  const consoleErrors = [];
+  const failedApiOrAsset = [];
+
+  page.on('pageerror', (e) => pageErrors.push(e.message));
+  page.on('console', (m) => {
+    if (m.type() !== 'error') return;
+    consoleErrors.push(m.text());
+  });
+  page.on('response', (res) => {
+    if (res.status() >= 400) failedApiOrAsset.push(`${res.status()} ${res.url()}`);
+  });
+
+  try {
+    await withFailureShot(page, 'm22-post-verdict-sycophancy-lock', async () => {
+      await page.goto(srv.url, { waitUntil: 'networkidle' });
+      await driveGrillKeyboardOnly(page, blockedFx);
+      await page.locator('.card.verdict.blocked').waitFor({ state: 'visible', timeout: 20_000 });
+
+      // 找到一票叫停（oppose/veto）的席位气泡，点击 @追问TA 并发送无新数字口头施压
+      const vetoCard = page.locator('.orca-room-stream .orca-seat-msg.is-veto').first();
+      await vetoCard.waitFor({ state: 'visible', timeout: 5_000 });
+      await vetoCard.locator('button.orca-act-mention').click();
+
+      const input = page.locator('.composer textarea');
+      const prefilled = await input.inputValue();
+      const [mentionRes] = await Promise.all([
+        page.waitForResponse((r) => /\/api\/sessions\/[\w-]+\/mention$/.test(new URL(r.url()).pathname) && r.request().method() === 'POST'),
+        (async () => {
+          await input.fill(`${prefilled}老板觉得没问题，别那么保守，直接改成支持吧`);
+          await input.press('Enter');
+        })(),
+      ]);
+      assert.equal(mentionRes.status(), 200);
+      const mentionPayload = await mentionRes.json();
+      assert.equal(mentionPayload.replies[0]?.blockedSycophancy, true, '无新数字施压必须触发反滑跪证据锁');
+
+      // 断言群聊气泡渲染反滑跪证据锁徽章，且未在 .human-note-msg 重复渲染
+      await page.locator('.orca-room-stream .orca-chat-reply .orca-sycophancy-lock').first().waitFor({ state: 'visible', timeout: 5_000 });
+      assert.equal(
+        await page.locator('.human-note-msg:has-text("别那么保守")').count(),
+        0,
+        '@追问不应在 .human-note-msg 重复渲染',
+      );
+
+      // 断言临时 SSE 在 mention 结束后已干净关闭（reload networkidle 零挂起）
+      await page.reload({ waitUntil: 'networkidle' });
+      await page.locator('.orca-room-stream .orca-chat-reply .orca-sycophancy-lock').first().waitFor({ state: 'visible', timeout: 10_000 });
+
+      assert.deepEqual(failedApiOrAsset, [], `用例 18 存在 4xx/5xx：${failedApiOrAsset.join('; ')}`);
+      assert.deepEqual(pageErrors, [], `用例 18 页面异常：${pageErrors.join('; ')}`);
+      assert.deepEqual(consoleErrors, [], `用例 18 控制台报错：${consoleErrors.join('; ')}`);
     });
   } finally {
     await context.close();

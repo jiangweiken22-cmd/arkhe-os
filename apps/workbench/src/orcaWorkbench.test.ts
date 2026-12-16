@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { SeatSpec, SeatUtterance } from '@arkhe/shared-contracts';
 import type { ChatRoomReplyRecord } from './m18Types.js';
-import type { ProcessItem } from './thread.js';
+import { buildThread, isDeliberationRunEvent, type ProcessItem, type SessionSnapshot } from './thread.js';
 import {
   applyMentionCompletion,
   assembleOrcaGroupStream,
@@ -12,6 +12,7 @@ import {
   detectActiveSlash,
   filterMentionCandidates,
   filterSlashCommands,
+  isDuplicateChatMentionNote,
   parseMentionCommand,
   parseSlashCommand,
 } from './orcaWorkbench.js';
@@ -200,4 +201,145 @@ test('assembleOrcaGroupStream: 正确组装 Round 1/2 席位气泡与 @点名互
   assert.equal(stream.chatTurns[0].replies.length, 2);
   assert.equal(stream.chatTurns[0].replies[1].blockedSycophancy, true);
   assert.equal(stream.totalMessages, 5);
+});
+
+test('Fix 2 回归：grilling(open_inquiry) 开辩前收到 @点名 / orcad.synced / session.grounded 不产生幽灵 ProcessItem 且保留 guide 输入态', () => {
+  const snap: SessionSnapshot = {
+    id: 'sess-pre-run',
+    edition: 'executive',
+    locale: 'zh-CN',
+    mode: 'open_inquiry',
+    idea: '社区 24 小时自助自习室合作方案怎么设计激励？',
+    questions: [],
+    answers: [],
+    stopLossCny: 0,
+    owner: '',
+    state: 'grilling',
+    seats: SAMPLE_SEATS,
+    grill: { clarity: 0.4, nextQuestion: null, blockers: [], blockerCodes: [] },
+  };
+
+  const reply: ChatRoomReplyRecord = {
+    id: 'cr-pre-1',
+    sessionId: 'sess-pre-run',
+    userMessage: '@财税合规官 如果前三个月免租期只给15天，税后现金流会不会断？',
+    author: '你',
+    seatId: 'cpa',
+    seatName: '财税合规官',
+    stance: 'conditional',
+    claim: '免租期缩至 15 天将让前两月固定租金刚性流出，需要备足 3 个月备用金。',
+    evidence: ['装修期叠加租金支出会显著抬高首季现金峰值'],
+    flipCondition: '拿到至少 2 个月免租期或首月预售覆盖租金',
+    model: 'claude-opus-5-5',
+    channel: 'claude-cli',
+    createdAt: 2000,
+  };
+
+  const preRunEvents = [
+    {
+      id: 1,
+      ev: {
+        type: 'guide.turn' as const,
+        turn: {
+          id: 'gt-1',
+          turn: 1,
+          kind: 'venture' as const,
+          topicLabel: '新业务立项',
+          restated: '评估社区自习室激励与免租期现金流',
+          diagnosis: '先核实免租期与获客成本',
+          assumptions: ['客单价稳定'],
+          blindSpots: ['免租期不足'],
+          nextQuestion: {
+            id: 'q1',
+            seatLabel: '财税合规官',
+            question: '物业能给多久免租期？',
+            whyItMatters: '决定现金谷底',
+            quickOptions: ['15天', '1个月', '2个月'],
+          },
+          requiredElements: ['免租期'],
+          filled: [],
+          missing: ['免租期'],
+          skipStreak: 0,
+          selectedSeats: ['ceo' as const, 'cpa' as const],
+          recommendedRoleSummary: 'CEO + 财税',
+          modelUsed: 'claude-opus-5-5',
+          channelUsed: 'claude-cli',
+          liveModel: false,
+          createdAt: 1000,
+        },
+      },
+    },
+    {
+      id: 2,
+      ev: {
+        type: 'human.note' as const,
+        note: { id: 'hn-1', author: '你', text: reply.userMessage, createdAt: 1500 },
+      },
+    },
+    { id: 3, ev: { type: 'seat.chat.start' as const, seat: 'cpa' as const, author: '你' } },
+    { id: 4, ev: { type: 'seat.chat.done' as const, reply } },
+    {
+      id: 5,
+      ev: {
+        type: 'orcad.synced' as const,
+        link: {
+          sessionId: 'sess-pre-run',
+          mode: 'local_ledger' as const,
+          synced: false,
+          runId: 'run-1',
+          taskId: 'task-1',
+          gateId: 'gate-1',
+          gateStatus: 'pending' as const,
+          summary: '待拍板',
+          updatedAt: 2500,
+        },
+      },
+    },
+    { id: 6, ev: { type: 'session.grounded', groundingBrief: { summary: '补充行业数据' } } as any },
+  ];
+
+  for (const rec of preRunEvents) {
+    assert.equal(isDeliberationRunEvent(rec.ev), false, `事件 ${rec.ev.type} 不应被误判为正式交锋运行事件`);
+  }
+  assert.equal(isDeliberationRunEvent({ type: 'state' }), true);
+  assert.equal(isDeliberationRunEvent({ type: 'seat.start' }), true);
+  assert.equal(isDeliberationRunEvent({ type: 'verdict' }), true);
+
+  const thread = buildThread(snap, preRunEvents);
+  assert.equal(
+    thread.items.some((it) => it.kind === 'process'),
+    false,
+    '开辩前注入 guide.turn/human.note/seat.chat.*/orcad.synced/session.grounded 后绝不能生成幽灵 process 项',
+  );
+  assert.deepEqual(thread.composer, { mode: 'guide' }, '开辩前应保持 guide 输入态');
+});
+
+test('Fix 3 回归：isDuplicateChatMentionNote 准确识别原文与脱敏后的 @点名插话，且保留普通中途插话', () => {
+  const replies: ChatRoomReplyRecord[] = [
+    {
+      id: 'cr-dedup-1',
+      sessionId: 'sess-1',
+      userMessage: '@财税合规官 如果前三个月免租期只给15天，投资 50万元 会不会断现金流？',
+      author: '你',
+      seatId: 'cpa',
+      seatName: '财税合规官',
+      stance: 'oppose',
+      claim: '现金流承压',
+      evidence: ['固定租金过高'],
+      flipCondition: '拿到 60 天免租期',
+      model: 'claude-opus-5-5',
+      channel: 'claude-cli',
+      createdAt: 3000,
+    },
+  ];
+
+  // 原文完全一致 → 去重
+  assert.equal(isDuplicateChatMentionNote(replies[0].userMessage, replies), true);
+  // 服务端 redact 把金额替换成 [AMOUNT_1] → 仍能准确识别去重
+  assert.equal(
+    isDuplicateChatMentionNote('@财税合规官 如果前三个月免租期只给15天，投资 [AMOUNT_1] 会不会断现金流？', replies),
+    true,
+  );
+  // 普通 /notes 中途插话（非 chatReplies 内容）→ 保留渲染
+  assert.equal(isDuplicateChatMentionNote('补充说明：首期已经确认 20 个家长报名意向', replies), false);
 });

@@ -786,7 +786,9 @@ export function useWorkbench(): Workbench {
         pushToast(
           res.link.gateStatus === 'pending'
             ? '已同步至本机 orcad 编排底座（待拍板门禁已挂载）'
-            : '已在 orcad 编排底座归档拍板结果',
+            : res.link.gateStatus === 'resolved'
+              ? '已在 orcad 编排底座归档拍板结果'
+              : '已挂载至本机 orcad 编排底座',
         );
         return res.link;
       } catch (e) {
@@ -794,11 +796,15 @@ export function useWorkbench(): Workbench {
         if ((e instanceof ApiError && e.status === 404) || e instanceof TypeError) {
           const fallbackLink: OrcadSessionLink = {
             sessionId: id,
-            orcadThreadId: `local-${id.slice(0, 8)}`,
-            gateStatus: action === 'resolve_gate' ? 'archived' : 'pending',
-            resolution: resolution ?? null,
             mode: 'local_ledger',
-            syncedAt: Date.now(),
+            synced: false,
+            runId: `local-run-${id.slice(0, 8)}`,
+            taskId: `local-task-${id.slice(0, 8)}`,
+            gateId: action === 'resolve_gate' ? null : `local-gate-${id.slice(0, 8)}`,
+            gateStatus: action === 'resolve_gate' ? 'resolved' : 'pending',
+            ...(resolution ? { resolution } : {}),
+            summary: '已写入本地 Orca 门禁台账',
+            updatedAt: Date.now(),
           };
           setLocalOrcadLink(fallbackLink);
           setSnapshot((prev) => (prev ? { ...prev, orcadLink: fallbackLink } : prev));
@@ -828,6 +834,49 @@ export function useWorkbench(): Workbench {
         for (const s of seatsToAsk) next[s] = '';
         return next;
       });
+      // 裁决后主 SSE 已主动 abort 以保证空闲态零挂起；@点名期间临时开启作用域绑定的 SSE 接收流式 delta，并在 finally 立即释放
+      const needTempStream = streamRef.current === null || streamRef.current.signal.aborted;
+      const tempAc = needTempStream ? new AbortController() : null;
+      if (tempAc) {
+        const startAfterId = lastIdRef.current > 0 ? lastIdRef.current : undefined;
+        void streamEvents(id, {
+          signal: tempAc.signal,
+          ...(startAfterId ? { lastEventId: startAfterId } : {}),
+          onEvent: (ev, evId) => {
+            if (currentRef.current !== id || tempAc.signal.aborted) return;
+            if (evId !== null && seenIdsRef.current.has(evId)) return;
+            if (ev.type === 'seat.chat.start') {
+              const s = ev.seat;
+              setChatStreams((prev) => ({ ...prev, [s]: '' }));
+            } else if (ev.type === 'seat.chat.delta') {
+              const s = ev.seat;
+              const chunk = ev.text;
+              setChatStreams((prev) => ({ ...prev, [s]: ((prev[s] ?? '') + chunk).slice(-800) }));
+            } else if (ev.type === 'seat.chat.done') {
+              const rep = ev.reply;
+              setChatStreams((prev) => {
+                if (!(rep.seatId in prev)) return prev;
+                const next = { ...prev };
+                delete next[rep.seatId];
+                return next;
+              });
+              setLocalChatReplies((prev) => (prev.some((x) => x.id === rep.id) ? prev : [...prev, rep]));
+              setSnapshot((prev) => {
+                if (!prev) return prev;
+                const prevReplies = prev.chatReplies ?? [];
+                if (prevReplies.some((x) => x.id === rep.id)) return prev;
+                return { ...prev, chatReplies: [...prevReplies, rep] };
+              });
+            }
+            if (evId !== null) {
+              seenIdsRef.current.add(evId);
+              lastIdRef.current = Math.max(lastIdRef.current, evId);
+            }
+          },
+        }).catch(() => {
+          /* 临时订阅在 finally abort 后静默退出 */
+        });
+      }
       try {
         let replies: ChatRoomReplyRecord[] = [];
         try {
@@ -974,6 +1023,7 @@ export function useWorkbench(): Workbench {
         }
         return true;
       } finally {
+        tempAc?.abort();
         setMentioning(false);
         setChatStreams((prev) => {
           const next = { ...prev };
@@ -991,7 +1041,7 @@ export function useWorkbench(): Workbench {
       if (!text || busyRef.current) return false;
       const id = currentRef.current;
       const mode = thread?.composer.mode;
-      if (id && (mode === 'guide' || mode === 'running' || mode === 'rerun')) {
+      if (id && mode !== undefined && mode !== 'suspended') {
         const parsedMention = parseMentionCommand(text, snapshot?.seats);
         if (parsedMention.isMention) {
           return mentionInChat(text, parsedMention.targetSeats);

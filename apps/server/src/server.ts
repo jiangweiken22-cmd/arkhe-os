@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { spawn } from 'node:child_process';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { extname, join, resolve, sep } from 'node:path';
+import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { AddressInfo } from 'node:net';
 import {
@@ -2177,6 +2177,35 @@ export function openBrowser(url: string) {
   child.unref();
 }
 
+const SERVER_TOKEN_RE = /^[0-9a-f]{64}$/i;
+
+/** 热重启保活令牌：优先环境变量 ARKHE_TOKEN，其次复用已有合法 64 位 hex 文件，否则生成并落盘（0o600）。 */
+export function resolveOrCreateServerToken(
+  tokenPath = '.arkhe/token',
+  envToken: string | undefined = process.env.ARKHE_TOKEN,
+): string {
+  const fromEnv = envToken?.trim();
+  if (fromEnv) {
+    mkdirSync(dirname(tokenPath), { recursive: true, mode: 0o700 });
+    writeFileSync(tokenPath, fromEnv, { mode: 0o600 });
+    return fromEnv;
+  }
+  if (existsSync(tokenPath)) {
+    try {
+      const existing = readFileSync(tokenPath, 'utf8').trim();
+      if (SERVER_TOKEN_RE.test(existing)) {
+        return existing;
+      }
+    } catch {
+      /* 无法读取则重新生成 */
+    }
+  }
+  const fresh = randomBytes(32).toString('hex');
+  mkdirSync(dirname(tokenPath), { recursive: true, mode: 0o700 });
+  writeFileSync(tokenPath, fresh, { mode: 0o600 });
+  return fresh;
+}
+
 /** 入口：`ARKHE_CASSETTE=fixtures/golden/golden-01-go.json` 用录制回放，否则走真实 claude-cli + DSH。 */
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const port = Number(process.env.ARKHE_PORT ?? 8787);
@@ -2194,8 +2223,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     channels.set('gemini-web', new OrcadChannel({ id: 'gemini-web', defaultAgent: 'gemini', defaultModel: 'gemini-4-carbon' }));
     channels.set('minimax-api', new OrcadChannel({ id: 'minimax-api', defaultAgent: 'minimax-code', defaultModel: 'minimax/MiniMax-M4' }));
   }
-  const token = randomBytes(32).toString('hex');
-  writeFileSync('.arkhe/token', token, { mode: 0o600 });
+  const token = resolveOrCreateServerToken('.arkhe/token');
   const defaultStatic = fileURLToPath(new URL('../../workbench/dist', import.meta.url));
   const staticDir = process.env.ARKHE_STATIC_DIR ?? (existsSync(defaultStatic) ? defaultStatic : undefined);
   const orcadClient = process.env.ARKHE_CASSETTE

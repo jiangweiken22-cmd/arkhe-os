@@ -519,7 +519,7 @@ export function Shell({ wb }: { wb: Workbench }) {
                       onClick={() => void wb.syncWithOrcad('sync_gate')}
                     >
                       {wb.orcadLink
-                        ? `已同步门禁（${wb.orcadLink.gateStatus === 'pending' ? '待拍板' : '已归档'}）· 重新同步`
+                        ? `已同步门禁（${wb.orcadLink.gateStatus === 'pending' ? '待拍板' : wb.orcadLink.gateStatus === 'resolved' ? '已归档' : '已挂载'}）· 重新同步`
                         : '同步当前会话至 orcad 门禁 →'}
                     </button>
                   )}
