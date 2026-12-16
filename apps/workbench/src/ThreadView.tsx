@@ -13,7 +13,14 @@ import {
   type SessionMode,
 } from '@arkhe/shared-contracts';
 import type { ProcessItem, StopLossItem, Thread } from './thread';
-import type { ChallengeRecord } from './m18Types';
+import type {
+  ChallengeRecord,
+  ExtendedGuideTurn,
+  ExtendedSessionSnapshot,
+  GroundingBrief,
+  MatchedFramework,
+  ReferenceCase,
+} from './m18Types';
 import { copy } from './shellCopy';
 import { formatCny } from './format';
 import { formatModelBadge } from './m19Helpers';
@@ -33,9 +40,17 @@ import { plainBlockerReason, plainSuspendReason } from './plainCopy';
 export interface ThreadViewProps {
   thread: Thread;
   mode?: SessionMode;
+  snapshot?: ExtendedSessionSnapshot | null;
   runtimeInfo?: RuntimeInfo | null;
   guideStreamText?: string;
   busy?: boolean;
+  grounding?: boolean;
+  localKnowledge?: {
+    frameworks?: MatchedFramework[];
+    cases?: ReferenceCase[];
+    groundingBrief?: GroundingBrief | null;
+  } | null;
+  onGround?(): void;
   seats?: readonly SeatSpec[];
   answersCount?: number;
   audienceDraft?: AudienceDraft | null;
@@ -90,9 +105,13 @@ function activePresetId(seats: readonly SeatSpec[]): string {
 export function ThreadView({
   thread,
   mode = 'business_pitch',
+  snapshot = null,
   runtimeInfo = null,
   guideStreamText = '',
   busy = false,
+  grounding = false,
+  localKnowledge = null,
+  onGround,
   seats = [],
   answersCount = 0,
   audienceDraft = null,
@@ -168,13 +187,17 @@ export function ThreadView({
             return (
               <GuideCard
                 key={item.id}
-                turn={item.turn}
+                turn={item.turn as ExtendedGuideTurn}
+                idea={snapshot?.idea ?? ''}
                 isLatest={item.id === lastGuideId}
                 hasProcess={hasProcess}
                 busy={busy}
+                grounding={grounding}
+                localKnowledge={localKnowledge}
                 isOfflineReplay={isOfflineReplay}
                 onQuickReply={(txt) => onQuickGuideReply?.(txt)}
                 onStartDebate={() => onStartRun?.(true)}
+                onGround={onGround}
                 onExcerpt={onExcerpt}
               />
             );

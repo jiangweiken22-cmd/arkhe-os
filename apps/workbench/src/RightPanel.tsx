@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   CORE_SEATS,
   isCoreSeat,
@@ -23,9 +23,21 @@ import type {
   ExtendedAudiencePanelSummary,
   ExtendedPersonaCard,
   ExtendedSessionSnapshot,
+  GroundingBrief,
   HumanOpinion,
   HumanStance,
+  MatchedFramework,
+  ReferenceCase,
 } from './m18Types';
+import { getRsiStatus, iterateRsi } from './api';
+import {
+  buildBmcNineGrid,
+  computeLocalRsiStatus,
+  deriveSessionKnowledge,
+  normalizeRsiStatus,
+  type BmcNineGridDiagnosis,
+  type NormalizedRsiStatus,
+} from './bmcCanvas';
 import { applyWhatIfCashflow, computeCashflowSummary, formatAxisCny } from './cashflow';
 import { buildClientDecisionMap } from './decisionMap';
 import { copy, regimeName, seatName } from './shellCopy';
@@ -70,6 +82,12 @@ export interface RightPanelProps {
   onThinkingNoteChange?(next: string): void;
   onExcerpt?(label: string, text: string): void;
   onFork?(premise: ForkPremise): void;
+  onSupplement?(promptText: string): void;
+  localKnowledge?: {
+    frameworks?: MatchedFramework[];
+    cases?: ReferenceCase[];
+    groundingBrief?: GroundingBrief | null;
+  } | null;
   humanOpinions?: readonly HumanOpinion[];
   onAddHumanOpinion?(payload: {
     author: string;
@@ -157,6 +175,8 @@ export function RightPanel({
   onThinkingNoteChange,
   onExcerpt,
   onFork,
+  onSupplement,
+  localKnowledge = null,
   humanOpinions = [],
   onAddHumanOpinion,
   onRemoveHumanOpinion,
@@ -192,10 +212,30 @@ export function RightPanel({
     snapshot?.decisionMap && 'root' in snapshot.decisionMap && snapshot.decisionMap.root
       ? snapshot.decisionMap
       : null;
+  const bmc = useMemo(
+    () =>
+      buildBmcNineGrid({
+        idea: idea || snapshot?.idea || '',
+        snapshot,
+        thread,
+        audience,
+        cashflow,
+      }),
+    [idea, snapshot, thread, audience, cashflow],
+  );
+  const knowledge = useMemo(
+    () =>
+      deriveSessionKnowledge({
+        idea: idea || snapshot?.idea || '',
+        snapshot,
+        localOverride: localKnowledge,
+      }),
+    [idea, snapshot, localKnowledge],
+  );
   const tabCount = (tab: RightPanelTab): number | null => {
     if (tab === 'seats') return seats.length || null;
     if (tab === 'notes') return thinkingNote.trim() ? thinkingNote.trim().split('\n').filter(Boolean).length : null;
-    if (tab === 'map') return snapshot?.canvas?.cells.length ?? null;
+    if (tab === 'map') return bmc.cells.length;
     return null;
   };
 
@@ -289,10 +329,11 @@ export function RightPanel({
           <DecisionMapTab
             mapData={mapData}
             serverMap={serverDecisionMap}
-            canvas={snapshot?.canvas ?? null}
+            bmc={bmc}
             humanOpinions={humanOpinions}
             onOpenSeat={onOpenSeat}
             onFork={onFork}
+            onSupplement={onSupplement}
             onExcerpt={onExcerpt}
             onAddHumanOpinion={onAddHumanOpinion ?? (async () => false)}
             onRemoveHumanOpinion={onRemoveHumanOpinion ?? (() => {})}
@@ -302,7 +343,8 @@ export function RightPanel({
             idea={idea || snapshot?.idea || ''}
             note={thinkingNote}
             onChange={(next) => onThinkingNoteChange?.(next)}
-            canvas={snapshot?.canvas ?? null}
+            bmc={bmc}
+            knowledge={knowledge}
             hasVerdict={verdict !== null}
             onExportFull={onExport}
             exporting={exporting}
@@ -320,6 +362,9 @@ export function RightPanel({
           <AuditTab
             item={verdict}
             process={process}
+            thread={thread}
+            snapshot={snapshot}
+            bmc={bmc}
             seats={seats}
             rebuttals={snapshot?.rebuttals ?? verdict.audit.rebuttals ?? []}
             onExport={onExport}
@@ -1212,6 +1257,9 @@ function PriceCurveMiniCard({
 function AuditTab({
   item,
   process,
+  thread,
+  snapshot,
+  bmc,
   seats,
   rebuttals = [],
   onExport,
@@ -1219,6 +1267,9 @@ function AuditTab({
 }: {
   item: VerdictItem;
   process: ProcessItem | null;
+  thread: Thread | null;
+  snapshot: ExtendedSessionSnapshot | null;
+  bmc: BmcNineGridDiagnosis;
   seats: readonly SeatSpec[];
   rebuttals?: readonly SeatRebuttalRecord<SeatId>[];
   onExport(): void;
@@ -1285,6 +1336,9 @@ function AuditTab({
         </Row>
       </dl>
 
+      {/* M2.1 RSI 自迭代与 5 维质量体检面板 */}
+      <RsiAuditPanel snapshot={snapshot} thread={thread} bmc={bmc} />
+
       <h3 className="h">{copy.drawer.seatTable}</h3>
       <table className="audit-table">
         <thead>
@@ -1348,5 +1402,134 @@ function AuditTab({
         <p className="snap">{copy.drawer.snapshot(order.snapshotHash.slice(0, 12))}</p>
       </details>
     </>
+  );
+}
+
+function RsiAuditPanel({
+  snapshot,
+  thread,
+  bmc,
+}: {
+  snapshot: ExtendedSessionSnapshot | null;
+  thread: Thread | null;
+  bmc: BmcNineGridDiagnosis;
+}) {
+  const localBaseline = useMemo(
+    () => computeLocalRsiStatus({ snapshot, thread, bmc }),
+    [snapshot, thread, bmc],
+  );
+  const [serverStatus, setServerStatus] = useState<NormalizedRsiStatus | null>(null);
+  const [running, setRunning] = useState(false);
+  const [feedback, setFeedback] = useState<string | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    void getRsiStatus()
+      .then((res) => {
+        if (!alive) return;
+        setServerStatus(normalizeRsiStatus(res, localBaseline));
+      })
+      .catch(() => {
+        // 离线或后端 /api/rsi/status 尚未挂载（404）时优雅使用本地实时 5 维质量体检
+        if (alive) setServerStatus(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [snapshot?.id, localBaseline]);
+
+  const active = serverStatus ?? localBaseline;
+
+  const handleRunIterate = async () => {
+    if (running) return;
+    setRunning(true);
+    setFeedback(null);
+    try {
+      const res = await iterateRsi(snapshot?.id ? { sessionId: snapshot.id } : {});
+      const normalized = normalizeRsiStatus(res, localBaseline);
+      setServerStatus(normalized);
+      setFeedback(
+        res.message
+          || (res.promotedCount && res.promotedCount > 0
+            ? `留出集校验通过，已晋升 ${res.promotedCount} 条演进规则`
+            : 'RSI 自迭代校验完成，状态已刷新'),
+      );
+    } catch {
+      const recomputed = computeLocalRsiStatus({ snapshot, thread, bmc, now: Date.now() });
+      setServerStatus(recomputed);
+      setFeedback('已完成本机会话 5 维质量复检（后端自迭代接口暂未挂载）');
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  return (
+    <section className="rsi-panel" aria-label="RSI 自迭代与质量体检">
+      <div className="rsi-head">
+        <div>
+          <h3 className="h" style={{ margin: 0 }}>RSI 自迭代与质量体检</h3>
+          <span className="meta">
+            {active.source === 'server' ? '已连接自迭代引擎' : '本机会话实时核算'}
+            {active.version ? ` · ${active.version}` : ''}
+          </span>
+        </div>
+        <button
+          type="button"
+          className="btn ghost rp-btn-sm"
+          disabled={running}
+          onClick={() => void handleRunIterate()}
+        >
+          {running && <span className="spin" />}
+          {running ? '校验中…' : '运行 RSI 自迭代校验'}
+        </button>
+      </div>
+
+      {/* 留出集（Holdout）回归门禁状态 */}
+      <div className={`rsi-holdout ${active.holdoutGate.passed ? 'pass' : 'warn'}`}>
+        <div className="rsi-holdout-top">
+          <b>留出集回归门禁：{active.holdoutGate.passed ? '通过' : '待补强'}</b>
+          {active.holdoutGate.passRatePct !== undefined && (
+            <span className="num">{Math.round(active.holdoutGate.passRatePct)}%</span>
+          )}
+        </div>
+        {active.holdoutGate.summary && <div className="rsi-holdout-desc">{active.holdoutGate.summary}</div>}
+      </div>
+
+      {feedback && <div className="rsi-msg" role="status">{feedback}</div>}
+
+      {/* 5 维质量指标 */}
+      <div className="rsi-dim-list">
+        {active.dimensions.map((dim) => (
+          <div className="rsi-dim-row" key={dim.id}>
+            <div className="rsi-dim-top">
+              <span className="rsi-dim-label">{dim.label}</span>
+              <span className={`rsi-dim-pct num st-${dim.status}`}>{Math.round(dim.score)}%</span>
+            </div>
+            <div className="rsi-bar-track" aria-hidden="true">
+              <div className={`rsi-bar-fill st-${dim.status}`} style={{ width: `${Math.max(4, Math.min(100, dim.score))}%` }} />
+            </div>
+            <div className="rsi-dim-detail">{dim.detail}</div>
+          </div>
+        ))}
+      </div>
+
+      {/* 最近晋升的知识与规则演进条目 */}
+      {active.evolutions.length > 0 && (
+        <div className="rsi-evo-sec">
+          <div className="rsi-evo-head">最近晋升的知识与规则演进</div>
+          <div className="rsi-evo-list">
+            {active.evolutions.slice(0, 4).map((evo, idx) => (
+              <div className="rsi-evo-item" key={evo.id ?? idx}>
+                <div className="rsi-evo-top">
+                  <b>{evo.title ?? `演进规则 ${idx + 1}`}</b>
+                  {evo.targetModule && <span className="guide-k-tag">{evo.targetModule}</span>}
+                </div>
+                <div className="rsi-evo-summary">{evo.summary}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </section>
   );
 }

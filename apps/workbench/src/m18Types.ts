@@ -164,9 +164,101 @@ export interface ExtendedAudiencePanelSummary extends Omit<AudiencePanelSummary,
   progress?: AudienceProgressInfo | null;
 }
 
+export interface MatchedFramework {
+  id?: string;
+  name: string;
+  domain?: string;
+  summary?: string;
+  redline?: string;
+  formula?: string;
+  keyMetric?: string;
+  source?: string;
+}
+
+export interface ReferenceCase {
+  id?: string;
+  title: string;
+  company?: string;
+  outcome?: 'positive' | 'negative' | 'mixed' | string;
+  lesson: string;
+  summary?: string;
+  metrics?: string;
+  url?: string;
+  source?: string;
+}
+
+export interface GroundingEvidenceItem {
+  id?: string;
+  title: string;
+  snippet?: string;
+  summary?: string;
+  url?: string;
+  source?: string;
+  sourceType?: 'live_web' | 'benchmark_corpus' | 'web' | 'corpus' | 'public_report' | string;
+  publishedAt?: string;
+  credibility?: 'high' | 'medium' | 'low';
+}
+
+export interface GroundingBrief {
+  updatedAt?: number;
+  query?: string;
+  summary?: string;
+  mode?: 'live_web' | 'benchmark_corpus' | 'mixed' | string;
+  items?: GroundingEvidenceItem[];
+  evidence?: GroundingEvidenceItem[];
+  sources?: GroundingEvidenceItem[];
+}
+
+export interface ExtendedGuideTurn extends GuideTurn {
+  matchedFrameworks?: MatchedFramework[];
+  referenceCases?: ReferenceCase[];
+  groundingBrief?: GroundingBrief | null;
+}
+
+export interface RsiQualityMetric {
+  id: string;
+  label: string;
+  score: number; // 0-100 百分比
+  detail: string;
+  status: 'good' | 'warn' | 'risk';
+}
+
+export interface RsiEvolutionItem {
+  id?: string;
+  patchId?: string;
+  at?: number;
+  title?: string;
+  summary: string;
+  targetModule?: string;
+  sourceLoop?: string;
+  status?: string;
+  promoted?: boolean;
+}
+
+export interface RsiHoldoutGate {
+  passed: boolean;
+  passRatePct?: number;
+  totalCases?: number;
+  passedCases?: number;
+  lastRunAt?: number;
+  summary?: string;
+}
+
+export interface RsiStatusResponse {
+  holdoutGate?: RsiHoldoutGate;
+  dimensions?: RsiQualityMetric[];
+  metrics?: Record<string, number>;
+  recentPromotions?: RsiEvolutionItem[];
+  evolutions?: RsiEvolutionItem[];
+  history?: RsiEvolutionItem[];
+  version?: string;
+  updatedAt?: number;
+  source?: 'server' | 'local';
+}
+
 export interface ExtendedSessionSnapshot extends SessionSnapshot {
   mode?: SessionMode;
-  guide?: GuideTurn[];
+  guide?: ExtendedGuideTurn[];
   parentId?: string;
   premise?: ForkPremise;
   humanNotes?: MidRunNote[];
@@ -175,10 +267,16 @@ export interface ExtendedSessionSnapshot extends SessionSnapshot {
   decisionMap?: SharedDecisionMap | DecisionMapData | null;
   humanOpinions?: Array<HumanOpinion | SharedHumanOpinion>;
   rebuttals?: SeatRebuttalRecord<SeatId>[];
+  premiseGaps?: string[];
+  matchedFrameworks?: MatchedFramework[];
+  referenceCases?: ReferenceCase[];
+  groundingBrief?: GroundingBrief | null;
   capabilities?: {
     challenge?: boolean;
     humanOpinions?: boolean;
     distillPersona?: boolean;
+    grounding?: boolean;
+    rsi?: boolean;
   };
 }
 

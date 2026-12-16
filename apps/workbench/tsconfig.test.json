@@ -24,6 +24,8 @@
     "src/decisionMap.test.ts",
     "src/challenge.ts",
     "src/m19Helpers.ts",
-    "src/m19Helpers.test.ts"
+    "src/m19Helpers.test.ts",
+    "src/bmcCanvas.ts",
+    "src/bmcCanvas.test.ts"
   ]
 }
