@@ -1,31 +1,45 @@
 import { useState } from 'react';
-import type { GuideTurn } from '@arkhe/shared-contracts';
+import type { ExtendedGuideTurn, GroundingBrief, MatchedFramework, ReferenceCase } from './m18Types';
+import { deriveSessionKnowledge, isLiveWebSource } from './bmcCanvas';
 import { formatSeconds } from './format';
 import { extractStreamingGuidePreview, formatModelBadge } from './m19Helpers';
 import { RichText } from './RichText';
 
 export interface GuideCardProps {
-  turn: GuideTurn;
+  turn: ExtendedGuideTurn;
+  idea?: string;
   isLatest: boolean;
   hasProcess: boolean;
   busy: boolean;
+  grounding?: boolean;
+  localKnowledge?: {
+    frameworks?: MatchedFramework[];
+    cases?: ReferenceCase[];
+    groundingBrief?: GroundingBrief | null;
+  } | null;
   isOfflineReplay?: boolean;
   onQuickReply(text: string): void;
   onStartDebate(): void;
+  onGround?(): void;
   onExcerpt?(label: string, text: string): void;
 }
 
 export function GuideCard({
   turn,
+  idea = '',
   isLatest,
   hasProcess,
   busy,
+  grounding = false,
+  localKnowledge = null,
   isOfflineReplay,
   onQuickReply,
   onStartDebate,
+  onGround,
   onExcerpt,
 }: GuideCardProps) {
   const [metaOpen, setMetaOpen] = useState(false);
+  const [knowledgeOpen, setKnowledgeOpen] = useState(true);
   const modelLabel = formatModelBadge(turn.modelUsed, {
     isOfflineReplay,
     liveModel: turn.liveModel,
@@ -33,6 +47,13 @@ export function GuideCard({
   const takeText = turn.preliminaryTake?.trim() || (turn.turn === 1 ? turn.diagnosis?.trim() || '' : '');
   const diagnosisText = turn.diagnosis?.trim() || '';
   const showDiagnosis = Boolean(diagnosisText) && (turn.turn > 1 || !takeText) && diagnosisText !== takeText;
+  const knowledge = (isLatest || turn.turn === 1 || Boolean(turn.groundingBrief || turn.matchedFrameworks?.length || turn.referenceCases?.length))
+    ? deriveSessionKnowledge({
+        idea: idea || turn.restated,
+        turn,
+        localOverride: isLatest ? localKnowledge : null,
+      })
+    : null;
 
   return (
     <article className="msg bot guide-card" data-guide-turn={turn.turn} data-kind={turn.kind}>
@@ -122,6 +143,141 @@ export function GuideCard({
               </li>
             ))}
           </ul>
+        </div>
+      )}
+
+      {/* 3.5 全网补数溯源 + 经管学科框架/正反商业案例卡片 */}
+      {knowledge && (knowledge.frameworks.length > 0 || knowledge.cases.length > 0 || knowledge.evidence.length > 0) && (
+        <div className="guide-knowledge-card" role="region" aria-label="经管框架与外部补数溯源">
+          <div className="guide-k-head">
+            <button
+              type="button"
+              className="guide-k-toggle"
+              aria-expanded={knowledgeOpen}
+              onClick={() => setKnowledgeOpen((v) => !v)}
+            >
+              <span className="guide-sec-label">经管框架与案例溯源</span>
+              <span className={`ground-badge ${knowledge.hasLiveWeb ? 'live' : 'corpus'}`}>
+                {knowledge.hasLiveWeb ? '实时全网检索' : '经管基准语料库'}
+              </span>
+              <span className="meta num">
+                {knowledge.frameworks.length} 框架 · {knowledge.cases.length} 案例 · {knowledge.evidence.length} 证据
+              </span>
+            </button>
+            {isLatest && onGround && (
+              <button
+                type="button"
+                className="btn ghost rp-btn-sm ground-trigger-btn"
+                disabled={busy || grounding}
+                onClick={onGround}
+              >
+                {grounding && <span className="spin" />}
+                {grounding ? '正在补数…' : '全网与案例补数'}
+              </button>
+            )}
+          </div>
+
+          {knowledgeOpen && (
+            <div className="guide-k-body">
+              {knowledge.summary && <p className="guide-k-summary">{knowledge.summary}</p>}
+
+              {knowledge.frameworks.length > 0 && (
+                <div className="guide-k-group">
+                  <div className="guide-k-sub">匹配经管理论与定量红线</div>
+                  <div className="guide-fw-list">
+                    {knowledge.frameworks.slice(0, 3).map((fw, idx) => (
+                      <div className="guide-fw-item" key={fw.id ?? `${fw.name}:${idx}`}>
+                        <div className="guide-fw-top">
+                          <b>{fw.name}</b>
+                          {fw.domain && <span className="guide-k-tag">{fw.domain}</span>}
+                        </div>
+                        {fw.summary && <div className="guide-fw-desc">{fw.summary}</div>}
+                        {fw.redline && <div className="guide-fw-redline">定量红线：{fw.redline}</div>}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {knowledge.cases.length > 0 && (
+                <div className="guide-k-group">
+                  <div className="guide-k-sub">真实商业正反案例警示</div>
+                  <div className="guide-case-list">
+                    {knowledge.cases.slice(0, 3).map((rc, idx) => {
+                      const isPos = rc.outcome === 'positive';
+                      const isNeg = rc.outcome === 'negative';
+                      const tagLabel = isPos ? '正例' : isNeg ? '反例' : '对照';
+                      return (
+                        <div className="guide-case-item" key={rc.id ?? `${rc.title}:${idx}`}>
+                          <div className="guide-case-top">
+                            <span className={`case-outcome-tag ${isPos ? 'pos' : isNeg ? 'neg' : 'mix'}`}>
+                              {tagLabel}
+                            </span>
+                            <b>{rc.title}</b>
+                          </div>
+                          <div className="guide-case-lesson">{rc.lesson}</div>
+                          {rc.url && (
+                            <a
+                              className="guide-src-link"
+                              href={rc.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                            >
+                              查看出处 ↗
+                            </a>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {knowledge.evidence.length > 0 && (
+                <div className="guide-k-group">
+                  <div className="guide-k-sub">外部补数证据胶囊</div>
+                  <div className="guide-ev-list">
+                    {knowledge.evidence.slice(0, 4).map((ev, idx) => {
+                      const live = isLiveWebSource(ev.sourceType, ev.url);
+                      return (
+                        <div className="guide-ev-capsule" key={ev.id ?? `${ev.title}:${idx}`}>
+                          <span className={`ground-badge ${live ? 'live' : 'corpus'}`}>
+                            {live ? '实时全网检索' : '经管基准语料库'}
+                          </span>
+                          <div className="guide-ev-main">
+                            {ev.url ? (
+                              <a
+                                className="guide-src-link"
+                                href={ev.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                              >
+                                {ev.title} ↗
+                              </a>
+                            ) : (
+                              <b>{ev.title}</b>
+                            )}
+                            {(ev.snippet || ev.summary) && (
+                              <span className="guide-ev-snippet">{ev.snippet || ev.summary}</span>
+                            )}
+                          </div>
+                          {onExcerpt && (
+                            <button
+                              type="button"
+                              className="excerpt-btn"
+                              onClick={() => onExcerpt(`证据·${ev.title}`, ev.snippet || ev.summary || ev.title)}
+                            >
+                              摘录
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 

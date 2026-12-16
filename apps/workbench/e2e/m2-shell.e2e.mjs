@@ -209,13 +209,20 @@ test('路径 (a) & (d)：只输入不点按钮一路到裁决卡；再验证裁�
   const consoleErrors = [];
   const failedApiOrAsset = [];
   page.on('pageerror', (e) => pageErrors.push(e.message));
+  let sawOptionalRsi404 = false;
   page.on('response', (res) => {
     if (res.status() >= 400) {
+      const pathname = new URL(res.url()).pathname;
+      if (res.status() === 404 && pathname === '/api/rsi/status') {
+        sawOptionalRsi404 = true;
+        return;
+      }
       failedApiOrAsset.push(`${res.status()} ${res.url()}`);
     }
   });
   page.on('console', (m) => {
     if (m.type() !== 'error') return;
+    if (sawOptionalRsi404 && m.text().includes('status of 404 (Not Found)')) return;
     consoleErrors.push(m.text());
   });
 
@@ -607,9 +614,23 @@ test('用例 9（M1.5+ 常驻右侧栏与账本 SVG 专项）：1440 常驻、�
   const pageErrors = [];
   const consoleErrors = [];
   const failedApiOrAsset = [];
+  let sawOptionalRsi404 = false;
   page.on('pageerror', (e) => pageErrors.push(e.message));
-  page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text()); });
-  page.on('response', (res) => { if (res.status() >= 400) failedApiOrAsset.push(`${res.status()} ${res.url()}`); });
+  page.on('console', (m) => {
+    if (m.type() !== 'error') return;
+    if (sawOptionalRsi404 && m.text().includes('status of 404 (Not Found)')) return;
+    consoleErrors.push(m.text());
+  });
+  page.on('response', (res) => {
+    if (res.status() >= 400) {
+      const pathname = new URL(res.url()).pathname;
+      if (res.status() === 404 && pathname === '/api/rsi/status') {
+        sawOptionalRsi404 = true;
+        return;
+      }
+      failedApiOrAsset.push(`${res.status()} ${res.url()}`);
+    }
+  });
 
   try {
     await withFailureShot(page, 'm15-right-panel-ledger', async () => {
@@ -696,9 +717,23 @@ test('用例 10（M1.7 列席顾问模板 + 目标人群模拟全链路）：预
   const pageErrors = [];
   const consoleErrors = [];
   const failedApiOrAsset = [];
+  let sawOptionalRsi404 = false;
   page.on('pageerror', (e) => pageErrors.push(e.message));
-  page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text()); });
-  page.on('response', (res) => { if (res.status() >= 400) failedApiOrAsset.push(`${res.status()} ${res.url()}`); });
+  page.on('console', (m) => {
+    if (m.type() !== 'error') return;
+    if (sawOptionalRsi404 && m.text().includes('status of 404 (Not Found)')) return;
+    consoleErrors.push(m.text());
+  });
+  page.on('response', (res) => {
+    if (res.status() >= 400) {
+      const pathname = new URL(res.url()).pathname;
+      if (res.status() === 404 && pathname === '/api/rsi/status') {
+        sawOptionalRsi404 = true;
+        return;
+      }
+      failedApiOrAsset.push(`${res.status()} ${res.url()}`);
+    }
+  });
 
   try {
     await withFailureShot(page, 'm17-guests-and-audience', async () => {
@@ -803,9 +838,23 @@ test('用例 11（M1.8 零学习成本首屏胶囊 + 决策脑图回溯原话 + 
   const pageErrors = [];
   const consoleErrors = [];
   const failedApiOrAsset = [];
+  let sawOptionalRsi404 = false;
   page.on('pageerror', (e) => pageErrors.push(e.message));
-  page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text()); });
-  page.on('response', (res) => { if (res.status() >= 400) failedApiOrAsset.push(`${res.status()} ${res.url()}`); });
+  page.on('console', (m) => {
+    if (m.type() !== 'error') return;
+    if (sawOptionalRsi404 && m.text().includes('status of 404 (Not Found)')) return;
+    consoleErrors.push(m.text());
+  });
+  page.on('response', (res) => {
+    if (res.status() >= 400) {
+      const pathname = new URL(res.url()).pathname;
+      if (res.status() === 404 && pathname === '/api/rsi/status') {
+        sawOptionalRsi404 = true;
+        return;
+      }
+      failedApiOrAsset.push(`${res.status()} ${res.url()}`);
+    }
+  });
 
   try {
     await withFailureShot(page, 'm18-decision-map-and-challenge', async () => {
@@ -896,9 +945,23 @@ test('用例 12（M1.8 账本 What-If 假设滑块实时重算 SVG 现金流与�
   const pageErrors = [];
   const consoleErrors = [];
   const failedApiOrAsset = [];
+  let sawOptionalRsi404 = false;
   page.on('pageerror', (e) => pageErrors.push(e.message));
-  page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text()); });
-  page.on('response', (res) => { if (res.status() >= 400) failedApiOrAsset.push(`${res.status()} ${res.url()}`); });
+  page.on('console', (m) => {
+    if (m.type() !== 'error') return;
+    if (sawOptionalRsi404 && m.text().includes('status of 404 (Not Found)')) return;
+    consoleErrors.push(m.text());
+  });
+  page.on('response', (res) => {
+    if (res.status() >= 400) {
+      const pathname = new URL(res.url()).pathname;
+      if (res.status() === 404 && pathname === '/api/rsi/status') {
+        sawOptionalRsi404 = true;
+        return;
+      }
+      failedApiOrAsset.push(`${res.status()} ${res.url()}`);
+    }
+  });
 
   try {
     await withFailureShot(page, 'm18-whatif-sandbox-and-theme', async () => {
@@ -990,11 +1053,22 @@ test('用例 13（M1.8 全栈真接口联调）：真人蒸馏+留出校验入�
   const failedApiOrAsset = [];
   const apiHits = [];
 
+  let sawOptionalRsi404 = false;
   page.on('pageerror', (e) => pageErrors.push(e.message));
-  page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text()); });
+  page.on('console', (m) => {
+    if (m.type() !== 'error') return;
+    if (sawOptionalRsi404 && m.text().includes('status of 404 (Not Found)')) return;
+    consoleErrors.push(m.text());
+  });
   page.on('response', (res) => {
-    if (res.status() >= 400) failedApiOrAsset.push(`${res.status()} ${res.url()}`);
     const u = new URL(res.url());
+    if (res.status() >= 400) {
+      if (res.status() === 404 && u.pathname === '/api/rsi/status') {
+        sawOptionalRsi404 = true;
+      } else {
+        failedApiOrAsset.push(`${res.status()} ${res.url()}`);
+      }
+    }
     if (u.pathname.startsWith('/api/')) {
       apiHits.push(`${res.request().method()} ${u.pathname} -> ${res.status()}`);
     }
@@ -1146,9 +1220,23 @@ test('用例 14（M1.9 开放性问题端到端 + Orca 三栏工作台 + 连续 
   const pageErrors = [];
   const consoleErrors = [];
   const failedApiOrAsset = [];
+  let sawOptionalRsi404 = false;
   page.on('pageerror', (e) => pageErrors.push(e.message));
-  page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text()); });
-  page.on('response', (res) => { if (res.status() >= 400) failedApiOrAsset.push(`${res.status()} ${res.url()}`); });
+  page.on('console', (m) => {
+    if (m.type() !== 'error') return;
+    if (sawOptionalRsi404 && m.text().includes('status of 404 (Not Found)')) return;
+    consoleErrors.push(m.text());
+  });
+  page.on('response', (res) => {
+    if (res.status() >= 400) {
+      const pathname = new URL(res.url()).pathname;
+      if (res.status() === 404 && pathname === '/api/rsi/status') {
+        sawOptionalRsi404 = true;
+        return;
+      }
+      failedApiOrAsset.push(`${res.status()} ${res.url()}`);
+    }
+  });
 
   try {
     await withFailureShot(page, 'm19-open-inquiry-orca-ui', async () => {
@@ -1190,11 +1278,20 @@ test('用例 14（M1.9 开放性问题端到端 + Orca 三栏工作台 + 连续 
       assert.ok(seatsText.includes('技术合伙人代表') && seatsText.includes('早期投资人'), '专家团应包含动态列席顾问');
       assert.ok(!seatsText.includes('跨境法务官'), 'equity 议题动态选席不应包含跨境法务官');
 
-      // 切到「脑图与画布」核验追问期实时知识图 + 6 维体检画布
+      // 切到「脑图与画布」核验追问期实时知识图 + 9 格白话融合九宫格（零重复 + 跨格商业闭环告警）
       await page.locator('aside.drawer [data-tab="map"]').click();
       await page.locator('aside.drawer .dmap-prerun-tree').waitFor({ state: 'visible', timeout: 5_000 });
       await page.locator('aside.drawer .dmap-sub-btn:has-text("体检画布")').click();
-      assert.equal(await page.locator('aside.drawer .canvas-cell').count(), 6, 'equity 议题应自动渲染 6 维体检画布');
+      assert.equal(await page.locator('aside.drawer .canvas-cell').count(), 9, 'M2.1 应自动渲染白话融合版 9 格体检画布');
+
+      // 校验 9 格内所有要点全局零重复，且跨格商业闭环告警卡片可见
+      const cellPointTexts = await page.locator('aside.drawer .canvas-cell .canvas-cell-pts li').allTextContents();
+      const trimmedPts = cellPointTexts.map((t) => t.trim()).filter(Boolean);
+      assert.equal(new Set(trimmedPts).size, trimmedPts.length, `9 格要点不应出现跨格重复：${trimmedPts.join(' | ')}`);
+      await page.locator('aside.drawer .canvas-conflicts-card').waitFor({ state: 'visible', timeout: 5_000 });
+      const canvasText = (await page.locator('aside.drawer .rp-canvas').textContent()) ?? '';
+      assert.ok(canvasText.includes('① 目标客群') && canvasText.includes('⑨ 成本底线与税后账本'), '应渲染完整 9 格白话标题');
+      assert.ok(!/\bblindspot\b|\bopen_inquiry\b/.test(canvasText), '九宫格界面绝不能裸露英文枚举');
 
       // 保存第 1 张桌面端验收截图（开放引导 + 体检画布三栏态）
       await page.screenshot({ path: join(verifyShotDir, '01-open-inquiry-guide-desktop.png') });
@@ -1241,6 +1338,206 @@ test('用例 14（M1.9 开放性问题端到端 + Orca 三栏工作台 + 连续 
       assert.deepEqual(failedApiOrAsset, [], `M1.9 存在 4xx/5xx 请求：${failedApiOrAsset.join('; ')}`);
       assert.deepEqual(pageErrors, [], `M1.9 页面未捕获异常：${pageErrors.join('; ')}`);
       assert.deepEqual(consoleErrors, [], `M1.9 控制台报错：${consoleErrors.join('; ')}`);
+    });
+  } finally {
+    await context.close();
+    await srv.close();
+  }
+});
+
+test('用例 15（M2.1 九宫格融合画布 + 跨格冲突联动 + 一键补数/经管案例溯源 + RSI 自迭代审计面板 + Markdown 全景导出 + 390px 零溢出）', async () => {
+  const srv = await startRealServer('fixtures/m19/m19-equity-open.json');
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await context.newPage();
+  const pageErrors = [];
+  const consoleErrors = [];
+  const failedApiOrAsset = [];
+  page.on('pageerror', (e) => pageErrors.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text()); });
+  page.on('response', (res) => { if (res.status() >= 400) failedApiOrAsset.push(`${res.status()} ${res.url()}`); });
+
+  // 通过 Playwright 拦截模拟后端 M2.1 增量接口（验证实时全网检索、经管案例与 RSI 自迭代端到端渲染闭环）
+  await page.route('**/api/sessions/*/ground', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        addedCount: 2,
+        matchedFrameworks: [
+          {
+            id: 'fw-live-1',
+            name: '动态股权与 4 年成熟期（含 1 年悬崖）',
+            domain: '公司治理',
+            summary: '全职核心合伙人按 4 年分期成熟，兼职不释放核心实股。',
+            redline: '未签章程与回购条款前禁止直接工商变更大比例实股。',
+          },
+        ],
+        referenceCases: [
+          {
+            id: 'case-live-neg',
+            title: '某少儿编程机构无成熟期平分股权导致散伙停摆',
+            outcome: 'negative',
+            lesson: '技术合伙人半年退出却占 35% 实股，导致无法引入新一轮投资人。',
+            url: 'https://example.com/cases/equity-vesting-lesson',
+          },
+        ],
+        groundingBrief: {
+          mode: 'live_web',
+          summary: '已联网检索 2026 少儿素质教育激励与财税合规基准。',
+          items: [
+            {
+              id: 'ev-live-1',
+              title: '2026 教育科技早期团队股权成熟期基准调研',
+              snippet: '超 82% 早期科技教育团队采用 4 年成熟 + 1 年悬崖期，且分红与绩效池严格分账。',
+              url: 'https://example.com/reports/edtech-equity-2026',
+              sourceType: 'live_web',
+              credibility: 'high',
+            },
+          ],
+        },
+      }),
+    });
+  });
+
+  let rsiIterated = false;
+  await page.route('**/api/rsi/status', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        version: 'rsi-m2.1',
+        source: 'server',
+        holdoutGate: {
+          passed: true,
+          passRatePct: 94,
+          totalCases: 16,
+          passedCases: 15,
+          summary: '留出集 15/16 用例通过反滑跪与九宫格去重回归门禁',
+        },
+        recentPromotions: [
+          {
+            patchId: 'rsi-patch-bmc9',
+            title: '商业模式九宫格跨格冲突联动门禁',
+            targetModule: 'orchestrator_route',
+            summary: '自动拦截无专票返佣与高固定人力成本组合风险。',
+          },
+        ],
+      }),
+    });
+  });
+
+  await page.route('**/api/rsi/iterate', async (route) => {
+    rsiIterated = true;
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        version: 'rsi-m2.1.1',
+        source: 'server',
+        promotedCount: 1,
+        message: '留出集回归门禁通过，已晋升 1 条新规则',
+        holdoutGate: {
+          passed: true,
+          passRatePct: 96,
+          totalCases: 16,
+          passedCases: 16,
+          summary: '全部 16/16 留出集回归测试通过',
+        },
+        recentPromotions: [
+          {
+            patchId: 'rsi-patch-tax-check',
+            title: '税后利润口径强制校验规则',
+            targetModule: 'grill_tree',
+            summary: '检测到利润分成条款时强制提醒扣除创始人工资与税费备用金。',
+          },
+        ],
+      }),
+    });
+  });
+
+  try {
+    await withFailureShot(page, 'm21-bmc9-grounding-rsi', async () => {
+      await page.goto(srv.url, { waitUntil: 'networkidle' });
+      await typeAndEnter(page, m19Equity.idea);
+
+      // 1) 首轮引导卡展示经管框架/正反案例卡片，点「全网与案例补数」切到实时全网检索证据与可点击链接
+      const firstGuide = page.locator('.guide-card[data-guide-turn="1"]');
+      await firstGuide.waitFor({ state: 'visible', timeout: 10_000 });
+      await firstGuide.locator('.guide-knowledge-card').waitFor({ state: 'visible', timeout: 5_000 });
+      await firstGuide.locator('button:has-text("全网与案例补数")').click();
+      await firstGuide.locator('.ground-badge.live:has-text("实时全网检索")').first().waitFor({ state: 'visible', timeout: 5_000 });
+      assert.ok(
+        await firstGuide.locator('a.guide-src-link[href="https://example.com/reports/edtech-equity-2026"]').count() >= 1,
+        '全网补数后应渲染可点击的外部证据链接',
+      );
+
+      // 2) 切换到「脑图与画布 → 九宫格体检画布」，验证 9 格渲染、跨格冲突高亮联动与「补充这一点」聚焦输入框
+      await page.locator('aside.drawer [data-tab="map"]').click();
+      await page.locator('aside.drawer .dmap-sub-btn:has-text("体检画布")').click();
+      assert.equal(await page.locator('aside.drawer .canvas-cell').count(), 9, '应完整渲染 9 格融合九宫格');
+      await page.locator('aside.drawer .canvas-conflicts-card').waitFor({ state: 'visible', timeout: 5_000 });
+
+      // 点击第一条跨格冲突告警，验证对应两格边缘同步联动高亮
+      await page.locator('aside.drawer .canvas-conflict-toggle').first().click();
+      assert.equal(
+        await page.locator('aside.drawer .canvas-cell.conflict-linked').count(),
+        2,
+        '点击跨格冲突告警应同步高亮对应的两个格子',
+      );
+
+      // 点「补充这一点」应一键预填并聚焦底部输入框
+      await page.locator('aside.drawer .canvas-conflict-actions button:has-text("补充这一点")').first().click();
+      const composerVal = await page.locator('.composer textarea').inputValue();
+      assert.ok(composerVal.length >= 6, `点击「补充这一点」应向底部输入框预填追问引导，实际：${composerVal}`);
+
+      // 3) 直接开辩并等待出裁决
+      await firstGuide.locator('button:has-text("直接让专家团开辩")').click();
+      await page.locator('.card.verdict').waitFor({ state: 'visible', timeout: 20_000 });
+
+      // 4) 打开右侧「审计」页签，核验「RSI 自迭代与质量体检」面板、5 维指标、留出集门禁与自迭代按钮
+      await page.locator('aside.drawer [data-tab="audit"]').click();
+      const rsiPanel = page.locator('aside.drawer .rsi-panel');
+      await rsiPanel.waitFor({ state: 'visible', timeout: 5_000 });
+      const rsiBeforeText = (await rsiPanel.textContent()) ?? '';
+      assert.ok(rsiBeforeText.includes('留出集回归门禁：通过'), `应显示留出集门禁通过状态，实际：${rsiBeforeText.slice(0, 200)}`);
+      assert.ok(
+        ['追问聚焦度', '证据扎实度', '九宫格覆盖度', '多席位观点张力', '风险闭环度'].every((k) => rsiBeforeText.includes(k)),
+        'RSI 面板应完整展示 5 维质量指标',
+      );
+      assert.ok(!rsiBeforeText.includes('/ 100'), '审计页 RSI 面板不应出现 / 100 评分字样');
+
+      await rsiPanel.locator('button:has-text("运行 RSI 自迭代校验")').click();
+      await rsiPanel.locator('.rsi-msg:has-text("留出集回归门禁通过")').waitFor({ state: 'visible', timeout: 5_000 });
+      assert.equal(rsiIterated, true, '点击「运行 RSI 自迭代校验」应调用 POST /api/rsi/iterate');
+      const rsiAfterText = (await rsiPanel.textContent()) ?? '';
+      assert.ok(rsiAfterText.includes('税后利润口径强制校验规则'), '自迭代后应刷新最近晋升规则列表');
+
+      // 5) 导出升级版 Markdown 简报，核验包含九宫格、跨格冲突清单与外部证据出处
+      const [download] = await Promise.all([
+        page.waitForEvent('download'),
+        page.locator('.card.verdict button:has-text("导出")').click(),
+      ]);
+      const mdPath = await download.path();
+      assert.ok(mdPath, '应生成升级版 Markdown 简报');
+      const mdContent = readFileSync(mdPath, 'utf8');
+      assert.ok(mdContent.includes('① 目标客群') && mdContent.includes('⑨ 成本底线与税后账本'), 'Markdown 应包含完整 9 格');
+      assert.ok(mdContent.includes('跨格商业闭环冲突清单'), 'Markdown 应包含跨格冲突清单');
+      assert.ok(mdContent.includes('参考经管理论、正反案例与外部证据出处'), 'Markdown 应包含经管框架与证据出处');
+      assert.ok(mdContent.includes('edtech-equity-2026'), 'Markdown 应保留实时全网检索出处链接');
+
+      // 6) 390×844 移动端窄屏打开九宫格画布，验证单列展示且零横向滚动溢出
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.locator('.topbar .rp-toggle-btn').click();
+      await page.locator('aside.drawer:not(.closed)').waitFor({ state: 'visible', timeout: 5_000 });
+      await page.locator('aside.drawer [data-tab="map"]').click();
+      await page.locator('aside.drawer .dmap-sub-btn:has-text("体检画布")').click();
+      await page.locator('aside.drawer .canvas-cell').first().waitFor({ state: 'visible', timeout: 5_000 });
+      const overflowX = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      assert.ok(overflowX <= 1, `390px 窄屏展开九宫格画布时不应有横向滚动，实际溢出 ${overflowX}px`);
+
+      assert.deepEqual(failedApiOrAsset, [], `M2.1 E2E 存在 4xx/5xx 请求：${failedApiOrAsset.join('; ')}`);
+      assert.deepEqual(pageErrors, [], `M2.1 E2E 页面未捕获异常：${pageErrors.join('; ')}`);
+      assert.deepEqual(consoleErrors, [], `M2.1 E2E 控制台报错：${consoleErrors.join('; ')}`);
     });
   } finally {
     await context.close();

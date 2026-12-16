@@ -247,6 +247,16 @@ export function Shell({ wb }: { wb: Workbench }) {
     setRerunFocusTick((n) => n + 1);
   }, []);
 
+  /** 从九宫格盲区或跨格冲突告警一键聚焦底部常驻输入框，带入引导提示词 */
+  const handleSupplementToComposer = useCallback(
+    (promptText: string) => {
+      setDraft(promptText);
+      setRerunFocusTick((n) => n + 1);
+      if (drawerOverlay) setPanelOpen(false);
+    },
+    [drawerOverlay],
+  );
+
   useLayoutEffect(() => {
     if (!rerunFocusTick) return;
     const el = inputRef.current;
@@ -457,9 +467,13 @@ export function Shell({ wb }: { wb: Workbench }) {
               <ThreadView
                 thread={wb.thread}
                 mode={sessionMode}
+                snapshot={wb.snapshot}
                 runtimeInfo={runtimeInfo}
                 guideStreamText={wb.guideStreamText}
                 busy={wb.composer.busy}
+                grounding={wb.grounding}
+                localKnowledge={wb.localKnowledge}
+                onGround={() => void wb.groundCurrentSession()}
                 seats={wb.seats}
                 answersCount={wb.answersCount}
                 audienceDraft={wb.audienceDraft}
@@ -607,6 +621,8 @@ export function Shell({ wb }: { wb: Workbench }) {
         onThinkingNoteChange={wb.setThinkingNote}
         onExcerpt={wb.excerptToNote}
         onFork={(premise) => void wb.forkWithPremise(premise)}
+        onSupplement={handleSupplementToComposer}
+        localKnowledge={wb.localKnowledge}
         humanOpinions={wb.humanOpinions}
         onAddHumanOpinion={wb.addHumanOpinion}
         onRemoveHumanOpinion={wb.removeHumanOpinion}

@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import type { CanvasDiagnosis, DecisionMap as SharedDecisionMap, ForkPremise } from '@arkhe/shared-contracts';
+import type { DecisionMap as SharedDecisionMap, ForkPremise } from '@arkhe/shared-contracts';
 import type { DecisionDimensionId, DecisionMapBranch, DecisionMapData, HumanOpinion, HumanStance } from './m18Types';
+import type { BmcNineGridDiagnosis } from './bmcCanvas';
 import { buildMermaidMindmap, inferDimensionFromText } from './decisionMap';
 import { CanvasView } from './CanvasView';
 import { ChevronRightIcon, PlusIcon } from './icons';
@@ -9,10 +10,11 @@ import { RichText } from './RichText';
 export interface DecisionMapTabProps {
   mapData: DecisionMapData;
   serverMap?: SharedDecisionMap | null;
-  canvas?: CanvasDiagnosis | null;
+  bmc: BmcNineGridDiagnosis;
   humanOpinions: readonly HumanOpinion[];
   onOpenSeat(utteranceId: string): void;
   onFork?(premise: ForkPremise): void;
+  onSupplement?(promptText: string): void;
   onExcerpt?(label: string, text: string): void;
   onAddHumanOpinion(payload: {
     author: string;
@@ -49,10 +51,11 @@ function shortText(text: string, max: number): string {
 export function DecisionMapTab({
   mapData,
   serverMap = null,
-  canvas = null,
+  bmc,
   humanOpinions,
   onOpenSeat,
   onFork,
+  onSupplement,
   onExcerpt,
   onAddHumanOpinion,
   onRemoveHumanOpinion,
@@ -122,33 +125,42 @@ export function DecisionMapTab({
 
   return (
     <div className="rp-dmap">
-      {/* 顶部分段切换：交锋脑图 | 体检画布 */}
-      {canvas && (
-        <div className="dmap-subswitch" role="tablist" aria-label="脑图与画布视图切换">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={subView === 'mindmap'}
-            className={`dmap-sub-btn${subView === 'mindmap' ? ' on' : ''}`}
-            onClick={() => setSubView('mindmap')}
-          >
-            交锋脑图
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={subView === 'canvas'}
-            className={`dmap-sub-btn${subView === 'canvas' ? ' on' : ''}`}
-            onClick={() => setSubView('canvas')}
-          >
-            体检画布
-            {canvas.blindSpotCount > 0 && <span className="tab-badge num">{canvas.cells.length}</span>}
-          </button>
-        </div>
-      )}
+      {/* 顶部分段切换：交锋脑图 | 九宫格体检画布 */}
+      <div className="dmap-subswitch" role="tablist" aria-label="脑图与画布视图切换">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subView === 'mindmap'}
+          className={`dmap-sub-btn${subView === 'mindmap' ? ' on' : ''}`}
+          onClick={() => setSubView('mindmap')}
+        >
+          交锋脑图
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subView === 'canvas'}
+          className={`dmap-sub-btn${subView === 'canvas' ? ' on' : ''}`}
+          onClick={() => setSubView('canvas')}
+        >
+          九宫格体检画布
+          <span className="tab-badge num">{bmc.cells.length}</span>
+          {bmc.conflicts.length > 0 && (
+            <span className="tab-badge warn num" title="已检出跨格商业闭环冲突">
+              ⚡{bmc.conflicts.length}
+            </span>
+          )}
+        </button>
+      </div>
 
-      {subView === 'canvas' && canvas ? (
-        <CanvasView canvas={canvas} onOpenSeat={onOpenSeat} onFork={onFork} onExcerpt={onExcerpt} />
+      {subView === 'canvas' ? (
+        <CanvasView
+          bmc={bmc}
+          onOpenSeat={onOpenSeat}
+          onFork={onFork}
+          onSupplement={onSupplement}
+          onExcerpt={onExcerpt}
+        />
       ) : (
         <>
       {/* 顶部：三方盲投对照入口 + 复制 Mermaid + 分歧焦点汇总 */}

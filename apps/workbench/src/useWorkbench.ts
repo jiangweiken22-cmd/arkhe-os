@@ -21,6 +21,7 @@ import {
   getAudienceCalibration,
   getSession,
   grill,
+  groundSession,
   listSessions,
   postMidRunNote,
   resume,
@@ -42,9 +43,13 @@ import type {
   DecisionDimensionId,
   DistillPersonaResponse,
   ExtendedSessionSnapshot,
+  GroundingBrief,
   HumanOpinion,
   HumanStance,
+  MatchedFramework,
+  ReferenceCase,
 } from './m18Types';
+import { deriveSessionKnowledge } from './bmcCanvas';
 import { distillPersonaLocal, evaluateLocalChallenge } from './challenge';
 import { normalizeHumanOpinion } from './decisionMap';
 import { extractStopLoss } from './stopLoss';
@@ -132,6 +137,13 @@ export interface Workbench {
   setThinkingNote(next: string): void;
   excerptToNote(label: string, text: string): void;
   forkWithPremise(premise: ForkPremise): Promise<boolean>;
+  grounding: boolean;
+  localKnowledge: {
+    frameworks?: MatchedFramework[];
+    cases?: ReferenceCase[];
+    groundingBrief?: GroundingBrief | null;
+  } | null;
+  groundCurrentSession(): Promise<boolean>;
   sessions: readonly SessionSummary[];
   currentId: string | null;
   seats: readonly SeatSpec[];
@@ -281,6 +293,12 @@ export function useWorkbench(): Workbench {
   const [localOpinions, setLocalOpinions] = useState<HumanOpinion[]>([]);
   const [localChallenges, setLocalChallenges] = useState<Record<string, ChallengeRecord[]>>({});
   const [challengingId, setChallengingId] = useState<string | null>(null);
+  const [grounding, setGrounding] = useState(false);
+  const [localKnowledge, setLocalKnowledge] = useState<{
+    frameworks?: MatchedFramework[];
+    cases?: ReferenceCase[];
+    groundingBrief?: GroundingBrief | null;
+  } | null>(null);
   const [detailUtteranceId, setDetailUtteranceId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ id: number; text: string } | null>(null);
   const [bindings, setBindings] = useState<ModelChannelBinding[]>(() => loadSeatBindings());
@@ -413,6 +431,8 @@ export function useWorkbench(): Workbench {
       setLocalOpinions(loadLocalOpinions(id));
       setLocalChallenges({});
       setChallengingId(null);
+      setGrounding(false);
+      setLocalKnowledge(null);
       setResuming(false);
       writeSessionId(id);
       void (async () => {
@@ -454,6 +474,8 @@ export function useWorkbench(): Workbench {
     setLocalOpinions([]);
     setLocalChallenges({});
     setChallengingId(null);
+    setGrounding(false);
+    setLocalKnowledge(null);
     setResuming(false);
     writeSessionId(null);
   }, []);
@@ -1088,6 +1110,64 @@ export function useWorkbench(): Workbench {
   }, [resuming, pushToast]);
 
   /** 导出：前端直接拼裁决卡与完整审计的 Markdown 下载，不经过服务端（design.md §4.6）。 */
+  const groundCurrentSession = useCallback(async (): Promise<boolean> => {
+    const id = currentRef.current;
+    if (!id || grounding) return false;
+    setGrounding(true);
+    try {
+      const res = await groundSession(id, { query: ideaRef.current });
+      if (currentRef.current !== id) return false;
+      if (res.snapshot) {
+        setSnapshot(res.snapshot);
+      } else {
+        setSnapshot((prev) =>
+          prev
+            ? {
+                ...prev,
+                ...(res.groundingBrief ? { groundingBrief: res.groundingBrief } : {}),
+                ...(res.matchedFrameworks ? { matchedFrameworks: res.matchedFrameworks } : {}),
+                ...(res.referenceCases ? { referenceCases: res.referenceCases } : {}),
+              }
+            : prev,
+        );
+        void refreshSnapshot(id).catch(() => {});
+      }
+      setLocalKnowledge({
+        frameworks: res.matchedFrameworks,
+        cases: res.referenceCases,
+        groundingBrief: res.groundingBrief ?? null,
+      });
+      const added = res.addedCount
+        ?? res.groundingBrief?.items?.length
+        ?? res.groundingBrief?.evidence?.length
+        ?? res.groundingBrief?.sources?.length
+        ?? 0;
+      pushToast(added > 0 ? `已补齐 ${added} 条外部证据与经管案例参考` : '已完成全网与经管案例补数');
+      return true;
+    } catch {
+      if (currentRef.current !== id) return false;
+      // 后端尚未挂载 /ground 路由或离线时，优雅切换到本地经管基准语料库兜底，绝不崩页
+      const fallback = deriveSessionKnowledge({
+        idea: ideaRef.current,
+        snapshot,
+      });
+      setLocalKnowledge({
+        frameworks: fallback.frameworks,
+        cases: fallback.cases,
+        groundingBrief: {
+          updatedAt: Date.now(),
+          mode: 'benchmark_corpus',
+          summary: '已从经管基准语料库匹配定量红线与真实商业正反案例（当前后端实时检索通道未挂载）。',
+          items: fallback.evidence,
+        },
+      });
+      pushToast(`已从经管基准语料库补齐 ${fallback.frameworks.length} 项框架与 ${fallback.cases.length} 条案例参考`);
+      return true;
+    } finally {
+      setGrounding(false);
+    }
+  }, [grounding, snapshot, refreshSnapshot, pushToast]);
+
   const exportAudit = useCallback(() => {
     const id = currentRef.current;
     const verdict = thread?.items.find((item): item is VerdictItem => item.kind === 'verdict');
@@ -1100,6 +1180,7 @@ export function useWorkbench(): Workbench {
         snapshot,
         humanOpinions,
         thinkingNote,
+        localKnowledge,
       });
       const url = URL.createObjectURL(new Blob([md], { type: 'text/markdown;charset=utf-8' }));
       const link = document.createElement('a');
@@ -1114,7 +1195,7 @@ export function useWorkbench(): Workbench {
     } finally {
       setExporting(false);
     }
-  }, [thread, snapshot, humanOpinions, exporting, pushToast]);
+  }, [thread, snapshot, humanOpinions, thinkingNote, localKnowledge, exporting, pushToast]);
 
   const seatDetail = useMemo<SeatDetailView | null>(() => {
     if (!thread || !detailUtteranceId) return null;
@@ -1168,6 +1249,9 @@ export function useWorkbench(): Workbench {
     setThinkingNote,
     excerptToNote,
     forkWithPremise,
+    grounding,
+    localKnowledge,
+    groundCurrentSession,
     sessions,
     currentId,
     seats: snapshot?.seats ?? [],

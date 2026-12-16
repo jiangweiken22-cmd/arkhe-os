@@ -1,11 +1,16 @@
 import { useState } from 'react';
-import type { CanvasDiagnosis } from '@arkhe/shared-contracts';
+import {
+  buildBmcMarkdownSection,
+  type BmcNineGridDiagnosis,
+  type SessionKnowledgeBundle,
+} from './bmcCanvas';
 
 export interface NotesTabProps {
   idea: string;
   note: string;
   onChange(next: string): void;
-  canvas?: CanvasDiagnosis | null;
+  bmc?: BmcNineGridDiagnosis | null;
+  knowledge?: SessionKnowledgeBundle | null;
   hasVerdict: boolean;
   onExportFull?(): void;
   exporting?: boolean;
@@ -15,7 +20,8 @@ export function NotesTab({
   idea,
   note,
   onChange,
-  canvas,
+  bmc,
+  knowledge = null,
   hasVerdict,
   onExportFull,
   exporting = false,
@@ -30,10 +36,10 @@ export function NotesTab({
       '- ',
       '',
       '### 2. 我最担心的风险与盲点',
-      ...(canvas?.cells
+      ...(bmc?.cells
         .filter((c) => c.status === 'red' || c.status === 'blindspot')
         .slice(0, 3)
-        .map((c) => `- **${c.title}**：${c.summary}`) ?? ['- ']),
+        .map((c) => `- **${c.title}**：${c.status === 'blindspot' ? c.blindspotPrompt : c.summary}`) ?? ['- ']),
       '',
       '### 3. 下一步 48 小时动作',
       '- [ ] ',
@@ -56,20 +62,15 @@ export function NotesTab({
       return;
     }
     const md = [
-      `# 源策思考笔记`,
+      `# 源策思考简报`,
       '',
       `> 议题：${idea}`,
       '',
+      '## 思考笔记',
+      '',
       note.trim() || '_（暂未填写笔记）_',
       '',
-      ...(canvas
-        ? [
-            `## ${canvas.title}`,
-            '',
-            ...canvas.cells.map((c) => `- **${c.title}**（${c.status}）：${c.summary}`),
-            '',
-          ]
-        : []),
+      ...(bmc ? [buildBmcMarkdownSection(bmc, knowledge), ''] : []),
     ].join('\n');
     const url = URL.createObjectURL(new Blob([md], { type: 'text/markdown;charset=utf-8' }));
     const a = document.createElement('a');

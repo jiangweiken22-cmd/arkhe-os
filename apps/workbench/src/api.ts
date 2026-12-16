@@ -28,7 +28,14 @@ import type {
   StoredPersona,
   Verdict,
 } from '@arkhe/shared-contracts';
-import type { ExtendedSessionSnapshot, DecisionDimensionId } from './m18Types';
+import type {
+  ExtendedSessionSnapshot,
+  DecisionDimensionId,
+  GroundingBrief,
+  MatchedFramework,
+  ReferenceCase,
+  RsiStatusResponse,
+} from './m18Types';
 import type { SeatModelChoice } from './seatModels';
 
 /** index.html 的入口脚本把 #t=<token> 存进这个键。 */
@@ -130,6 +137,32 @@ export function forkSession(
   body: { premise: ForkPremise; autoRun?: boolean },
 ): Promise<{ id: string; parentId: string; premise: ForkPremise; state: SessionState; started: boolean }> {
   return request(session(id) + '/fork', body);
+}
+
+/** M2.1 全网与经管案例补数：可选后端路由，未挂载时调用方优雅降级 */
+export function groundSession(
+  id: string,
+  body: { query?: string; focus?: string } = {},
+): Promise<{
+  addedCount?: number;
+  groundingBrief?: GroundingBrief;
+  matchedFrameworks?: MatchedFramework[];
+  referenceCases?: ReferenceCase[];
+  snapshot?: ExtendedSessionSnapshot;
+}> {
+  return request(session(id) + '/ground', body);
+}
+
+/** M2.1 RSI 自迭代状态查询：可选后端路由，离线/404 时由前端实时计算 5 维质量体检 */
+export function getRsiStatus(): Promise<RsiStatusResponse> {
+  return request<RsiStatusResponse>('/api/rsi/status');
+}
+
+/** M2.1 触发一次 RSI 自迭代校验（留出集回归门禁与规则晋升） */
+export function iterateRsi(
+  body: { sessionId?: string } = {},
+): Promise<RsiStatusResponse & { message?: string; promotedCount?: number }> {
+  return request('/api/rsi/iterate', body);
 }
 
 export function getChannelsHealth(): Promise<ChannelHealth[]> {

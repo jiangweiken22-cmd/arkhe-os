@@ -1,6 +1,13 @@
 import type { SeatId, SeatSpec } from '@arkhe/shared-contracts';
 import type { Thread, VerdictItem } from './thread';
-import type { ExtendedSessionSnapshot, HumanOpinion } from './m18Types';
+import type {
+  ExtendedSessionSnapshot,
+  GroundingBrief,
+  HumanOpinion,
+  MatchedFramework,
+  ReferenceCase,
+} from './m18Types';
+import { buildBmcMarkdownSection, buildBmcNineGrid, deriveSessionKnowledge } from './bmcCanvas';
 import { buildClientDecisionMap, buildMermaidMindmap, derive48hAction } from './decisionMap';
 import { copy, regimeName, seatName } from './shellCopy';
 import { formatCny, formatMonthDay, formatMonthDayOf, formatSeconds } from './format';
@@ -25,6 +32,11 @@ export interface ExportMarkdownOptions {
   snapshot?: ExtendedSessionSnapshot | null;
   humanOpinions?: readonly HumanOpinion[];
   thinkingNote?: string;
+  localKnowledge?: {
+    frameworks?: MatchedFramework[];
+    cases?: ReferenceCase[];
+    groundingBrief?: GroundingBrief | null;
+  } | null;
 }
 
 /**
@@ -50,6 +62,18 @@ export function buildVerdictMarkdown(
     humanOpinions: opts.humanOpinions ?? [],
   });
   const action48h = derive48hAction(item, opts.thread?.audience ?? order.audience ?? null, seats);
+  const bmc = buildBmcNineGrid({
+    idea,
+    snapshot: opts.snapshot ?? null,
+    thread: opts.thread ?? null,
+    audience: opts.thread?.audience ?? order.audience ?? null,
+    cashflow: order.cashflow ?? null,
+  });
+  const knowledge = deriveSessionKnowledge({
+    idea,
+    snapshot: opts.snapshot ?? null,
+    localOverride: opts.localKnowledge ?? null,
+  });
 
   lines.push(`# ${copy.brand}推演报告 · 思考辅助决策包`);
   lines.push('');
@@ -73,6 +97,10 @@ export function buildVerdictMarkdown(
   lines.push(
     `- **复盘时间**：${formatMonthDay(item.reviewDates.t30)}（${item.reviewDates.t30}）、${formatMonthDay(item.reviewDates.t90)}（${item.reviewDates.t90}）`,
   );
+  lines.push('');
+
+  // 一点五、白话融合商业模式九宫格 + 跨格冲突清单 + 经管理论与外部证据出处
+  lines.push(buildBmcMarkdownSection(bmc, knowledge));
   lines.push('');
 
   // 二、核心交锋分歧表
@@ -143,15 +171,6 @@ export function buildVerdictMarkdown(
     lines.push('### 我的思考笔记与摘录');
     lines.push('');
     lines.push(opts.thinkingNote.trim());
-    lines.push('');
-  }
-  if (opts.snapshot?.canvas) {
-    lines.push(`### ${opts.snapshot.canvas.title}`);
-    lines.push('');
-    for (const cell of opts.snapshot.canvas.cells) {
-      const icon = cell.status === 'green' ? '🟢' : cell.status === 'yellow' ? '🟡' : cell.status === 'red' ? '🔴' : '⚪';
-      lines.push(`- ${icon} **${cell.title}**：${cell.summary}`);
-    }
     lines.push('');
   }
   lines.push('- [ ] **48 小时小测试结果**：_（写下实际接触了几位客户、真实成交或拒绝原话）_');
