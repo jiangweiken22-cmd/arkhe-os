@@ -4,6 +4,7 @@ import type { ErrorItem } from './thread';
 import { AudienceCalibrationForm } from './AudienceCalibrationForm';
 import { Composer } from './Composer';
 import { MenuIcon, MoonIcon, PanelRightIcon, SlidersIcon, SunIcon } from './icons';
+import { JumpPalette } from './JumpPalette';
 import { RightPanel, type RightPanelTab } from './RightPanel';
 import { SeatsConfigPanel } from './SeatsConfigPanel';
 import { Settings } from './Settings';
@@ -11,6 +12,7 @@ import { Sidebar } from './Sidebar';
 import { ThreadView } from './ThreadView';
 import { copy } from './shellCopy';
 import { distillShortTitle, OPEN_INQUIRY_STARTERS } from './m19Helpers';
+import type { ParsedSlashCommand } from './orcaWorkbench';
 import { useTheme } from './theme';
 import type { Workbench } from './useWorkbench';
 
@@ -59,7 +61,10 @@ export function Shell({ wb }: { wb: Workbench }) {
   const [sidebarOpen, setSidebarOpen] = useState(() => !matchMedia('(max-width: 1023px)').matches);
   const [panelOpen, setPanelOpen] = useState(false);
   const [panelTab, setPanelTab] = useState<RightPanelTab>('seats');
+  const [mapSubView, setMapSubView] = useState<'mindmap' | 'canvas'>('mindmap');
+  const [mapSubViewTick, setMapSubViewTick] = useState(0);
   const [distillOpenTick, setDistillOpenTick] = useState(0);
+  const [jumpOpen, setJumpOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [enginePopoverOpen, setEnginePopoverOpen] = useState(false);
   const [titleExpanded, setTitleExpanded] = useState(false);
@@ -159,6 +164,16 @@ export function Shell({ wb }: { wb: Workbench }) {
   const handleOpenMap = useCallback(() => {
     wb.clearSeatDetail();
     setPanelTab('map');
+    setMapSubView('mindmap');
+    setMapSubViewTick((n) => n + 1);
+    setPanelOpen(true);
+  }, [wb]);
+
+  const handleOpenCanvas = useCallback(() => {
+    wb.clearSeatDetail();
+    setPanelTab('map');
+    setMapSubView('canvas');
+    setMapSubViewTick((n) => n + 1);
     setPanelOpen(true);
   }, [wb]);
 
@@ -257,6 +272,60 @@ export function Shell({ wb }: { wb: Workbench }) {
     [drawerOverlay],
   );
 
+  /** 点击专家气泡的「@追问TA」或侧栏专家芯片：在输入框填入 @专家名 并自动聚焦 */
+  const handleMentionSeat = useCallback(
+    (seatDisplayName: string) => {
+      const prefix = `@${seatDisplayName} `;
+      setDraft((prev) => {
+        const clean = prev.trim();
+        if (!clean) return prefix;
+        if (clean.startsWith(prefix.trim())) return prev;
+        return `${prefix}${clean}`;
+      });
+      setRerunFocusTick((n) => n + 1);
+      if (narrow) setSidebarOpen(false);
+    },
+    [narrow],
+  );
+
+  /** 执行底部输入框的 `/` 斜杠快捷指令 */
+  const handleSlashCommand = useCallback(
+    (cmd: ParsedSlashCommand) => {
+      switch (cmd.id) {
+        case 'start':
+          wb.startRun(true);
+          break;
+        case 'ground':
+          void wb.groundCurrentSession(cmd.arg || undefined);
+          break;
+        case 'fork':
+          if (cmd.arg) {
+            void wb.forkWithPremise({ kind: 'assumption', text: cmd.arg });
+          } else {
+            setDraft('/fork ');
+            setRerunFocusTick((n) => n + 1);
+          }
+          break;
+        case 'canvas':
+          handleOpenCanvas();
+          break;
+        case 'ledger':
+          handleOpenLedger();
+          break;
+        case 'invite':
+          handleOpenSeatsDrawer(true);
+          break;
+        case 'orcad':
+          void wb.syncWithOrcad('sync_gate');
+          break;
+        case 'export':
+          wb.exportAudit();
+          break;
+      }
+    },
+    [wb, handleOpenCanvas, handleOpenLedger, handleOpenSeatsDrawer],
+  );
+
   useLayoutEffect(() => {
     if (!rerunFocusTick) return;
     const el = inputRef.current;
@@ -286,7 +355,9 @@ export function Shell({ wb }: { wb: Workbench }) {
     const onKey = (e: KeyboardEvent) => {
       const current = wbRef.current;
       if (e.key === 'Escape') {
-        if (settingsOpen) setSettingsOpen(false);
+        if (jumpOpen) setJumpOpen(false);
+        else if (settingsOpen) setSettingsOpen(false);
+        else if (enginePopoverOpen) setEnginePopoverOpen(false);
         else if (current.seatDetail) {
           current.clearSeatDetail();
           if (drawerOverlay) setPanelOpen(false);
@@ -297,7 +368,7 @@ export function Shell({ wb }: { wb: Workbench }) {
       if (!(e.metaKey || e.ctrlKey)) return;
       if (e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        current.newSession();
+        setJumpOpen((open) => !open);
       } else if (e.key === '\\') {
         e.preventDefault();
         setSidebarOpen((open) => !open);
@@ -313,7 +384,7 @@ export function Shell({ wb }: { wb: Workbench }) {
     };
     addEventListener('keydown', onKey);
     return () => removeEventListener('keydown', onKey);
-  }, [settingsOpen, narrow, sidebarOpen, drawerOverlay, panelOpen]);
+  }, [jumpOpen, settingsOpen, enginePopoverOpen, narrow, sidebarOpen, drawerOverlay, panelOpen]);
 
   const dismissError = useCallback((id: string) => {
     setDismissed((prev) => new Set(prev).add(id));
@@ -330,6 +401,13 @@ export function Shell({ wb }: { wb: Workbench }) {
       <Sidebar
         sessions={wb.sessions}
         currentId={wb.currentId}
+        currentSnapshot={wb.snapshot}
+        seats={wb.seats}
+        bindings={wb.bindings}
+        orcadStatus={wb.orcadStatus}
+        grounding={wb.grounding}
+        mentioning={wb.mentioning}
+        acknowledgedNeedsYou={wb.acknowledgedNeedsYou}
         timerMs={wb.elapsedMs}
         overlay={narrow && sidebarOpen}
         onOpen={(id) => {
@@ -338,6 +416,13 @@ export function Shell({ wb }: { wb: Workbench }) {
         }}
         onNew={() => {
           wb.newSession();
+          if (narrow) setSidebarOpen(false);
+        }}
+        onOpenJump={() => setJumpOpen(true)}
+        onMentionSeat={handleMentionSeat}
+        onInspectOrcad={() => {
+          void wb.refreshOrcadStatus();
+          setEnginePopoverOpen(true);
           if (narrow) setSidebarOpen(false);
         }}
       />
@@ -415,6 +500,30 @@ export function Shell({ wb }: { wb: Workbench }) {
                 ) : (
                   <div className="meta">默认主模型：{wb.bindings[0]?.primaryModel ?? 'claude-opus-5-5'}</div>
                 )}
+                <div className="engine-orcad-sec">
+                  <div className="engine-pop-head">
+                    <span>orcad 编排底座</span>
+                    <span className="meta">
+                      {wb.orcadStatus.state === 'ready'
+                        ? `已连接${wb.orcadStatus.appVersion ? ` v${wb.orcadStatus.appVersion}` : ''}`
+                        : wb.orcadStatus.state === 'replay'
+                          ? '离线回放'
+                          : '本地模式'}
+                    </span>
+                  </div>
+                  {!isEmpty && (
+                    <button
+                      type="button"
+                      className="rp-link-btn"
+                      disabled={wb.syncingOrcad}
+                      onClick={() => void wb.syncWithOrcad('sync_gate')}
+                    >
+                      {wb.orcadLink
+                        ? `已同步门禁（${wb.orcadLink.gateStatus === 'pending' ? '待拍板' : '已归档'}）· 重新同步`
+                        : '同步当前会话至 orcad 门禁 →'}
+                    </button>
+                  )}
+                </div>
                 <button
                   type="button"
                   className="rp-link-btn"
@@ -495,6 +604,12 @@ export function Shell({ wb }: { wb: Workbench }) {
                 challenges={wb.challenges}
                 challengingId={wb.challengingId}
                 onChallenge={wb.challengeAdvisor}
+                chatReplies={wb.chatReplies}
+                chatStreams={wb.chatStreams}
+                onMentionSeat={handleMentionSeat}
+                orcadLink={wb.orcadLink}
+                syncingOrcad={wb.syncingOrcad}
+                onSyncOrcad={() => void wb.syncWithOrcad('sync_gate')}
                 onConfirmStopLoss={wb.confirmStopLoss}
                 onQuickOwner={() => void wb.send(copy.thread.ownerMe).then((sent) => sent && setDraft(''))}
                 onRestart={wb.restartWithSameIdea}
@@ -554,6 +669,10 @@ export function Shell({ wb }: { wb: Workbench }) {
                 disabled={wb.composer.disabled}
                 busy={wb.composer.busy}
                 inputRef={inputRef}
+                inSession={!isEmpty}
+                seats={wb.seats}
+                bindings={wb.bindings}
+                onSlashCommand={handleSlashCommand}
               />
             </div>
           </div>
@@ -606,6 +725,8 @@ export function Shell({ wb }: { wb: Workbench }) {
         overlay={drawerOverlay}
         activeTab={panelTab}
         onTabChange={setPanelTab}
+        mapSubView={mapSubView}
+        mapSubViewTick={mapSubViewTick}
         onClose={handleClosePanel}
         detail={wb.seatDetail}
         onBackFromDetail={wb.clearSeatDetail}
@@ -667,6 +788,37 @@ export function Shell({ wb }: { wb: Workbench }) {
           onClose={() => setSettingsOpen(false)}
         />
       )}
+      <JumpPalette
+        open={jumpOpen}
+        inSession={!isEmpty}
+        hasVerdict={verdictItem !== null}
+        hasCashflow={verdictItem?.kind === 'verdict' && verdictItem.order.cashflow != null}
+        sessions={wb.sessions}
+        currentId={wb.currentId}
+        currentSnapshot={wb.snapshot}
+        acknowledgedNeedsYou={wb.acknowledgedNeedsYou}
+        seats={wb.seats}
+        bindings={wb.bindings}
+        onClose={() => setJumpOpen(false)}
+        onNewOpenInquiry={() => {
+          wb.setNewSessionMode('open_inquiry');
+          wb.newSession();
+        }}
+        onNewBusinessPitch={() => {
+          wb.setNewSessionMode('business_pitch');
+          wb.newSession();
+        }}
+        onOpenSession={(id) => {
+          wb.openSession(id);
+          if (narrow) setSidebarOpen(false);
+        }}
+        onMentionSeat={handleMentionSeat}
+        onGround={() => void wb.groundCurrentSession()}
+        onOpenCanvas={handleOpenCanvas}
+        onOpenLedger={handleOpenLedger}
+        onSyncOrcad={() => void wb.syncWithOrcad('sync_gate')}
+        onExport={wb.exportAudit}
+      />
       {(wb.toast || errorToasts.length > 0) && (
         <div className="toasts">
           {wb.toast && <Toast key={`t:${wb.toast.id}`} text={wb.toast.text} onDismiss={wb.dismissToast} />}

@@ -256,6 +256,61 @@ export interface RsiStatusResponse {
   source?: 'server' | 'local';
 }
 
+export interface OrcadAgentSummary {
+  id: string;
+  name: string;
+  default?: boolean;
+}
+
+export interface OrcadBotSummary {
+  id: string;
+  name: string;
+  agent: string;
+  roleSummary: string;
+  paused?: boolean;
+}
+
+export interface OrcadRuntimeStatus {
+  reachable: boolean;
+  state: 'ready' | 'offline' | 'replay';
+  runtimeId: string | null;
+  appVersion: string | null;
+  agents: OrcadAgentSummary[];
+  bots: OrcadBotSummary[];
+  mcpServers: string[];
+  arkheMcpRegistered: boolean;
+  activeWorkersCount: number;
+  channels: Array<{ id: string; model: string; state: 'closed' | 'open' | 'half_open'; isReplay: boolean }>;
+  checkedAt: number;
+}
+
+export interface ChatRoomReplyRecord {
+  id: string;
+  sessionId: string;
+  userMessage: string;
+  author: string;
+  seatId: SeatId;
+  seatName: string;
+  stance: Stance;
+  claim: string;
+  evidence: string[];
+  flipCondition: string;
+  model: string;
+  channel: string;
+  blockedSycophancy?: boolean;
+  createdAt: number;
+}
+
+export interface OrcadSessionLink {
+  sessionId: string;
+  orcadThreadId?: string | null;
+  orcadTaskId?: string | null;
+  gateStatus: 'pending' | 'approved' | 'rejected' | 'archived';
+  resolution?: string | null;
+  mode?: 'live_orcad' | 'local_ledger' | string;
+  syncedAt: number;
+}
+
 export interface ExtendedSessionSnapshot extends SessionSnapshot {
   mode?: SessionMode;
   guide?: ExtendedGuideTurn[];
@@ -271,12 +326,16 @@ export interface ExtendedSessionSnapshot extends SessionSnapshot {
   matchedFrameworks?: MatchedFramework[];
   referenceCases?: ReferenceCase[];
   groundingBrief?: GroundingBrief | null;
+  chatReplies?: ChatRoomReplyRecord[];
+  orcadLink?: OrcadSessionLink | null;
   capabilities?: {
     challenge?: boolean;
     humanOpinions?: boolean;
     distillPersona?: boolean;
     grounding?: boolean;
     rsi?: boolean;
+    mention?: boolean;
+    orcad?: boolean;
   };
 }
 

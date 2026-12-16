@@ -14,15 +14,18 @@ import type {
   StoredPersona,
 } from '@arkhe/shared-contracts';
 import {
+  ApiError,
   challengeSeat,
   createSession,
   distillPersona,
   forkSession,
   getAudienceCalibration,
+  getOrcadStatus,
   getSession,
   grill,
   groundSession,
   listSessions,
+  mentionSeats,
   postMidRunNote,
   resume,
   run,
@@ -30,6 +33,7 @@ import {
   sendGuideMessage,
   streamEvents,
   submitHumanOpinion,
+  syncOrcadSession,
   updateAudience,
   updateAudienceCalibration,
   verifyPersona,
@@ -40,6 +44,7 @@ import { buildThread, type Deltas, type EventRecord, type ProcessItem, type Thre
 import type {
   CalibrationHistoryPoint,
   ChallengeRecord,
+  ChatRoomReplyRecord,
   DecisionDimensionId,
   DistillPersonaResponse,
   ExtendedSessionSnapshot,
@@ -47,6 +52,8 @@ import type {
   HumanOpinion,
   HumanStance,
   MatchedFramework,
+  OrcadRuntimeStatus,
+  OrcadSessionLink,
   ReferenceCase,
 } from './m18Types';
 import { deriveSessionKnowledge } from './bmcCanvas';
@@ -55,11 +62,12 @@ import { normalizeHumanOpinion } from './decisionMap';
 import { extractStopLoss } from './stopLoss';
 import { buildVerdictMarkdown } from './exportMarkdown';
 import { appendSnippetToNote, loadThinkingNote, saveThinkingNote } from './m19Helpers';
+import { deriveFallbackOrcadStatus, parseMentionCommand } from './orcaWorkbench';
 import type { SeatDetailView } from './RightPanel';
 import type { GuestDraft } from './SeatsConfigPanel';
 import { loadSeatBindings, resetSeatBindings, toServerSeatModels, updateSeatBinding, type SeatModelChoice } from './seatModels';
 import { readSessionId, writeSessionId } from './sessionHash';
-import { copy } from './shellCopy';
+import { copy, seatName } from './shellCopy';
 
 function opinionsStorageKey(sessionId: string): string {
   return `arkhe.m18.opinions.${sessionId}`;
@@ -143,7 +151,18 @@ export interface Workbench {
     cases?: ReferenceCase[];
     groundingBrief?: GroundingBrief | null;
   } | null;
-  groundCurrentSession(): Promise<boolean>;
+  groundCurrentSession(query?: string): Promise<boolean>;
+  orcadStatus: OrcadRuntimeStatus;
+  refreshOrcadStatus(): Promise<void>;
+  orcadLink: OrcadSessionLink | null;
+  syncingOrcad: boolean;
+  syncWithOrcad(action?: 'sync_gate' | 'resolve_gate' | 'dispatch_plan', resolution?: string): Promise<OrcadSessionLink | null>;
+  chatReplies: readonly ChatRoomReplyRecord[];
+  chatStreams: Readonly<Partial<Record<SeatId, string>>>;
+  mentioning: boolean;
+  mentionInChat(message: string, targetSeats?: SeatId[], newEvidence?: string): Promise<boolean>;
+  acknowledgedNeedsYou: ReadonlySet<string>;
+  acknowledgeNeedsYou(sessionId: string): void;
   sessions: readonly SessionSummary[];
   currentId: string | null;
   seats: readonly SeatSpec[];
@@ -299,6 +318,21 @@ export function useWorkbench(): Workbench {
     cases?: ReferenceCase[];
     groundingBrief?: GroundingBrief | null;
   } | null>(null);
+  const [orcadStatus, setOrcadStatus] = useState<OrcadRuntimeStatus>(() => deriveFallbackOrcadStatus(null, 0));
+  const [localOrcadLink, setLocalOrcadLink] = useState<OrcadSessionLink | null>(null);
+  const [syncingOrcad, setSyncingOrcad] = useState(false);
+  const [localChatReplies, setLocalChatReplies] = useState<ChatRoomReplyRecord[]>([]);
+  const [chatStreams, setChatStreams] = useState<Partial<Record<SeatId, string>>>({});
+  const [mentioning, setMentioning] = useState(false);
+  const [acknowledgedNeedsYou, setAcknowledgedNeedsYou] = useState<ReadonlySet<string>>(() => {
+    try {
+      const raw = localStorage.getItem('arkhe.m22.ack');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return new Set(Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : []);
+    } catch {
+      return new Set();
+    }
+  });
   const [detailUtteranceId, setDetailUtteranceId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ id: number; text: string } | null>(null);
   const [bindings, setBindings] = useState<ModelChannelBinding[]>(() => loadSeatBindings());
@@ -329,6 +363,24 @@ export function useWorkbench(): Workbench {
     }
   }, []);
 
+  const refreshOrcadStatus = useCallback(async () => {
+    const status = await getOrcadStatus(snapshot?.runtimeInfo ?? null);
+    setOrcadStatus(status);
+  }, [snapshot?.runtimeInfo]);
+
+  const acknowledgeNeedsYou = useCallback((sessionId: string) => {
+    setAcknowledgedNeedsYou((prev) => {
+      const next = new Set(prev);
+      next.add(sessionId);
+      try {
+        localStorage.setItem('arkhe.m22.ack', JSON.stringify([...next]));
+      } catch {
+        /* ignore quota */
+      }
+      return next;
+    });
+  }, []);
+
   /** 订阅事件流。首次不带 last-event-id（服务端从 id 1 全量回放）；断线后带上继续。 */
   const subscribe = useCallback(
     async (id: string, ac: AbortController, attempt = 0): Promise<void> => {
@@ -347,6 +399,47 @@ export function useWorkbench(): Workbench {
             if (ev.type === 'guide.delta') {
               setGuideStreamText((prev) => prev + ev.text);
               return;
+            }
+            const evAny = ev as unknown as {
+              type: string;
+              seat?: SeatId;
+              text?: string;
+              reply?: ChatRoomReplyRecord;
+              link?: OrcadSessionLink;
+            };
+            if (evAny.type === 'seat.chat.start' && evAny.seat) {
+              const s = evAny.seat;
+              setChatStreams((prev) => ({ ...prev, [s]: '' }));
+              return;
+            }
+            if (evAny.type === 'seat.chat.delta' && evAny.seat && typeof evAny.text === 'string') {
+              const s = evAny.seat;
+              const chunk = evAny.text;
+              setChatStreams((prev) => ({ ...prev, [s]: ((prev[s] ?? '') + chunk).slice(-800) }));
+              return;
+            }
+            if (evAny.type === 'seat.chat.done' && evAny.reply) {
+              const rep = evAny.reply;
+              setChatStreams((prev) => {
+                if (!(rep.seatId in prev)) return prev;
+                const next = { ...prev };
+                delete next[rep.seatId];
+                return next;
+              });
+              setLocalChatReplies((prev) => (prev.some((x) => x.id === rep.id) ? prev : [...prev, rep]));
+              setSnapshot((prev) => {
+                if (!prev) return prev;
+                const prevReplies = prev.chatReplies ?? [];
+                if (prevReplies.some((x) => x.id === rep.id)) return prev;
+                return { ...prev, chatReplies: [...prevReplies, rep] };
+              });
+              if (evId === null) return;
+            }
+            if (evAny.type === 'orcad.synced' && evAny.link) {
+              const link = evAny.link;
+              setLocalOrcadLink(link);
+              setSnapshot((prev) => (prev ? { ...prev, orcadLink: link } : prev));
+              if (evId === null) return;
             }
             if (evId === null) return;
             // 重连边界可能把同一条事件重放一遍：已经收过的 evId 不再追加也不重复触发副作用
@@ -441,6 +534,10 @@ export function useWorkbench(): Workbench {
       setChallengingId(null);
       setGrounding(false);
       setLocalKnowledge(null);
+      setLocalOrcadLink(null);
+      setLocalChatReplies([]);
+      setChatStreams({});
+      setMentioning(false);
       setResuming(false);
       writeSessionId(id);
       void (async () => {
@@ -484,6 +581,10 @@ export function useWorkbench(): Workbench {
     setChallengingId(null);
     setGrounding(false);
     setLocalKnowledge(null);
+    setLocalOrcadLink(null);
+    setLocalChatReplies([]);
+    setChatStreams({});
+    setMentioning(false);
     setResuming(false);
     writeSessionId(null);
   }, []);
@@ -496,6 +597,9 @@ export function useWorkbench(): Workbench {
         const list = await listSessions();
         if (!alive) return;
         setSessions(list);
+        void getOrcadStatus(null).then((st) => {
+          if (alive) setOrcadStatus(st);
+        });
         const id = readSessionId();
         if (id && list.some((s) => s.id === id)) openSession(id);
         else if (id) writeSessionId(null);
@@ -632,12 +736,267 @@ export function useWorkbench(): Workbench {
     [openSession, refreshList, pushToast],
   );
 
+  const effectiveOrcadStatus = useMemo<OrcadRuntimeStatus>(() => {
+    const activeRunning = sessions.filter(
+      (s) => s.state !== 'draft' && s.state !== 'grilling' && s.state !== 'issued' && s.state !== 'suspended',
+    ).length;
+    if (orcadStatus.reachable) {
+      return {
+        ...orcadStatus,
+        activeWorkersCount: Math.max(orcadStatus.activeWorkersCount, activeRunning + (grounding ? 1 : 0) + (mentioning ? 1 : 0)),
+      };
+    }
+    const derived = deriveFallbackOrcadStatus(
+      snapshot?.runtimeInfo ?? null,
+      activeRunning + (grounding ? 1 : 0) + (mentioning ? 1 : 0),
+    );
+    return {
+      ...derived,
+      checkedAt: orcadStatus.checkedAt || derived.checkedAt,
+    };
+  }, [orcadStatus, snapshot?.runtimeInfo, sessions, grounding, mentioning]);
+
+  const orcadLink = snapshot?.orcadLink ?? localOrcadLink;
+
+  const chatReplies = useMemo<ChatRoomReplyRecord[]>(() => {
+    const out: ChatRoomReplyRecord[] = [];
+    const seen = new Set<string>();
+    for (const r of [...(snapshot?.chatReplies ?? []), ...localChatReplies]) {
+      if (seen.has(r.id)) continue;
+      seen.add(r.id);
+      out.push(r);
+    }
+    return out;
+  }, [snapshot?.chatReplies, localChatReplies]);
+
+  const syncWithOrcad = useCallback(
+    async (
+      action: 'sync_gate' | 'resolve_gate' | 'dispatch_plan' = 'sync_gate',
+      resolution?: string,
+    ): Promise<OrcadSessionLink | null> => {
+      const id = currentRef.current;
+      if (!id || syncingOrcad) return null;
+      setSyncingOrcad(true);
+      try {
+        const res = await syncOrcadSession(id, { action, ...(resolution ? { resolution } : {}) });
+        if (currentRef.current !== id) return null;
+        setLocalOrcadLink(res.link);
+        setSnapshot((prev) => (prev ? { ...prev, orcadLink: res.link } : prev));
+        if (action === 'resolve_gate') acknowledgeNeedsYou(id);
+        pushToast(
+          res.link.gateStatus === 'pending'
+            ? '已同步至本机 orcad 编排底座（待拍板门禁已挂载）'
+            : '已在 orcad 编排底座归档拍板结果',
+        );
+        return res.link;
+      } catch (e) {
+        if (currentRef.current !== id) return null;
+        if ((e instanceof ApiError && e.status === 404) || e instanceof TypeError) {
+          const fallbackLink: OrcadSessionLink = {
+            sessionId: id,
+            orcadThreadId: `local-${id.slice(0, 8)}`,
+            gateStatus: action === 'resolve_gate' ? 'archived' : 'pending',
+            resolution: resolution ?? null,
+            mode: 'local_ledger',
+            syncedAt: Date.now(),
+          };
+          setLocalOrcadLink(fallbackLink);
+          setSnapshot((prev) => (prev ? { ...prev, orcadLink: fallbackLink } : prev));
+          if (action === 'resolve_gate') acknowledgeNeedsYou(id);
+          pushToast('已写入本地 Orca 门禁台账（待接入本机 orcad 服务后自动同步）');
+          return fallbackLink;
+        }
+        pushToast(errorText(e));
+        return null;
+      } finally {
+        setSyncingOrcad(false);
+      }
+    },
+    [syncingOrcad, acknowledgeNeedsYou, pushToast],
+  );
+
+  const mentionInChat = useCallback(
+    async (message: string, targetSeats?: SeatId[], newEvidence?: string): Promise<boolean> => {
+      const id = currentRef.current;
+      const cleanMsg = message.trim();
+      if (!id || !cleanMsg || mentioning) return false;
+      const parsed = parseMentionCommand(cleanMsg, snapshot?.seats);
+      const seatsToAsk = targetSeats && targetSeats.length > 0 ? targetSeats : parsed.targetSeats;
+      setMentioning(true);
+      setChatStreams((prev) => {
+        const next = { ...prev };
+        for (const s of seatsToAsk) next[s] = '';
+        return next;
+      });
+      try {
+        let replies: ChatRoomReplyRecord[] = [];
+        try {
+          const res = await mentionSeats(id, {
+            message: cleanMsg,
+            targetSeats: seatsToAsk,
+            ...(newEvidence?.trim() ? { newEvidence: newEvidence.trim() } : {}),
+            author: '你',
+          });
+          if (currentRef.current !== id) return false;
+          replies = res.replies ?? [];
+          if (res.userNote) {
+            const note = res.userNote;
+            setSnapshot((prev) => {
+              if (!prev) return prev;
+              const prevNotes = prev.humanNotes ?? [];
+              if (prevNotes.some((n) => n.id === note.id)) return prev;
+              return { ...prev, humanNotes: [...prevNotes, note] };
+            });
+          }
+        } catch (e) {
+          if (!((e instanceof ApiError && e.status === 404) || e instanceof TypeError)) {
+            pushToast(errorText(e));
+            return false;
+          }
+          // 单分支后端未合入 /mention 时自动回退：有已发言席位则直连既有 /challenge，未开辩则走本地反阿谀评估与插话记录
+          const latestUtteranceBySeat = new Map<SeatId, SeatUtterance<SeatId>>();
+          if (process) {
+            for (const entry of process.entries) {
+              if (entry.type === 'seat' && entry.utterance) {
+                latestUtteranceBySeat.set(entry.seat, entry.utterance);
+              }
+            }
+          }
+          const qText = parsed.question || cleanMsg;
+          for (const targetSeat of seatsToAsk) {
+            const u = latestUtteranceBySeat.get(targetSeat);
+            const displaySeat = seatName(targetSeat, snapshot?.seats);
+            if (u) {
+              try {
+                const chRes = await challengeSeat(id, {
+                  seatId: u.seat,
+                  challenge: qText,
+                  ...(newEvidence?.trim() ? { newEvidence: newEvidence.trim() } : {}),
+                });
+                const reb = chRes.rebuttal;
+                if (chRes.snapshot && currentRef.current === id) {
+                  setSnapshot(chRes.snapshot);
+                }
+                replies.push({
+                  id: `chat:${reb.id}`,
+                  sessionId: id,
+                  userMessage: cleanMsg,
+                  author: '你',
+                  seatId: reb.seatId,
+                  seatName: displaySeat,
+                  stance: reb.finalStance,
+                  claim: reb.claim,
+                  evidence: reb.evidence.length > 0 ? reb.evidence : u.evidence.slice(0, 2),
+                  flipCondition: reb.flipCondition || u.flipCondition,
+                  model: u.model,
+                  channel: u.channel,
+                  blockedSycophancy: reb.blockedSycophancy,
+                  createdAt: reb.createdAt || Date.now(),
+                });
+              } catch {
+                const local = evaluateLocalChallenge({
+                  utterance: u,
+                  question: qText,
+                  newEvidence: newEvidence?.trim() ?? '',
+                });
+                replies.push({
+                  id: `chat:${local.id}`,
+                  sessionId: id,
+                  userMessage: cleanMsg,
+                  author: '你',
+                  seatId: u.seat,
+                  seatName: displaySeat,
+                  stance: local.revisedStance ?? u.stance,
+                  claim: local.reply,
+                  evidence: u.evidence.slice(0, 2),
+                  flipCondition: u.flipCondition,
+                  model: u.model,
+                  channel: u.channel,
+                  blockedSycophancy: local.verdict === 'maintained',
+                  createdAt: local.createdAt,
+                });
+              }
+            } else {
+              void postMidRunNote(id, { text: cleanMsg.slice(0, 300), author: '你' }).catch(() => {});
+              const syntheticUtterance: SeatUtterance<SeatId> = {
+                id: `${targetSeat}@pre`,
+                sessionId: id,
+                seq: 0,
+                seat: targetSeat,
+                round: 1,
+                attempt: 1,
+                stance: 'conditional',
+                claim: `我会从「${displaySeat}」的视角重点核验你提出的条件。`,
+                evidence: ['当前尚未完成多席正式交锋，已记录该追问待开辩核验'],
+                flipCondition: '拿到可验证的一手客户付费与成本测算数字',
+                confidence: 0.65,
+                gate: { schemaOk: true, echo: { max: 0 }, jargonHits: [], passed: true, reasons: [] },
+                model: snapshot?.runtimeInfo?.defaultModel ?? bindings[0]?.primaryModel ?? 'claude-opus-5-5',
+                channel: 'claude-cli',
+                createdAt: Date.now(),
+              };
+              const local = evaluateLocalChallenge({
+                utterance: syntheticUtterance,
+                question: qText,
+                newEvidence: newEvidence?.trim() ?? '',
+              });
+              replies.push({
+                id: `chat:pre:${targetSeat}:${Date.now()}`,
+                sessionId: id,
+                userMessage: cleanMsg,
+                author: '你',
+                seatId: targetSeat,
+                seatName: displaySeat,
+                stance: 'conditional',
+                claim: `收到点名追问「${qText.slice(0, 48)}」。${local.reply}`,
+                evidence: syntheticUtterance.evidence,
+                flipCondition: syntheticUtterance.flipCondition,
+                model: syntheticUtterance.model,
+                channel: syntheticUtterance.channel,
+                blockedSycophancy: local.verdict === 'maintained',
+                createdAt: Date.now(),
+              });
+            }
+          }
+        }
+        if (currentRef.current !== id) return false;
+        if (replies.length > 0) {
+          setLocalChatReplies((prev) => {
+            const seen = new Set(prev.map((x) => x.id));
+            return [...prev, ...replies.filter((r) => !seen.has(r.id))];
+          });
+          setSnapshot((prev) => {
+            if (!prev) return prev;
+            const prevReplies = prev.chatReplies ?? [];
+            const seen = new Set(prevReplies.map((x) => x.id));
+            return { ...prev, chatReplies: [...prevReplies, ...replies.filter((r) => !seen.has(r.id))] };
+          });
+        }
+        return true;
+      } finally {
+        setMentioning(false);
+        setChatStreams((prev) => {
+          const next = { ...prev };
+          for (const s of seatsToAsk) delete next[s];
+          return next;
+        });
+      }
+    },
+    [mentioning, snapshot, process, bindings, pushToast],
+  );
+
   const send = useCallback(
     async (raw: string): Promise<boolean> => {
       const text = raw.trim();
       if (!text || busyRef.current) return false;
       const id = currentRef.current;
       const mode = thread?.composer.mode;
+      if (id && (mode === 'guide' || mode === 'running' || mode === 'rerun')) {
+        const parsedMention = parseMentionCommand(text, snapshot?.seats);
+        if (parsedMention.isMention) {
+          return mentionInChat(text, parsedMention.targetSeats);
+        }
+      }
       if (id && mode === 'rerun') return rerun(text);
       if (id && mode === 'running') {
         busyRef.current = true;
@@ -732,7 +1091,7 @@ export function useWorkbench(): Workbench {
         setBusy(false);
       }
     },
-    [thread, bindings, newSessionMode, openSession, refreshList, refreshSnapshot, pushToast, rerun],
+    [thread, snapshot?.seats, bindings, newSessionMode, openSession, refreshList, refreshSnapshot, pushToast, rerun, mentionInChat],
   );
 
   const confirmStopLoss = useCallback(
@@ -1118,12 +1477,12 @@ export function useWorkbench(): Workbench {
   }, [resuming, pushToast]);
 
   /** 导出：前端直接拼裁决卡与完整审计的 Markdown 下载，不经过服务端（design.md §4.6）。 */
-  const groundCurrentSession = useCallback(async (): Promise<boolean> => {
+  const groundCurrentSession = useCallback(async (customQuery?: string): Promise<boolean> => {
     const id = currentRef.current;
     if (!id || grounding) return false;
     setGrounding(true);
     try {
-      const res = await groundSession(id, { query: ideaRef.current });
+      const res = await groundSession(id, { query: customQuery?.trim() || ideaRef.current });
       if (currentRef.current !== id) return false;
       if (res.snapshot) {
         setSnapshot(res.snapshot);
@@ -1260,6 +1619,17 @@ export function useWorkbench(): Workbench {
     grounding,
     localKnowledge,
     groundCurrentSession,
+    orcadStatus: effectiveOrcadStatus,
+    refreshOrcadStatus,
+    orcadLink,
+    syncingOrcad,
+    syncWithOrcad,
+    chatReplies,
+    chatStreams,
+    mentioning,
+    mentionInChat,
+    acknowledgedNeedsYou,
+    acknowledgeNeedsYou,
     sessions,
     currentId,
     seats: snapshot?.seats ?? [],

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { AudiencePanelSummary, ForkPremise, SeatId, SeatSpec, SeatUtterance } from '@arkhe/shared-contracts';
 import type { ProcessItem, VerdictItem } from './thread';
-import type { ChallengeRecord } from './m18Types';
+import type { ChallengeRecord, OrcadSessionLink } from './m18Types';
 import { derive48hAction } from './decisionMap';
 import { copy, seatName } from './shellCopy';
 import { formatCny, formatMonthDay } from './format';
@@ -30,6 +30,9 @@ export interface VerdictCardProps {
   onRerun(): void;
   onExport(): void;
   exporting: boolean;
+  orcadLink?: OrcadSessionLink | null;
+  syncingOrcad?: boolean;
+  onSyncOrcad?(): void;
 }
 
 /** 句末的溯源角标：hover 看出自哪些席位，点击在抽屉打开第一条发言。 */
@@ -68,6 +71,9 @@ export function VerdictCard({
   onRerun,
   onExport,
   exporting,
+  orcadLink = null,
+  syncingOrcad = false,
+  onSyncOrcad,
 }: VerdictCardProps) {
   const [expanded, setExpanded] = useState(false);
   const [allFlipsOpen, setAllFlipsOpen] = useState(false);
@@ -336,6 +342,20 @@ export function VerdictCard({
           <button type="button" className="btn ghost" onClick={onRerun}>
             {copy.verdict.rerun}
           </button>
+          {onSyncOrcad && (
+            <button
+              type="button"
+              className={`btn ghost orca-sync-btn${orcadLink ? ' synced' : ''}`}
+              disabled={syncingOrcad}
+              onClick={onSyncOrcad}
+            >
+              {syncingOrcad
+                ? '同步中…'
+                : orcadLink
+                  ? `已同步 orcad · ${orcadLink.gateStatus === 'pending' ? '待拍板' : '已归档'}`
+                  : '同步 Orca 门禁'}
+            </button>
+          )}
           <button type="button" className="btn ghost" onClick={onExport} disabled={exporting}>
             {exporting ? copy.verdict.exporting : copy.verdict.export}
           </button>

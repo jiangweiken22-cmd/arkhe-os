@@ -29,10 +29,13 @@ import type {
   Verdict,
 } from '@arkhe/shared-contracts';
 import type {
-  ExtendedSessionSnapshot,
+  ChatRoomReplyRecord,
   DecisionDimensionId,
+  ExtendedSessionSnapshot,
   GroundingBrief,
   MatchedFramework,
+  OrcadRuntimeStatus,
+  OrcadSessionLink,
   ReferenceCase,
   RsiStatusResponse,
 } from './m18Types';
@@ -167,6 +170,61 @@ export function iterateRsi(
 
 export function getChannelsHealth(): Promise<ChannelHealth[]> {
   return request<ChannelHealth[]>('/api/channels/health');
+}
+
+/** M2.2 查询本机 orcad 运行时底座状态：单分支旧服务端 404 或离线时静默回退到本地推导状态，绝不抛未捕获错误 */
+export async function getOrcadStatus(fallbackRuntime?: RuntimeInfo | null): Promise<OrcadRuntimeStatus> {
+  const buildFallback = (): OrcadRuntimeStatus => {
+    const isReplay = Boolean(fallbackRuntime?.isOfflineReplay);
+    const liveChannels = fallbackRuntime?.liveChannels ?? [];
+    return {
+      reachable: false,
+      state: isReplay ? 'replay' : 'offline',
+      runtimeId: null,
+      appVersion: null,
+      agents: [
+        { id: 'claude-opus', name: fallbackRuntime?.defaultModel || 'claude-opus-5-5', default: true },
+      ],
+      bots: [],
+      mcpServers: [],
+      arkheMcpRegistered: false,
+      activeWorkersCount: 0,
+      channels: liveChannels.map((ch) => ({
+        id: ch.id,
+        model: ch.model,
+        state: ch.state,
+        isReplay: ch.isReplay,
+      })),
+      checkedAt: Date.now(),
+    };
+  };
+  try {
+    return await request<OrcadRuntimeStatus>('/api/orcad/status');
+  } catch (e) {
+    if (e instanceof ApiError && (e.status === 404 || e.status === 502 || e.status === 503)) {
+      return buildFallback();
+    }
+    if (e instanceof TypeError) {
+      return buildFallback();
+    }
+    return buildFallback();
+  }
+}
+
+/** M2.2 群聊 @专家 实时点名发言 */
+export function mentionSeats(
+  id: string,
+  body: { message: string; targetSeats?: SeatId[]; newEvidence?: string; author?: string },
+): Promise<{ userNote?: MidRunNote; replies: ChatRoomReplyRecord[] }> {
+  return request(session(id) + '/mention', body);
+}
+
+/** M2.2 同步当前会话与待拍板门禁至本机 orcad 编排底座 */
+export function syncOrcadSession(
+  id: string,
+  body: { action?: 'sync_gate' | 'resolve_gate' | 'dispatch_plan'; resolution?: string } = { action: 'sync_gate' },
+): Promise<{ link: OrcadSessionLink }> {
+  return request(session(id) + '/orcad-sync', body);
 }
 
 /** 提交一个回答，或同步止损线 / 责任人。返回后调用方重新取快照，不在前端拼回答。 */
