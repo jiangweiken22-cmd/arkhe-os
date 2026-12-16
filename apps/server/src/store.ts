@@ -38,6 +38,8 @@ export interface SessionRow {
   premise: ForkPremise | null;
   /** 推演中真人插话记录 */
   humanNotes: MidRunNote[];
+  /** 是否由用户显式自定义席位（true 时自动分诊不再覆盖席位） */
+  customSeats: boolean;
 }
 
 export interface AudienceCalibrationEntry {
@@ -77,9 +79,10 @@ CREATE TABLE IF NOT EXISTS sessions(
   updated_at INTEGER NOT NULL DEFAULT 0, source TEXT NOT NULL DEFAULT 'web', seats TEXT NOT NULL DEFAULT '[]',
   audience TEXT, human_opinions_json TEXT NOT NULL DEFAULT '[]',
   mode TEXT NOT NULL DEFAULT 'business_pitch', guide_json TEXT NOT NULL DEFAULT '[]',
-  parent_id TEXT, premise_json TEXT, human_notes_json TEXT NOT NULL DEFAULT '[]');
+  parent_id TEXT, premise_json TEXT, human_notes_json TEXT NOT NULL DEFAULT '[]',
+  custom_seats INTEGER NOT NULL DEFAULT 0);
 DROP TRIGGER IF EXISTS sessions_frozen;
-CREATE TRIGGER sessions_frozen BEFORE UPDATE OF edition, locale, idea, stop_loss, owner, answers, state, orch, seat_models, source, seats, audience ON sessions WHEN OLD.state = 'issued'
+CREATE TRIGGER sessions_frozen BEFORE UPDATE OF edition, locale, idea, stop_loss, owner, answers, state, orch, seat_models, source, seats, audience, custom_seats ON sessions WHEN OLD.state = 'issued'
   BEGIN SELECT RAISE(ABORT, 'session issued: snapshot frozen'); END;
 CREATE TABLE IF NOT EXISTS events(session_id TEXT NOT NULL, id INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(session_id, id));
 CREATE TRIGGER IF NOT EXISTS events_no_update BEFORE UPDATE ON events BEGIN SELECT RAISE(ABORT, 'events are append-only'); END;
@@ -122,6 +125,7 @@ export class Store {
     try { this.db.exec('ALTER TABLE sessions ADD COLUMN parent_id TEXT'); } catch {}
     try { this.db.exec('ALTER TABLE sessions ADD COLUMN premise_json TEXT'); } catch {}
     try { this.db.exec("ALTER TABLE sessions ADD COLUMN human_notes_json TEXT NOT NULL DEFAULT '[]'"); } catch {}
+    try { this.db.exec('ALTER TABLE sessions ADD COLUMN custom_seats INTEGER DEFAULT 0'); } catch {}
     try { this.db.exec("ALTER TABLE audience_calibration ADD COLUMN history TEXT NOT NULL DEFAULT '[]'"); } catch {}
     try { this.db.exec("ALTER TABLE personas ADD COLUMN option_swap_json TEXT NOT NULL DEFAULT '{}'"); } catch {}
     try { this.db.exec('ALTER TABLE personas ADD COLUMN verification_meta_json TEXT'); } catch {}
@@ -133,7 +137,7 @@ export class Store {
   }
 
   create(
-    r: Omit<SessionRow, 'answers' | 'orch' | 'source' | 'seats' | 'audience' | 'humanOpinions' | 'mode' | 'guide' | 'parentId' | 'premise' | 'humanNotes'> & {
+    r: Omit<SessionRow, 'answers' | 'orch' | 'source' | 'seats' | 'audience' | 'humanOpinions' | 'mode' | 'guide' | 'parentId' | 'premise' | 'humanNotes' | 'customSeats'> & {
       source?: SessionSource;
       seats?: SeatSpec[];
       audience?: AudienceDraft | null;
@@ -143,12 +147,13 @@ export class Store {
       premise?: ForkPremise | null;
       humanNotes?: MidRunNote[];
       answers?: string[];
+      customSeats?: boolean;
     },
     updatedAt = Date.now(),
   ) {
     const seats = r.seats?.length ? r.seats : defaultCoreSeats(r.locale, r.edition);
     this.db.prepare(
-      'INSERT INTO sessions(id, edition, locale, idea, stop_loss, owner, answers, seat_models, updated_at, source, seats, audience, mode, guide_json, parent_id, premise_json, human_notes_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO sessions(id, edition, locale, idea, stop_loss, owner, answers, seat_models, updated_at, source, seats, audience, mode, guide_json, parent_id, premise_json, human_notes_json, custom_seats) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
     ).run(
       r.id, r.edition, r.locale, r.idea, r.stopLossCny, r.owner,
       JSON.stringify(r.answers ?? []),
@@ -162,6 +167,7 @@ export class Store {
       r.parentId ?? null,
       r.premise ? JSON.stringify(r.premise) : null,
       JSON.stringify(r.humanNotes ?? []),
+      r.customSeats ? 1 : 0,
     );
   }
 
@@ -232,6 +238,7 @@ export class Store {
       parentId: typeof r.parent_id === 'string' && r.parent_id ? r.parent_id : null,
       premise,
       humanNotes,
+      customSeats: Boolean(r.custom_seats),
     };
   }
 
@@ -427,7 +434,18 @@ export class Store {
       .run(audience ? JSON.stringify(audience) : null, updatedAt, id);
   }
 
-  saveSeats(id: string, seats: SeatSpec[], seatModels: Partial<Record<SeatId, SeatModelChoice>>, updatedAt = Date.now()) {
+  saveSeats(
+    id: string,
+    seats: SeatSpec[],
+    seatModels: Partial<Record<SeatId, SeatModelChoice>>,
+    updatedAt = Date.now(),
+    customSeats?: boolean,
+  ) {
+    if (customSeats !== undefined) {
+      this.db.prepare('UPDATE sessions SET seats = ?, seat_models = ?, custom_seats = ?, updated_at = ? WHERE id = ?')
+        .run(JSON.stringify(seats), JSON.stringify(seatModels), customSeats ? 1 : 0, updatedAt, id);
+      return;
+    }
     this.db.prepare('UPDATE sessions SET seats = ?, seat_models = ?, updated_at = ? WHERE id = ?')
       .run(JSON.stringify(seats), JSON.stringify(seatModels), updatedAt, id);
   }

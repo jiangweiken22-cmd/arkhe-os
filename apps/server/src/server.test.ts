@@ -1200,3 +1200,216 @@ test('M1.9 中途插话 POST /api/sessions/:id/notes 脱敏落库并推动二轮
     await s.close();
   }
 });
+
+test('修复 1：不传自定义席位的 open_inquiry 走 /guide 动态更新 selectedSeats + 2 列席并真实上场（绝不含 intl_trade_legal）', async () => {
+  const idea = '三人合伙开咖啡烘焙工作室，我出 80% 的钱，他们要求平分';
+  let guideCalls = 0;
+
+  const mockSeatReplies: Record<string, Record<string, unknown>> = {
+    ceo: {
+      stance: 'conditional',
+      claim: '出资与出力应拆成资金股和运营干股两部分定价，不应直接按人头平分股权。',
+      evidence: ['出资 80% 承担了首期咖啡烘焙设备与房租绝大部分现金风险。', '全职运营精力可通过业绩里程碑分期兑现股权。'],
+      flipCondition: '若另两位合伙人同比例实缴出资或承担连带亏损担保，则可转为支持平分。',
+      confidence: 0.85,
+      factors: { demand: 74, moat: 66 },
+      regime: 'cash_cow',
+      subQuestions: ['资金股与劳务干股按什么比例切分？', '工作室头 12 个月亏损由谁兜底？', '退出时未成熟股权如何回购？'],
+    },
+    hrd: {
+      stance: 'conditional',
+      claim: '建议区分全职烘焙运营职责与纯资金投入，并对出力方设置四年成熟期与年度考核。',
+      evidence: ['缺少成熟期约束容易出现前期拿股后期消极怠工的组织摩擦。', '明确谁负责烘焙出品、谁负责获客与门店管理可降低日常扯皮。'],
+      flipCondition: '若三方书面签妥职责边界与四年分期成熟机制，则转为明确支持。',
+      confidence: 0.82,
+      factors: { org_fit: 72 },
+    },
+    cpa: {
+      stance: 'conditional',
+      claim: '咖啡烘焙工作室须在出资协议中写明先回收本金再分红，并厘清实缴资本与税务主体。',
+      evidence: ['按出资额确认实收资本后，若直接无偿转股给另两位可能触发个人所得税争议。', '未预留运营备用金就平分利润会加速早期现金断流。'],
+      flipCondition: '若约定回本前优先分配比例并采用合规代持或持股平台，则转为支持。',
+      confidence: 0.86,
+    },
+    legal_ip: {
+      stance: 'conditional',
+      claim: '有限公司可在公司章程中约定同股不同权分红，但必须配套退出回购条款和表决权安排。',
+      evidence: ['三人各占三分之一极易陷入 1:1:1 僵局且单方无法主导关键经营决策。', '配方、品牌商标与客户资产必须登记在工作室名下避免散伙纠纷。'],
+      flipCondition: '若章程明确资金方一票否决事项并落签离职回购价公式，则转为支持。',
+      confidence: 0.88,
+    },
+  };
+
+  const realModelLikeChannel: SeatChannel = {
+    id: 'claude-cli',
+    call: async (req, model) => {
+      if (req.seat === 'guest:guide') {
+        guideCalls++;
+        if (guideCalls === 1) {
+          // 首轮故意先返回包含 intl_trade_legal 且无列席的初始集合，验证后续 POST /guide 在 !customSeats 时能真实刷新持久化席位
+          return {
+            channel: 'claude-cli',
+            model,
+            latencyMs: 1,
+            text: JSON.stringify({
+              kind: 'equity',
+              restated: '你真正要决定的是：三人合伙开咖啡烘焙工作室的出资与股权分配结构。',
+              diagnosis: '出资 80% 却直接平分股权风险偏高，需要把资金风险和运营精力分开定价。',
+              blindSpots: [
+                '平分股权会让出资 80% 的一方失去对重大开支的拍板权。',
+                '缺乏成熟期与退出回购机制，合伙人中途离开也能带走全部股份。',
+              ],
+              assumptions: ['另两位合伙人负责烘焙技术与日常运营', '总启动资金尚未完全锁死上限'],
+              missing: ['三人是否全职及是否拿底薪', '启动总预算与亏损分担方式', '退出与回购定价条款'],
+              nextQuestion: {
+                question: '在三人合伙开咖啡烘焙工作室里，另外两位合伙人打算全职零底薪投入吗？',
+                whyItMatters: '决定劳务投入折股的合理区间',
+                quickOptions: ['全职零底薪', '全职拿底薪', '兼职参与'],
+              },
+              seats: ['ceo', 'hrd', 'intl_trade_legal'],
+              guests: [],
+            }),
+          };
+        }
+        // POST /api/sessions/:id/guide（第 1 次回答“无关”）：模拟真模型精准选出 5 核心席 + 2 列席，剔除 intl_trade_legal
+        return {
+          channel: 'claude-cli',
+          model,
+          latencyMs: 1,
+          text: JSON.stringify({
+            kind: 'equity',
+            restated: '你真正要决定的是：三人合伙开咖啡烘焙工作室时，如何在出资 80% 与平分诉求之间定出公平规则。',
+            diagnosis: '明白，这个问题不适用。我换个角度问，看看首期启动资金与最坏亏损边界。',
+            assumptions: ['三方尚未完成工商注册与章程签署'],
+            blindSpots: [
+              '不设退出回购价公式会导致中途散伙时股权锁死。',
+              '资金方与运营方的激励错配会在前 6 个月亏损期集中爆发。',
+            ],
+            missing: ['启动总预算与亏损分担方式', '退出与回购定价条款'],
+            nextQuestion: {
+              question: '关于三人合伙开咖啡烘焙工作室，你出 80% 的钱大概是多少预算，亏到多少会停？',
+              whyItMatters: '明确资金风险敞口上限',
+              quickOptions: ['30 万以内', '50-100 万', '尚未测算'],
+            },
+            selectedSeats: ['steward', 'ceo', 'hrd', 'cpa', 'legal_ip'],
+            recommendedGuests: [
+              '咖啡烘焙技术合伙人代表（从出力不怎么出钱的合伙人立场评估积极性与公平感）',
+              '餐饮连锁股权顾问（评估出资 80% 下的资金股与运营干股成熟方案）',
+            ],
+          }),
+        };
+      }
+      if (req.seat === 'steward') {
+        return {
+          channel: 'claude-cli',
+          model,
+          latencyMs: 1,
+          text: JSON.stringify({
+            conclusion: [
+              {
+                sentence: '不应直接按人头平分股权，建议把 80% 出资与运营出力分账定价并写入章程回购条款。',
+                utteranceIds: ['ceo@1', 'cpa@1', 'legal_ip@1'],
+              },
+            ],
+          }),
+        };
+      }
+      if (req.seat in mockSeatReplies) {
+        return { channel: 'claude-cli', model, latencyMs: 1, text: JSON.stringify(mockSeatReplies[req.seat]) };
+      }
+      // 2 位动态列席顾问各自给出差异化发言（避免触发回声门禁）
+      const guestIdx = req.seat.includes('2') || req.seat.includes('advisor-2') ? 2 : 1;
+      const guestReply = guestIdx === 1
+        ? {
+            stance: 'conditional',
+            claim: '如果全职泡在烘焙车间却只给极低股份，后期核心烘焙师可能失去把门店当自己生意的动力。',
+            evidence: ['精品咖啡烘焙的复购高度依赖稳定豆子品控与主理人手工投入。', '可以先按阶段利润达标逐步解锁运营干股而不是一口拒绝分享收益。'],
+            flipCondition: '若把运营干股与首年门店复购和盈利目标挂钩，则愿意接受初始非平分结构。',
+            confidence: 0.81,
+          }
+        : {
+            stance: 'conditional',
+            claim: '餐饮与烘焙小店常用先按出资比例回本、回本后再按贡献调高分红比例的双阶段分配法。',
+            evidence: ['头一年先把 80% 资金本金收回可显著降低出资方的不安全感。', '回本之后提高实际干活团队的分红比例更能兼顾长期扩张意愿。'],
+            flipCondition: '若三方接受先回本再调整分红比例并配套退出条款，则转为支持落签。',
+            confidence: 0.84,
+          };
+      return { channel: 'claude-cli', model, latencyMs: 1, text: JSON.stringify(guestReply) };
+    },
+  };
+
+  const s = await boot(realModelLikeChannel);
+  try {
+    // 1) 创建不传自定义席位的 open_inquiry 会话
+    const created = await s.api('POST', '/api/sessions', {
+      edition: 'executive',
+      locale: 'zh-CN',
+      mode: 'open_inquiry',
+      idea,
+    });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    const sid = created.body.id as string;
+    assert.equal(s.store.get(sid)!.customSeats, false, '未传自定义席位时 customSeats 必须为 false');
+
+    // 2) 真实走 POST /api/sessions/:id/guide（第 1 次回答“无关”）→ 刷新动态席位为 5 核心席 + 2 位列席（剔除 intl_trade_legal）
+    const g1 = await s.api('POST', `/api/sessions/${sid}/guide`, { message: '你的问题和我的问题无关' });
+    assert.equal(g1.status, 200, JSON.stringify(g1.body));
+    assert.equal(g1.body.turn.skipStreak, 1);
+    assert.equal(g1.body.autoStarted, false);
+    assert.equal(s.store.get(sid)!.customSeats, false, '系统自动分诊保存动态席位后仍应保持 customSeats = false');
+
+    const snap = await s.api('GET', `/api/sessions/${sid}`);
+    assert.equal(snap.status, 200);
+    const snapSeatIds = (snap.body.seats as Array<{ id: string }>).map((x) => x.id);
+    const guestIds = snapSeatIds.filter((id) => id.startsWith('guest:'));
+    assert.equal(guestIds.length, 2, `快照应包含 2 位动态列席，实际：${snapSeatIds.join(',')}`);
+    assert.deepEqual(
+      snapSeatIds,
+      ['steward', 'ceo', 'hrd', 'cpa', 'legal_ip', ...guestIds],
+      'GET /api/sessions/:id 快照里的 seats 必须严格等于分诊 selectedSeats + 2 位列席',
+    );
+    assert.equal(snapSeatIds.includes('intl_trade_legal'), false, '快照 seats 绝不能包含 intl_trade_legal');
+
+    // 3) 第 2 次回答“无关”触发 skipStreak >= 2 自动开跑
+    const g2 = await s.api('POST', `/api/sessions/${sid}/guide`, { message: '你的问题和我的问题无关' });
+    assert.equal(g2.status, 200, JSON.stringify(g2.body));
+    assert.equal(g2.body.turn.skipStreak, 2);
+    assert.equal(g2.body.autoStarted, true);
+
+    const evs = await s.events(sid, (e) => e.type === 'verdict');
+    const doneSeats = new Set(
+      evs
+        .map(([, ev]) => ev)
+        .filter((ev): ev is Extract<ServerEvent, { type: 'seat.done' }> => ev.type === 'seat.done')
+        .map((ev) => ev.utterance.seat),
+    );
+    assert.ok(doneSeats.has('cpa'), `seat.done 应包含 cpa，实际：${[...doneSeats].join(',')}`);
+    assert.ok(doneSeats.has('legal_ip'), `seat.done 应包含 legal_ip，实际：${[...doneSeats].join(',')}`);
+    for (const gid of guestIds) {
+      assert.ok(doneSeats.has(gid as any), `seat.done 应包含动态列席 ${gid}，实际：${[...doneSeats].join(',')}`);
+    }
+    assert.equal(doneSeats.has('intl_trade_legal'), false, `seat.done 绝不能出现 intl_trade_legal，实际：${[...doneSeats].join(',')}`);
+
+    // 4) 验证显式调用 POST /api/sessions/:id/seats 会置 customSeats = true，后续 /guide 不再覆盖
+    guideCalls = 0;
+    const created2 = await s.api('POST', '/api/sessions', {
+      edition: 'executive',
+      locale: 'zh-CN',
+      mode: 'open_inquiry',
+      idea,
+    });
+    const sid2 = created2.body.id as string;
+    const setSeats = await s.api('POST', `/api/sessions/${sid2}/seats`, {
+      guests: [{ name: '用户自选咖啡顾问', focus: '只看门店选址与租售比' }],
+    });
+    assert.equal(setSeats.status, 200, JSON.stringify(setSeats.body));
+    assert.equal(s.store.get(sid2)!.customSeats, true, '显式调用 /seats 后 customSeats 必须为 true');
+
+    const gAfterCustom = await s.api('POST', `/api/sessions/${sid2}/guide`, { message: '预算 50 万以内' });
+    assert.equal(gAfterCustom.status, 200, JSON.stringify(gAfterCustom.body));
+    const snap2Seats = (gAfterCustom.body.seats as Array<{ name: string }>).map((x) => x.name);
+    assert.ok(snap2Seats.includes('用户自选咖啡顾问'), '用户显式配置席位后，后续 /guide 不得覆盖用户席位');
+  } finally {
+    await s.close();
+  }
+});

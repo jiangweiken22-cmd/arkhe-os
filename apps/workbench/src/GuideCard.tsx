@@ -30,6 +30,9 @@ export function GuideCard({
     isOfflineReplay,
     liveModel: turn.liveModel,
   });
+  const takeText = turn.preliminaryTake?.trim() || (turn.turn === 1 ? turn.diagnosis?.trim() || '' : '');
+  const diagnosisText = turn.diagnosis?.trim() || '';
+  const showDiagnosis = Boolean(diagnosisText) && (turn.turn > 1 || !takeText) && diagnosisText !== takeText;
 
   return (
     <article className="msg bot guide-card" data-guide-turn={turn.turn} data-kind={turn.kind}>
@@ -68,7 +71,7 @@ export function GuideCard({
       )}
 
       {/* 2. 首轮初步看法（先给价值再提问） */}
-      {turn.preliminaryTake && (
+      {takeText && (
         <div className="guide-take">
           <div className="guide-sec-head">
             <span className="guide-sec-label">初步看法</span>
@@ -76,22 +79,22 @@ export function GuideCard({
               <button
                 type="button"
                 className="excerpt-btn"
-                onClick={() => onExcerpt('总管初步看法', turn.preliminaryTake!)}
+                onClick={() => onExcerpt('总管初步看法', takeText)}
               >
                 摘录进笔记
               </button>
             )}
           </div>
           <p className="guide-take-body">
-            <RichText text={turn.preliminaryTake} />
+            <RichText text={takeText} />
           </p>
         </div>
       )}
 
-      {/* 追问轮承接 / 跳过确认说明 */}
-      {(turn.turn > 1 || !turn.preliminaryTake) && turn.diagnosis && (
+      {/* 追问轮承接 / 跳过确认说明（避免紧邻重复渲染与初步看法完全相同的文本） */}
+      {showDiagnosis && (
         <p className="guide-diagnosis">
-          <RichText text={turn.diagnosis} />
+          <RichText text={diagnosisText} />
         </p>
       )}
 

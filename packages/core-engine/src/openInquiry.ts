@@ -2,7 +2,6 @@
 import {
   CORE_SEATS,
   defaultCoreSeats,
-  dutyOf,
   isCoreSeat,
   isGuestSeat,
   MAX_GUEST_SEATS,
@@ -44,7 +43,7 @@ export const TRIAGE_SYSTEM_PROMPT = `你是源策（ArkheOS）的总管，带领
  "nextQuestion":{"question":"只问1个最可能改变结论的问题，必须引用用户原话里的词","whyItMatters":"为什么这个答案会改变结论","quickOptions":["2-3个可以直接点选的回答"]},
  "seats":["从 ceo,hrd,cost_analyst,cpa,legal_ip,industry_compliance,intl_trade_legal,cto 中选与本问题相关的"],
  "guests":["0-2位列席视角，比如对方立场的代表"]}
-规则：不讨好用户；不说“好问题”；不问与问题类型无关的事（股权激励问题不要问付款、交付、发票）；说人话，不用黑话。`;
+规则：首轮必须填写 preliminaryTake（无论问题是否以问号或“对吗”结尾都要先给直接看法）；不讨好用户；不说“好问题”；不问与问题类型无关的事（股权激励问题不要问付款、交付、发票）；说人话，不用黑话。`;
 
 /** 追问轮系统提示词：严格单题、不重复、承接无关/跳过、更新 filled 与 missing */
 export const FOLLOWUP_SYSTEM_PROMPT = `你是源策（ArkheOS）的总管，正在帮用户把一个重要决定的关键前提补齐，然后交由顾问团正式讨论。
@@ -114,7 +113,7 @@ const KIND_REQUIRED_ELEMENTS: Record<InquiryKind, string[]> = {
 };
 
 const KIND_PATTERNS: ReadonlyArray<{ kind: InquiryKind; weight: number; re: RegExp }> = [
-  { kind: 'equity', weight: 5, re: /(股权|股份|分红|分红权|表决权|期权|合伙人|激励|薪酬|底薪|利润分成|干股|实股|成熟期|vesting|退出机制)/gi },
+  { kind: 'equity', weight: 5, re: /(股权|股份|分红|分红权|表决权|期权|合伙人|合伙|出资|激励|薪酬|底薪|利润分成|干股|实股|成熟期|vesting|退出机制)/gi },
   { kind: 'hire', weight: 3.5, re: /(招聘|招人|裁员|组织架构|团队扩张|外包|全职|兼职|汇报线|岗位|人才|扩编|分工|录用|offer)/gi },
   { kind: 'pricing', weight: 3.5, re: /(定价|客单价|价格|付费包|订阅|会员|套餐|涨价|降价|商业化|收费模式)/gi },
   { kind: 'personal', weight: 3.5, re: /(辞职|跳槽|转行|读博|考研|留学|买房|结婚|移民|个人发展|职业规划|副业|裸辞)/gi },
@@ -440,7 +439,7 @@ export function buildFallbackGuideTurn(
     kind,
     topicLabel: KIND_LABELS[kind],
     restated,
-    ...(turn === 1 && isCompleteQuestion(idea)
+    ...(turn === 1
       ? { preliminaryTake: '离线示例，非 AI 分析：当前未连接到真实推理模型，暂无法生成深度初步看法。恢复本地模型通道后即可获得完整分析，或直接进入顾问团讨论。' }
       : {}),
     diagnosis,
@@ -542,9 +541,15 @@ export function parseGuideReply(
     : (prev?.restated ?? `你真正要决定的是：${shortSnippet(idea, 36)}`);
   const restated = restatedRaw.startsWith('你真正要决定的是') ? restatedRaw : `你真正要决定的是：${restatedRaw}`;
 
-  const preliminaryTake = typeof parsed.preliminaryTake === 'string' && parsed.preliminaryTake.trim().length >= 20
+  // 首轮无论问题是否以“对吗”/问号结尾，只要模型输出了 preliminaryTake 均无条件保留
+  const rawPreliminaryTake = typeof parsed.preliminaryTake === 'string' && parsed.preliminaryTake.trim().length > 0
     ? parsed.preliminaryTake.trim().slice(0, 600)
     : undefined;
+  const rawDiagnosis = typeof parsed.diagnosis === 'string' && parsed.diagnosis.trim().length > 0
+    ? parsed.diagnosis.trim().slice(0, 400)
+    : undefined;
+  const preliminaryTake = rawPreliminaryTake
+    ?? (turn === 1 ? rawDiagnosis : undefined);
 
   const blindSpots = Array.isArray(parsed.blindSpots)
     ? parsed.blindSpots
@@ -581,20 +586,32 @@ export function parseGuideReply(
     ? filledFromModel
     : requiredElements.filter((el) => !missing.includes(el));
 
-  // 解析核心席位与列席（兼容 string[] 与 SeatSpec[]）
-  const parsedCore = Array.isArray(parsed.seats)
-    ? parsed.seats.filter((x): x is CoreSeat => typeof x === 'string' && isCoreSeat(x))
+  // 解析核心席位与列席（兼容 seats/selectedSeats 与 guests/recommendedGuests/suggestedGuests）
+  const rawSeats = Array.isArray(parsed.seats)
+    ? parsed.seats
+    : Array.isArray(parsed.selectedSeats)
+      ? parsed.selectedSeats
+      : undefined;
+  const parsedCore = rawSeats
+    ? rawSeats.filter((x): x is CoreSeat => typeof x === 'string' && isCoreSeat(x))
     : [];
   const coreSet = new Set<CoreSeat>(['steward', ...(parsedCore.length > 0 ? parsedCore : (prev?.selectedSeats.filter(isCoreSeat) ?? KIND_SEATS[kind]))]);
   const coreList = CORE_SEATS.filter((id) => coreSet.has(id));
 
   const usedIds = new Set<string>(coreList);
-  const parsedGuests: SeatSpec[] = Array.isArray(parsed.guests)
+  const rawGuests = Array.isArray(parsed.guests)
     ? parsed.guests
+    : Array.isArray(parsed.recommendedGuests)
+      ? parsed.recommendedGuests
+      : Array.isArray(parsed.suggestedGuests)
+        ? parsed.suggestedGuests
+        : undefined;
+  const parsedGuests: SeatSpec[] = rawGuests && rawGuests.length > 0
+    ? rawGuests
       .slice(0, MAX_GUEST_SEATS)
       .map((g, idx) => parseGuestEntry(g, usedIds, idx + 1))
       .filter((x): x is SeatSpec => Boolean(x))
-    : (prev?.suggestedGuests ?? []);
+    : (rawGuests && rawGuests.length === 0 && turn === 1 ? [] : (prev?.suggestedGuests ?? []));
 
   const selectedSeats: SeatId[] = [...coreList, ...parsedGuests.map((g) => g.id)];
 
@@ -629,17 +646,20 @@ export function parseGuideReply(
     }
   }
 
-  let diagnosis = typeof parsed.diagnosis === 'string' && parsed.diagnosis.trim().length > 0
-    ? parsed.diagnosis.trim().slice(0, 400)
-    : (turn === 1
-      ? '先给你一段初步看法和两个盲点，接着只问 1 个最影响结论的问题。'
-      : autoStart
-        ? '关键前提已经补齐，马上启动顾问团正式讨论。'
-        : '收到补充，已更新右侧决策图谱。');
+  let diagnosis = rawDiagnosis
+    ?? (preliminaryTake
+      ? preliminaryTake.slice(0, 400)
+      : (turn === 1
+        ? '先给你一段初步看法和两个盲点，接着只问 1 个最影响结论的问题。'
+        : autoStart
+          ? '关键前提已经补齐，马上启动顾问团正式讨论。'
+          : '收到补充，已更新右侧决策图谱。'));
 
   if (skippedNow && !diagnosis.includes('不适用')) {
     diagnosis = `明白，这个问题不适用。我换个角度问：${diagnosis}`;
   }
+
+  const finalPreliminaryTake = preliminaryTake ?? (turn === 1 ? diagnosis : undefined);
 
   const guestNames = parsedGuests.map((g) => g.name).join('、');
   const recommendedRoleSummary = guestNames
@@ -653,7 +673,7 @@ export function parseGuideReply(
       kind,
       topicLabel: KIND_LABELS[kind],
       restated,
-      ...(preliminaryTake ? { preliminaryTake } : {}),
+      ...(finalPreliminaryTake ? { preliminaryTake: finalPreliminaryTake } : {}),
       diagnosis,
       assumptions,
       blindSpots,
@@ -847,6 +867,56 @@ function shortLine(s: string, max = 72): string {
   return clean.length <= max ? clean : `${clean.slice(0, max - 1)}…`;
 }
 
+interface CanvasCandidate {
+  /** 用于全局去重的语义原文 */
+  rawText: string;
+  /** 参与关键词打分的语义文本 */
+  matchText: string;
+  /** 展示在画布格子里的精炼条目 */
+  display: string;
+  /** 候选来源优先级（高优先级优先占位） */
+  priority: number;
+  /** 是否仅属于缺失要素（仅命中缺失要素的格子必须保持 blindspot） */
+  isMissingOnly: boolean;
+  /** 状态灯信号 */
+  signal?: 'green' | 'yellow' | 'red';
+  /** 关联席位（用于主责席位加分） */
+  seatId?: SeatId;
+  /** 可溯源的发言 ID */
+  utteranceId?: string;
+  /** 首选格子提示（仅作轻量偏好，不强制广播） */
+  preferredCellId?: string;
+}
+
+const MAX_POINTS_PER_CELL = 2;
+
+function normalizeCanvasDedupKey(raw: string): string {
+  return raw
+    .replace(/^[^：:]{1,18}[：:]/, '')
+    .toLowerCase()
+    .replace(/[\s\p{P}\p{S}]+/gu, '')
+    .trim();
+}
+
+function scoreCellForCandidate(spec: CellSpec, cand: CanvasCandidate): number {
+  const re = new RegExp(spec.keywords.source, 'gi');
+  const matches = cand.matchText.match(re);
+  let score = 0;
+  if (matches && matches.length > 0) {
+    const uniqueHits = new Set(matches.map((m) => m.toLowerCase())).size;
+    score += uniqueHits * 2 + Math.min(2, (matches.length - uniqueHits) * 0.5);
+  }
+  if (cand.seatId && spec.seats.includes(cand.seatId)) {
+    // 席位主责加分：首位主责 +3，次要关联 +2
+    score += spec.seats[0] === cand.seatId ? 3 : 2;
+  }
+  if (cand.preferredCellId && spec.id === cand.preferredCellId) {
+    // 若首选格本身与该候选语义匹配（或为人群模拟等专属指标），给予轻量偏好
+    score += cand.seatId === undefined && score === 0 ? 1.5 : 1;
+  }
+  return score;
+}
+
 export function buildCanvasDiagnosis(input: BuildCanvasInput): CanvasDiagnosis {
   const locale = input.locale ?? 'zh-CN';
   const edition = input.edition ?? 'executive';
@@ -868,89 +938,228 @@ export function buildCanvasDiagnosis(input: BuildCanvasInput): CanvasDiagnosis {
   for (const r of input.rebuttals ?? []) rebuttalBySeat.set(r.seatId, r);
 
   const humanOpinions = input.humanOpinions ?? [];
+  const candidates: CanvasCandidate[] = [];
 
-  const cells: CanvasCell[] = specs.map((spec) => {
-    const points: string[] = [];
-    const utteranceIds: string[] = [];
-    let hasGreen = false;
-    let hasYellow = false;
-    let hasRed = false;
+  // 1) 顾问团发言（最高优先级，按语义与主责仅归入最匹配的 1 格）
+  for (const u of latestBySeat.values()) {
+    const reb = rebuttalBySeat.get(u.seat);
+    const claim = reb ? reb.claim : u.claim;
+    const stance = reb ? reb.finalStance : u.stance;
+    const hasVeto = reb ? reb.finalVeto : Boolean(u.veto);
+    const label = seatDisplayName(u.seat, locale, edition, input.seats);
+    const signal: 'green' | 'yellow' | 'red' = hasVeto || stance === 'oppose'
+      ? 'red'
+      : stance === 'conditional'
+        ? 'yellow'
+        : 'green';
+    candidates.push({
+      rawText: claim,
+      matchText: `${claim} ${u.evidence.join(' ')} ${u.flipCondition}`,
+      display: `${label}：${shortLine(claim, 64)}`,
+      priority: 100,
+      isMissingOnly: false,
+      signal,
+      seatId: u.seat,
+      utteranceId: u.id,
+    });
+  }
 
-    for (const u of latestBySeat.values()) {
-      const reb = rebuttalBySeat.get(u.seat);
-      const claim = reb ? reb.claim : u.claim;
-      const stance = reb ? reb.finalStance : u.stance;
-      const hasVeto = reb ? reb.finalVeto : Boolean(u.veto);
-      const text = `${claim} ${u.evidence.join(' ')} ${u.flipCondition}`;
-      const matched = spec.seats.includes(u.seat) || spec.keywords.test(text);
-      if (!matched) continue;
+  // 2) 目标人群模拟（单条归入最匹配的 1 个客群/相关方格子，绝不跨格复制）
+  if (input.audience && input.audience.sampleSize > 0) {
+    const low = Math.round(input.audience.willingness.lower * 100);
+    const high = Math.round(input.audience.willingness.upper * 100);
+    const display = `模拟人群（N=${input.audience.sampleSize}）：折算购买意愿 ${low}%–${high}%`;
+    const signal: 'green' | 'yellow' | 'red' = input.audience.willingness.upper < 0.15
+      ? 'red'
+      : input.audience.willingness.upper < 0.35
+        ? 'yellow'
+        : 'green';
+    candidates.push({
+      rawText: display,
+      matchText: `客户 人群 客群 意愿 ${input.audience.topTrustBlockers.join(' ')}`,
+      display,
+      priority: 90,
+      isMissingOnly: false,
+      signal,
+      preferredCellId: template === 'business_model_9' ? 'customer_segments' : 'stakeholders',
+    });
+  }
 
-      const label = seatDisplayName(u.seat, locale, edition, input.seats);
-      points.push(`${label}：${shortLine(claim, 64)}`);
-      if (!utteranceIds.includes(u.id)) utteranceIds.push(u.id);
+  // 3) 团队真人盲投（每条仅归入最匹配的 1 格）
+  for (const h of humanOpinions) {
+    const signal: 'green' | 'yellow' | 'red' = h.stance === 'oppose'
+      ? 'red'
+      : h.stance === 'conditional' || h.stance === 'caution'
+        ? 'yellow'
+        : 'green';
+    candidates.push({
+      rawText: h.claim,
+      matchText: `${h.claim} ${h.flipCondition ?? ''}`,
+      display: `真人盲投·${h.authorName}：${shortLine(h.claim, 56)}`,
+      priority: 85,
+      isMissingOnly: false,
+      signal,
+      preferredCellId: template === 'business_model_9' ? 'customer_segments' : 'stakeholders',
+    });
+  }
 
-      if (hasVeto || stance === 'oppose') hasRed = true;
-      else if (stance === 'conditional') hasYellow = true;
-      else if (stance === 'support' && !dutyOf(u.seat).veto) hasGreen = true;
-      else if (stance === 'support') hasGreen = true;
+  // 4) 开放追问内容（严禁把 preliminaryTake 广播复制到多格；仅使用 restated / blindSpots / assumptions / userInput / missing 并严格独占归槽）
+  for (const g of guideTurns) {
+    if (g.userInput && !isSkipOrIrrelevant(g.userInput) && !isStartNowCommand(g.userInput)) {
+      candidates.push({
+        rawText: g.userInput,
+        matchText: g.userInput,
+        display: `你的补充：${shortLine(g.userInput, 56)}`,
+        priority: 75,
+        isMissingOnly: false,
+        signal: 'yellow',
+      });
+    }
+  }
+  const latestGuide = guideTurns.at(-1);
+  if (latestGuide) {
+    for (const bs of latestGuide.blindSpots) {
+      if (!bs.trim() || bs.startsWith('离线示例')) continue;
+      candidates.push({
+        rawText: bs,
+        matchText: bs,
+        display: `盲点警示：${shortLine(bs, 64)}`,
+        priority: 70,
+        isMissingOnly: false,
+        signal: 'yellow',
+      });
+    }
+    for (const a of latestGuide.assumptions) {
+      if (!a.trim() || a.startsWith('离线示例')) continue;
+      candidates.push({
+        rawText: a,
+        matchText: a,
+        display: `隐含前提：${shortLine(a, 64)}`,
+        priority: 65,
+        isMissingOnly: false,
+        signal: 'yellow',
+      });
+    }
+    const cleanRestated = latestGuide.restated.replace(/^你真正要决定的是[：:]\s*/, '').trim();
+    if (cleanRestated && !cleanRestated.startsWith('离线示例')) {
+      candidates.push({
+        rawText: cleanRestated,
+        matchText: cleanRestated,
+        display: `核心议题：${shortLine(cleanRestated, 64)}`,
+        priority: 60,
+        isMissingOnly: false,
+        signal: 'yellow',
+        preferredCellId: template === 'business_model_9' ? 'value_prop' : 'goal',
+      });
+    }
+    for (const m of latestGuide.missing) {
+      if (!m.trim() || m.startsWith('离线示例')) continue;
+      candidates.push({
+        rawText: m,
+        matchText: m,
+        display: `待补要素：${shortLine(m, 56)}`,
+        priority: 20,
+        isMissingOnly: true,
+      });
+    }
+  }
+
+  candidates.sort((a, b) => b.priority - a.priority);
+
+  interface CellBucket {
+    spec: CellSpec;
+    concrete: CanvasCandidate[];
+    missing: CanvasCandidate[];
+    utteranceIds: string[];
+  }
+
+  const buckets: CellBucket[] = specs.map((spec) => ({
+    spec,
+    concrete: [],
+    missing: [],
+    utteranceIds: [],
+  }));
+
+  const usedRawKeys = new Set<string>();
+  const usedDisplayTexts = new Set<string>();
+
+  for (const cand of candidates) {
+    const rawKey = normalizeCanvasDedupKey(cand.rawText);
+    if (!rawKey || usedRawKeys.has(rawKey) || usedDisplayTexts.has(cand.display)) continue;
+
+    // 计算与各格语义得分，严格只选得分最高的 1 个格子
+    const ranked = buckets
+      .map((bucket, idx) => ({
+        bucket,
+        idx,
+        score: scoreCellForCandidate(bucket.spec, cand),
+      }))
+      .filter((x) => x.score > 0)
+      .sort((a, b) => {
+        if (b.score !== a.score) return b.score - a.score;
+        const aCount = a.bucket.concrete.length + a.bucket.missing.length;
+        const bCount = b.bucket.concrete.length + b.bucket.missing.length;
+        if (aCount !== bCount) return aCount - bCount;
+        return a.idx - b.idx;
+      });
+
+    if (ranked.length === 0) continue;
+
+    // 优先放入最匹配且尚未满 2 条的格；若首格已满，仅允许放入语义强匹配（score >= 2）的次优格，绝不硬塞
+    const chosen = ranked.find((r, i) => {
+      const targetList = cand.isMissingOnly ? r.bucket.missing : r.bucket.concrete;
+      if (targetList.length >= MAX_POINTS_PER_CELL) return false;
+      if (i === 0) return true;
+      return r.score >= 2;
+    });
+    if (!chosen) continue;
+
+    if (cand.isMissingOnly) {
+      chosen.bucket.missing.push(cand);
+    } else {
+      chosen.bucket.concrete.push(cand);
+    }
+    if (cand.utteranceId && !chosen.bucket.utteranceIds.includes(cand.utteranceId)) {
+      chosen.bucket.utteranceIds.push(cand.utteranceId);
+    }
+    usedRawKeys.add(rawKey);
+    usedDisplayTexts.add(cand.display);
+  }
+
+  const cells: CanvasCell[] = buckets.map(({ spec, concrete, missing, utteranceIds }) => {
+    // 凡没有匹配到具体内容（或仅命中 missing 缺失要素）的格子，必须诚实标为 blindspot
+    if (concrete.length === 0) {
+      const missingPoints = missing.slice(0, MAX_POINTS_PER_CELL).map((x) => x.display);
+      const summary = missingPoints.length > 0
+        ? `思考盲区（${spec.title}）：${missingPoints[0]}`
+        : `思考盲区：目前对话尚未覆盖「${spec.title}」（${spec.subtitle}），建议补充事实或让专家团专门深挖。`;
+      return {
+        id: spec.id,
+        title: spec.title,
+        subtitle: spec.subtitle,
+        status: 'blindspot' as CanvasCellStatus,
+        summary,
+        points: missingPoints,
+        utteranceIds,
+      };
     }
 
-    for (const g of guideTurns) {
-      const diagText = g.preliminaryTake ?? g.diagnosis;
-      if (diagText && !diagText.startsWith('离线示例') && spec.keywords.test(diagText)) {
-        points.push(`初步看法：${shortLine(diagText, 64)}`);
-        hasYellow = true;
-      }
-      for (const bs of g.blindSpots) {
-        if (!bs.startsWith('离线示例') && spec.keywords.test(bs)) {
-          points.push(`盲点警示：${shortLine(bs, 64)}`);
-          hasYellow = true;
-        }
-      }
-      if (g.userInput && !isSkipOrIrrelevant(g.userInput) && spec.keywords.test(g.userInput)) {
-        points.push(`你的补充：${shortLine(g.userInput, 56)}`);
-      }
-    }
-
-    if (input.audience && input.audience.sampleSize > 0) {
-      if (spec.id === 'customer_segments' || spec.id === 'revenue_streams' || spec.id === 'stakeholders' || spec.id === 'validation_exit') {
-        const low = Math.round(input.audience.willingness.lower * 100);
-        const high = Math.round(input.audience.willingness.upper * 100);
-        points.push(`模拟人群（N=${input.audience.sampleSize}）：折算购买意愿 ${low}%–${high}%`);
-        if (input.audience.willingness.upper < 0.15) hasRed = true;
-        else if (input.audience.willingness.upper < 0.35) hasYellow = true;
-        else hasGreen = true;
-      }
-    }
-    for (const h of humanOpinions) {
-      if (spec.keywords.test(h.claim) || (spec.id === 'stakeholders' && h.authorName)) {
-        points.push(`真人盲投·${h.authorName}：${shortLine(h.claim, 56)}`);
-        if (h.stance === 'oppose') hasRed = true;
-        else if (h.stance === 'conditional' || h.stance === 'caution') hasYellow = true;
-        else hasGreen = true;
-      }
-    }
-
-    const uniquePoints = [...new Set(points)].slice(0, 3);
-    let status: CanvasCellStatus = 'blindspot';
-    if (uniquePoints.length > 0) {
-      if (hasRed) status = 'red';
-      else if (hasYellow) status = 'yellow';
-      else if (hasGreen) status = 'green';
-      else status = 'yellow';
-    }
-
-    const summary = uniquePoints.length === 0
-      ? '思考盲区：目前对话尚未充分覆盖这一格，建议补充事实或让专家团专门深挖。'
-      : uniquePoints[0];
+    const points = concrete.slice(0, MAX_POINTS_PER_CELL).map((x) => x.display);
+    const hasRed = concrete.some((x) => x.signal === 'red');
+    const hasYellow = concrete.some((x) => x.signal === 'yellow');
+    const hasGreen = concrete.some((x) => x.signal === 'green');
+    let status: CanvasCellStatus = 'yellow';
+    if (hasRed) status = 'red';
+    else if (hasYellow) status = 'yellow';
+    else if (hasGreen) status = 'green';
 
     return {
       id: spec.id,
       title: spec.title,
       subtitle: spec.subtitle,
       status,
-      summary,
-      points: uniquePoints,
+      summary: points[0],
+      points,
       utteranceIds,
     };
   });

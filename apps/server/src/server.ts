@@ -376,7 +376,6 @@ export function createApp(o: AppOptions): Server {
   async function generateGuideTurn(
     sessionId: string,
     userInput: string | undefined,
-    opts: { customSeatsProvided?: boolean } = {},
   ): Promise<{ turn: GuideTurn; autoStarted: boolean }> {
     const r = session(sessionId);
     const turnNum = r.guide.length + 1;
@@ -457,8 +456,9 @@ export function createApp(o: AppOptions): Server {
     }
     const nextGuide = [...fresh.guide, turn];
     store.saveGuide(fresh.id, nextGuide, now());
-    if (turnNum === 1 && !opts.customSeatsProvided) {
+    if (fresh.mode === 'open_inquiry' && !fresh.customSeats && (turn.selectedSeats.length > 0 || (turn.suggestedGuests?.length ?? 0) > 0)) {
       const dynamicSeats = buildSeatsFromGuideTurn(turn, fresh.locale, fresh.edition);
+      // 系统自动分诊保存动态席位时保持 customSeats = false，不锁死后续分诊更新
       store.saveSeats(fresh.id, dynamicSeats, fresh.seatModels, now());
     }
     record(fresh.id, { type: 'guide.turn', turn });
@@ -559,13 +559,13 @@ export function createApp(o: AppOptions): Server {
         : { seats: buildDynamicSeatsForInquiry(idea, b.locale, b.edition), guestModels: {} };
       const seatModels = { ...parseSeatModels(b.seatModels, parsedSeats), ...guestModels };
       const id = randomUUID();
-      store.create({ id, edition: b.edition, locale: b.locale, idea, stopLossCny: 0, owner: '', seatModels, source, seats: parsedSeats, mode }, now());
+      store.create({ id, edition: b.edition, locale: b.locale, idea, stopLossCny: 0, owner: '', seatModels, source, seats: parsedSeats, mode, customSeats: hasCustomSeats }, now());
       if (mode === 'open_inquiry') {
         if (b.asyncGuide === true) {
-          void generateGuideTurn(id, undefined, { customSeatsProvided: hasCustomSeats });
+          void generateGuideTurn(id, undefined);
           return json(201, { id, state: 'grilling', source, seats: parsedSeats, mode, guide: [], runtimeInfo: computeRuntimeInfo() });
         }
-        await generateGuideTurn(id, undefined, { customSeatsProvided: hasCustomSeats });
+        await generateGuideTurn(id, undefined);
         const fresh = store.get(id)!;
         return json(201, { id, state: 'grilling', source, seats: fresh.seats, mode, guide: fresh.guide, runtimeInfo: computeRuntimeInfo() });
       }
@@ -576,7 +576,7 @@ export function createApp(o: AppOptions): Server {
       const r = session(g[1]);
       if (r.orch) throw new HttpError(409, 'guide closed: session already running');
       const message = text(b.message, 'message');
-      const { turn, autoStarted } = await generateGuideTurn(r.id, message, { customSeatsProvided: true });
+      const { turn, autoStarted } = await generateGuideTurn(r.id, message);
       const fresh = store.get(r.id)!;
       const snap = buildSnapshot(fresh);
       return json(200, { turn, guide: fresh.guide, seats: fresh.seats, autoStarted, canvas: snap.canvas, decisionMap: snap.decisionMap, runtimeInfo: snap.runtimeInfo });
@@ -637,6 +637,7 @@ export function createApp(o: AppOptions): Server {
         parentId: r.id,
         premise,
         humanNotes: [],
+        customSeats: r.customSeats,
       }, now());
       const forked = store.get(newId)!;
       const shouldRun = b.autoRun !== false;
@@ -673,7 +674,7 @@ export function createApp(o: AppOptions): Server {
       if (r.orch) throw new HttpError(409, 'seats locked: session already running');
       const { seats, guestModels } = parseSessionSeats(b, r.locale, r.edition, store);
       const nextSeatModels = { ...r.seatModels, ...parseSeatModels(b.seatModels, seats), ...guestModels };
-      store.saveSeats(r.id, seats, nextSeatModels, now());
+      store.saveSeats(r.id, seats, nextSeatModels, now(), true);
       return json(200, { seats });
     }
     if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/audience$/))) {
