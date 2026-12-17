@@ -1,11 +1,16 @@
-import { useState } from 'react';
+import { useContext, useState } from 'react';
 import type { AudiencePanelSummary, ForkPremise, SeatId, SeatSpec, SeatUtterance } from '@arkhe/shared-contracts';
 import type { ProcessItem, VerdictItem } from './thread';
 import type { ChallengeRecord, OrcadSessionLink } from './m18Types';
 import { derive48hAction } from './decisionMap';
 import { copy, seatName } from './shellCopy';
 import { formatCny, formatMonthDay } from './format';
-import { formatModelBadge } from './m19Helpers';
+import {
+  formatModelBadge,
+  formatUndecidedPremisesBanner,
+  mergeUndecidedPremises,
+  UndecidedPremisesContext,
+} from './m19Helpers';
 import { ChevronRightIcon } from './icons';
 import { RichText } from './RichText';
 import { plainThinkingHeadline } from './plainCopy';
@@ -17,6 +22,8 @@ export interface VerdictCardProps {
   audience?: AudiencePanelSummary | null;
   seats?: readonly SeatSpec[];
   isOfflineReplay?: boolean;
+  /** M3.1 未定前提列表（会与会话上下文和服务端前提缺口去重合并） */
+  undecidedPremises?: readonly string[];
   challenges?: Readonly<Record<string, ChallengeRecord[]>>;
   challengingId?: string | null;
   onChallenge?(utterance: SeatUtterance<SeatId>, question: string, newEvidence: string): Promise<ChallengeRecord | null>;
@@ -59,6 +66,7 @@ export function VerdictCard({
   audience,
   seats,
   isOfflineReplay,
+  undecidedPremises,
   challenges = {},
   challengingId = null,
   onChallenge,
@@ -104,10 +112,28 @@ export function VerdictCard({
   const verdictModelLabel = stewardChannel
     ? formatModelBadge(stewardChannel.model, { isOfflineReplay })
     : null;
-  const premiseGaps = item.order.premiseGaps ?? item.audit.premiseGaps ?? [];
+  const undecidedCtx = useContext(UndecidedPremisesContext);
+  const mergedUndecidedPremises = mergeUndecidedPremises(
+    undecidedPremises,
+    undecidedCtx.premises,
+    item.order.premiseGaps,
+    item.audit.premiseGaps,
+  );
+  const undecidedBannerText = formatUndecidedPremisesBanner(mergedUndecidedPremises);
 
   return (
     <article className={`card verdict${blocked ? ' blocked' : ''}`}>
+      {undecidedBannerText && (
+        <div
+          className="v-gaps-box v-undecided-banner"
+          role="note"
+          data-undecided-premises="true"
+          aria-label="未定前提声明"
+        >
+          {undecidedBannerText}
+        </div>
+      )}
+
       {/* 顶行：清晰的大白话方向建议 + 真实模型透明标注 */}
       <div className="v-head-meta">
         <span>总管汇总</span>
@@ -121,12 +147,6 @@ export function VerdictCard({
           </span>
         )}
       </div>
-
-      {premiseGaps.length > 0 && (
-        <div className="v-gaps-box" role="note" aria-label="前提缺口提醒">
-          <b>前提缺口提醒</b>：本次提前开辩，尚未补齐「{premiseGaps.join('、')}」，以下结论均建立在对应假设之上。
-        </div>
-      )}
 
       {blocked && veto && (
         <div className="veto-box">

@@ -1,8 +1,14 @@
-import { useState } from 'react';
+import { useContext, useState } from 'react';
 import type { ExtendedGuideTurn, GroundingBrief, MatchedFramework, ReferenceCase } from './m18Types';
 import { deriveSessionKnowledge, isLiveWebSource } from './bmcCanvas';
 import { formatSeconds } from './format';
-import { extractStreamingGuidePreview, formatModelBadge } from './m19Helpers';
+import {
+  extractStreamingGuidePreview,
+  extractUndecidedPremiseLabel,
+  formatModelBadge,
+  UndecidedPremisesContext,
+  ZERO_PRESSURE_EXIT_LABEL,
+} from './m19Helpers';
 import { RichText } from './RichText';
 
 export interface GuideCardProps {
@@ -19,6 +25,8 @@ export interface GuideCardProps {
   } | null;
   isOfflineReplay?: boolean;
   onQuickReply(text: string): void;
+  /** M3.1 零压力出口独立回调（绝不混入 onQuickReply 普通回答路径） */
+  onDeferPremise?(premiseLabel: string, questionText: string): void;
   onStartDebate(): void;
   onGround?(): void;
   onExcerpt?(label: string, text: string): void;
@@ -34,12 +42,21 @@ export function GuideCard({
   localKnowledge = null,
   isOfflineReplay,
   onQuickReply,
+  onDeferPremise,
   onStartDebate,
   onGround,
   onExcerpt,
 }: GuideCardProps) {
   const [metaOpen, setMetaOpen] = useState(false);
   const [knowledgeOpen, setKnowledgeOpen] = useState(false);
+  const undecidedCtx = useContext(UndecidedPremisesContext);
+  const premiseLabel = extractUndecidedPremiseLabel(turn);
+  const handleDeferPremise = () => {
+    if (!turn.nextQuestion || busy) return;
+    const questionText = turn.nextQuestion.question;
+    onDeferPremise?.(premiseLabel, questionText);
+    undecidedCtx.deferPremise(premiseLabel, questionText);
+  };
   const modelLabel = formatModelBadge(turn.modelUsed, {
     isOfflineReplay,
     liveModel: turn.liveModel,
@@ -304,19 +321,34 @@ export function GuideCard({
           {turn.nextQuestion.whyItMatters && (
             <div className="guide-q-why">为什么关键：{turn.nextQuestion.whyItMatters}</div>
           )}
-          {isLatest && !hasProcess && turn.nextQuestion.quickOptions.length > 0 && (
-            <div className="guide-options" role="group" aria-label="快捷回答选项">
-              {turn.nextQuestion.quickOptions.map((opt) => (
+          {isLatest && !hasProcess && (
+            <div className="guide-answer-controls">
+              {turn.nextQuestion.quickOptions.length > 0 && (
+                <div className="guide-options" role="group" aria-label="快捷回答选项">
+                  {turn.nextQuestion.quickOptions.map((opt) => (
+                    <button
+                      key={opt}
+                      type="button"
+                      className="guide-opt-btn"
+                      disabled={busy}
+                      onClick={() => onQuickReply(opt)}
+                    >
+                      {opt}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <div className="guide-zero-pressure-row">
                 <button
-                  key={opt}
                   type="button"
-                  className="guide-opt-btn"
+                  className="guide-defer-btn"
+                  data-zero-pressure-exit="true"
                   disabled={busy}
-                  onClick={() => onQuickReply(opt)}
+                  onClick={handleDeferPremise}
                 >
-                  {opt}
+                  {ZERO_PRESSURE_EXIT_LABEL}
                 </button>
-              ))}
+              </div>
             </div>
           )}
         </div>

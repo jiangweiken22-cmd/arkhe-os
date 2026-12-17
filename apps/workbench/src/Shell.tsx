@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { isGuestSeat } from '@arkhe/shared-contracts';
 import type { ErrorItem } from './thread';
 import { AudienceCalibrationForm } from './AudienceCalibrationForm';
@@ -11,7 +11,16 @@ import { Settings } from './Settings';
 import { Sidebar } from './Sidebar';
 import { ThreadView } from './ThreadView';
 import { copy } from './shellCopy';
-import { distillShortTitle, OPEN_INQUIRY_STARTERS } from './m19Helpers';
+import {
+  appendUndecidedPremise,
+  applyBaselineHoldToDraft,
+  BASELINE_HOLD_STARTER,
+  distillShortTitle,
+  loadUndecidedPremises,
+  OPEN_INQUIRY_STARTERS,
+  saveUndecidedPremises,
+  UndecidedPremisesContext,
+} from './m19Helpers';
 import type { ParsedSlashCommand } from './orcaWorkbench';
 import { useTheme } from './theme';
 import type { Workbench } from './useWorkbench';
@@ -72,6 +81,7 @@ export function Shell({ wb }: { wb: Workbench }) {
   const [rerunFocusTick, setRerunFocusTick] = useState(0);
   const [hasNew, setHasNew] = useState(false);
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(new Set());
+  const [undecidedPremises, setUndecidedPremises] = useState<string[]>([]);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -117,6 +127,41 @@ export function Shell({ wb }: { wb: Workbench }) {
     const el = scrollRef.current;
     if (el) el.scrollTop = 0;
   }, [wb.currentId, drawerOverlay]);
+
+  // 会话切换时同步该会话记录的未定前提（刷新页面或出结论后仍保留）
+  useEffect(() => {
+    setUndecidedPremises(wb.currentId ? loadUndecidedPremises(wb.currentId) : []);
+  }, [wb.currentId]);
+
+  const handleDeferPremise = useCallback(
+    (premiseLabel: string, _questionText: string) => {
+      const cleanLabel = premiseLabel.trim();
+      const sid = wb.currentId;
+      if (cleanLabel) {
+        setUndecidedPremises((prev) => {
+          const next = appendUndecidedPremise(prev, cleanLabel);
+          if (sid) saveUndecidedPremises(sid, next);
+          return next;
+        });
+      }
+      if (!wb.composer.busy) {
+        // 走跳过与未知风险语义推进，不把零压力出口按钮原文当作普通回答
+        const deferMsg = cleanLabel
+          ? `跳过「${cleanLabel}」：暂时不清楚，先当未知风险换个角度往下聊`
+          : '跳过这一题：暂时不清楚，先当未知风险换个角度往下聊';
+        void wb.send(deferMsg);
+      }
+    },
+    [wb],
+  );
+
+  const undecidedPremisesCtx = useMemo(
+    () => ({
+      premises: undecidedPremises,
+      deferPremise: handleDeferPremise,
+    }),
+    [undecidedPremises, handleDeferPremise],
+  );
 
   // 一开跑（或打开已开跑/已完结会话）：≥ 1440px 下自动展开常驻并默认激活「席位」页签
   useEffect(() => {
@@ -576,56 +621,58 @@ export function Shell({ wb }: { wb: Workbench }) {
         <div className="scroll" ref={scrollRef} hidden={isEmpty} onScroll={onScroll}>
           <div className="col" ref={contentRef}>
             {!isEmpty && wb.thread && (
-              <ThreadView
-                thread={wb.thread}
-                mode={sessionMode}
-                snapshot={wb.snapshot}
-                runtimeInfo={runtimeInfo}
-                guideStreamText={wb.guideStreamText}
-                busy={wb.composer.busy}
-                grounding={wb.grounding}
-                localKnowledge={wb.localKnowledge}
-                onGround={() => void wb.groundCurrentSession()}
-                seats={wb.seats}
-                answersCount={wb.answersCount}
-                audienceDraft={wb.audienceDraft}
-                savingSeats={wb.savingSeats}
-                savingAudience={wb.savingAudience}
-                onSaveSeats={wb.saveSeats}
-                onOpenSeatsDrawer={handleOpenSeatsDrawer}
-                onConfigureAudience={wb.configureAudience}
-                onStartRun={wb.startRun}
-                onQuickGuideReply={(text) => void wb.send(text)}
-                onFork={(premise) => void wb.forkWithPremise(premise)}
-                onExcerpt={wb.excerptToNote}
-                ownerRetryReason={wb.ownerRetryReason}
-                clarity={wb.clarity}
-                elapsedMs={wb.elapsedMs}
-                selectedUtteranceId={wb.seatDetail?.utterance.id ?? null}
-                resuming={wb.resuming}
-                exporting={wb.exporting}
-                challenges={wb.challenges}
-                challengingId={wb.challengingId}
-                onChallenge={wb.challengeAdvisor}
-                chatReplies={wb.chatReplies}
-                chatStreams={wb.chatStreams}
-                onMentionSeat={handleMentionSeat}
-                orcadLink={wb.orcadLink}
-                syncingOrcad={wb.syncingOrcad}
-                onSyncOrcad={() => void wb.syncWithOrcad('sync_gate')}
-                coachNotes={wb.coachNotes}
-                onDismissCoach={() => void wb.dismissCoachNote()}
-                onConfirmStopLoss={wb.confirmStopLoss}
-                onQuickOwner={() => void wb.send(copy.thread.ownerMe).then((sent) => sent && setDraft(''))}
-                onRestart={wb.restartWithSameIdea}
-                onResume={wb.resume}
-                onOpenSeat={handleOpenSeat}
-                onOpenMap={handleOpenMap}
-                onOpenLedger={handleOpenLedger}
-                onOpenAudit={handleOpenAudit}
-                onRerun={handleRerun}
-                onExport={wb.exportAudit}
-              />
+              <UndecidedPremisesContext.Provider value={undecidedPremisesCtx}>
+                <ThreadView
+                  thread={wb.thread}
+                  mode={sessionMode}
+                  snapshot={wb.snapshot}
+                  runtimeInfo={runtimeInfo}
+                  guideStreamText={wb.guideStreamText}
+                  busy={wb.composer.busy}
+                  grounding={wb.grounding}
+                  localKnowledge={wb.localKnowledge}
+                  onGround={() => void wb.groundCurrentSession()}
+                  seats={wb.seats}
+                  answersCount={wb.answersCount}
+                  audienceDraft={wb.audienceDraft}
+                  savingSeats={wb.savingSeats}
+                  savingAudience={wb.savingAudience}
+                  onSaveSeats={wb.saveSeats}
+                  onOpenSeatsDrawer={handleOpenSeatsDrawer}
+                  onConfigureAudience={wb.configureAudience}
+                  onStartRun={wb.startRun}
+                  onQuickGuideReply={(text) => void wb.send(text)}
+                  onFork={(premise) => void wb.forkWithPremise(premise)}
+                  onExcerpt={wb.excerptToNote}
+                  ownerRetryReason={wb.ownerRetryReason}
+                  clarity={wb.clarity}
+                  elapsedMs={wb.elapsedMs}
+                  selectedUtteranceId={wb.seatDetail?.utterance.id ?? null}
+                  resuming={wb.resuming}
+                  exporting={wb.exporting}
+                  challenges={wb.challenges}
+                  challengingId={wb.challengingId}
+                  onChallenge={wb.challengeAdvisor}
+                  chatReplies={wb.chatReplies}
+                  chatStreams={wb.chatStreams}
+                  onMentionSeat={handleMentionSeat}
+                  orcadLink={wb.orcadLink}
+                  syncingOrcad={wb.syncingOrcad}
+                  onSyncOrcad={() => void wb.syncWithOrcad('sync_gate')}
+                  coachNotes={wb.coachNotes}
+                  onDismissCoach={() => void wb.dismissCoachNote()}
+                  onConfirmStopLoss={wb.confirmStopLoss}
+                  onQuickOwner={() => void wb.send(copy.thread.ownerMe).then((sent) => sent && setDraft(''))}
+                  onRestart={wb.restartWithSameIdea}
+                  onResume={wb.resume}
+                  onOpenSeat={handleOpenSeat}
+                  onOpenMap={handleOpenMap}
+                  onOpenLedger={handleOpenLedger}
+                  onOpenAudit={handleOpenAudit}
+                  onRerun={handleRerun}
+                  onExport={wb.exportAudit}
+                />
+              </UndecidedPremisesContext.Provider>
             )}
           </div>
         </div>
@@ -683,22 +730,45 @@ export function Shell({ wb }: { wb: Workbench }) {
           </div>
         )}
         {isEmpty && wb.newSessionMode === 'open_inquiry' && (
-          <div className="starter-grid" aria-label="典型开放议题起步卡">
-            {OPEN_INQUIRY_STARTERS.map((card) => (
+          <div className="starter-stage">
+            <div className="starter-grid starter-grid-5" aria-label="白话切入方式">
+              {OPEN_INQUIRY_STARTERS.map((card) => (
+                <button
+                  type="button"
+                  className="starter-card"
+                  key={card.id}
+                  onClick={() => {
+                    setDraft(card.prompt);
+                    inputRef.current?.focus();
+                  }}
+                >
+                  <span className="starter-tag">{card.tag}</span>
+                  <b className="starter-title">{card.title}</b>
+                  <span className="starter-desc">{card.desc}</span>
+                </button>
+              ))}
+            </div>
+
+            <div className="baseline-hold-bar" role="region" aria-label="默认对照基准">
               <button
                 type="button"
-                className="starter-card"
-                key={card.id}
+                className={`baseline-hold-pill${draft.includes(BASELINE_HOLD_STARTER.title) ? ' on' : ''}`}
+                data-baseline-hold="true"
                 onClick={() => {
-                  setDraft(card.prompt);
+                  setDraft((prev) => applyBaselineHoldToDraft(prev));
                   inputRef.current?.focus();
                 }}
               >
-                <span className="starter-tag">{card.tag}</span>
-                <b className="starter-title">{card.title}</b>
-                <span className="starter-desc">{card.desc}</span>
+                <span className="baseline-hold-badge">{BASELINE_HOLD_STARTER.badge}</span>
+                <span className="baseline-hold-main">
+                  <b className="baseline-hold-title">{BASELINE_HOLD_STARTER.title}</b>
+                  <span className="baseline-hold-desc">{BASELINE_HOLD_STARTER.desc}</span>
+                </span>
+                <span className="baseline-hold-action">
+                  {draft.includes(BASELINE_HOLD_STARTER.title) ? '已加入对照' : '拿它当对照'}
+                </span>
               </button>
-            ))}
+            </div>
           </div>
         )}
         {isEmpty && wb.newSessionMode === 'business_pitch' && (

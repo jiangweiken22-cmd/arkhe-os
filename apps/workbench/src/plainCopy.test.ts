@@ -3,7 +3,23 @@ import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
+import { createServer as createViteServer } from 'vite';
+import {
+  appendUndecidedPremise,
+  applyBaselineHoldToDraft,
+  BASELINE_HOLD_STARTER,
+  extractUndecidedPremiseLabel,
+  formatUndecidedPremisesBanner,
+  loadUndecidedPremises,
+  mergeUndecidedPremises,
+  OPEN_INQUIRY_STARTERS,
+  saveUndecidedPremises,
+  ZERO_PRESSURE_EXIT_LABEL,
+} from './m19Helpers.js';
+import type { VerdictItem } from './thread.js';
 import {
   plainBlockerReason,
   plainMissingFactors,
@@ -331,12 +347,19 @@ test('M3.2 限定真实渲染路径的反黑话门禁：所有默认可见界面
     violations,
   );
 
-  // 3. 扫描 m19Helpers.ts 的 OPEN_INQUIRY_STARTERS
+  // 3. 扫描 m19Helpers.ts 的 OPEN_INQUIRY_STARTERS 与 BASELINE_HOLD_STARTER
   scanNamedConst(
     join(WORKBENCH_SRC, 'm19Helpers.ts'),
     'apps/workbench/src/m19Helpers.ts',
     'OPEN_INQUIRY_STARTERS',
     new Set(['id', 'prompt']),
+    violations,
+  );
+  scanNamedConst(
+    join(WORKBENCH_SRC, 'm19Helpers.ts'),
+    'apps/workbench/src/m19Helpers.ts',
+    'BASELINE_HOLD_STARTER',
+    new Set(['id', 'promptPrefix', 'standalonePrompt']),
     violations,
   );
 
@@ -373,4 +396,299 @@ test('M3.2 限定真实渲染路径的反黑话门禁：所有默认可见界面
     `真实渲染路径发现 ${violations.length} 处违禁黑话：\n`
       + violations.map((v) => `  - ${v.file}:${v.line} [${v.term}] → "${v.excerpt}"`).join('\n'),
   );
+});
+
+test('M3.1 5 种白话切入胶囊与独立默认对照基准「如果不做这事（守好老本行）」', () => {
+  assert.equal(OPEN_INQUIRY_STARTERS.length, 5, '空态必须提供 5 种白话切入胶囊');
+  assert.deepEqual(
+    OPEN_INQUIRY_STARTERS.map((s) => s.title),
+    [
+      '随便聊聊，理理思路',
+      '我有点东西，看能干啥',
+      '还原客户真实的一天',
+      '几个方案比一比',
+      '专挑死穴，泼我冷水',
+    ],
+  );
+  for (const starter of OPEN_INQUIRY_STARTERS) {
+    assert.ok(starter.tag.trim().length > 0);
+    assert.ok(starter.desc.trim().length >= 10);
+    assert.ok(starter.prompt.trim().length >= 20);
+  }
+
+  assert.equal(BASELINE_HOLD_STARTER.title, '如果不做这事（守好老本行）');
+  const fromEmpty = applyBaselineHoldToDraft('');
+  assert.ok(fromEmpty.includes('如果不做这事（守好老本行）'));
+  const appended = applyBaselineHoldToDraft('想投 18 万开社区自习室');
+  assert.ok(appended.startsWith('想投 18 万开社区自习室'));
+  assert.ok(appended.includes('如果不做这事（守好老本行）'));
+  assert.equal(applyBaselineHoldToDraft(appended), appended, '重复点击基准胶囊应幂等，不重复拼接');
+
+  // 确认 Shell.tsx 将默认对照基准渲染在独立的 .baseline-hold-bar 中，未混入 5 张 starter-grid
+  const shellSrc = readFileSync(join(WORKBENCH_SRC, 'Shell.tsx'), 'utf8');
+  const gridIdx = shellSrc.indexOf('starter-grid-5');
+  const barIdx = shellSrc.indexOf('baseline-hold-bar');
+  assert.ok(gridIdx > 0 && barIdx > gridIdx, 'Shell.tsx 应在 5 张切入胶囊网格外独立渲染 baseline-hold-bar');
+  assert.ok(shellSrc.includes('UndecidedPremisesContext.Provider'), 'Shell.tsx 必须用 UndecidedPremisesContext.Provider 包住 ThreadView');
+});
+
+test('M3.1 零压力出口独立路径、未定前提提取与会话级持久化', () => {
+  assert.equal(ZERO_PRESSURE_EXIT_LABEL, '还不确定，先把这当未知风险往下聊');
+
+  // 提取简洁未定前提短语
+  assert.equal(
+    extractUndecidedPremiseLabel({
+      topicLabel: '想做一件新事',
+      missing: ['预算与止损线', '谁全职负责'],
+      nextQuestion: {
+        id: 'q1',
+        seatLabel: '总管',
+        question: '这件事你的预算上限和最多能亏多少大概在什么范围？',
+        whyItMatters: '决定风险边界',
+        quickOptions: ['10万以内', '30万以内'],
+      },
+    }),
+    '预算与止损线',
+  );
+  assert.equal(
+    extractUndecidedPremiseLabel({
+      topicLabel: '先理理思路',
+      missing: [],
+      nextQuestion: {
+        id: 'q2',
+        seatLabel: '总管',
+        question: '关于你提到的「社区自习室」：首批付费客户从哪来？',
+        whyItMatters: '决定获客成本',
+        quickOptions: [],
+      },
+    }),
+    '首批付费客户从哪来',
+  );
+
+  // 会话级 localStorage 读写去重保序
+  const g = globalThis as { localStorage?: { getItem(k: string): string | null; setItem(k: string, v: string): void } };
+  const prevStorage = g.localStorage;
+  const mem = new Map<string, string>();
+  g.localStorage = {
+    getItem: (k: string) => mem.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      mem.set(k, v);
+    },
+  };
+  try {
+    const next1 = appendUndecidedPremise([], '预算与止损线');
+    const next2 = appendUndecidedPremise(next1, '首批获客渠道');
+    const next3 = appendUndecidedPremise(next2, '预算与止损线');
+    saveUndecidedPremises('sess-m31-test', next3);
+    assert.deepEqual(loadUndecidedPremises('sess-m31-test'), ['预算与止损线', '首批获客渠道']);
+  } finally {
+    g.localStorage = prevStorage;
+  }
+
+  // 确认 GuideCard.tsx 零压力按钮绑定独立 handleDeferPremise，绝不伪装走 onQuickReply
+  const guideSrc = readFileSync(join(WORKBENCH_SRC, 'GuideCard.tsx'), 'utf8');
+  assert.ok(guideSrc.includes('data-zero-pressure-exit="true"'));
+  assert.ok(guideSrc.includes('onClick={handleDeferPremise}'));
+  const deferHandlerMatch = /const handleDeferPremise = \(\) => \{[\s\S]*?\};/.exec(guideSrc);
+  assert.ok(deferHandlerMatch, 'GuideCard.tsx 应定义独立 handleDeferPremise');
+  assert.ok(deferHandlerMatch[0].includes('onDeferPremise'), '应优先调用独立回调 onDeferPremise');
+  assert.ok(deferHandlerMatch[0].includes('undecidedCtx.deferPremise'), '应写入 UndecidedPremisesContext');
+  assert.equal(deferHandlerMatch[0].includes('onQuickReply'), false, '严禁把零压力出口混入 onQuickReply 普通回答');
+
+  // 格式化函数边界断言
+  assert.equal(formatUndecidedPremisesBanner([]), null);
+  assert.equal(
+    formatUndecidedPremisesBanner(mergeUndecidedPremises(['预算与止损线'], ['预算与止损线', '首批获客渠道'])),
+    '下面的结论是在「预算与止损线、首批获客渠道」还没定的前提下给的，这几项一变，结论可能就变',
+  );
+});
+
+test('M3.1 端到端真组件渲染：零压力出口标记未定前提 → VerdictCard 顶部精确渲染声明条，空列表时不渲染', async () => {
+  const viteServer = await createViteServer({
+    root: WORKBENCH_ROOT,
+    configFile: false,
+    logLevel: 'silent',
+    esbuild: { jsx: 'automatic' },
+    server: { middlewareMode: true, hmr: false, ws: false },
+    appType: 'custom',
+  });
+
+  try {
+    const [m19Mod, guideMod, verdictMod] = await Promise.all([
+      viteServer.ssrLoadModule('/src/m19Helpers.ts'),
+      viteServer.ssrLoadModule('/src/GuideCard.tsx'),
+      viteServer.ssrLoadModule('/src/VerdictCard.tsx'),
+    ]);
+
+    const { UndecidedPremisesContext, extractUndecidedPremiseLabel: extractLabel } = m19Mod;
+    const { GuideCard } = guideMod;
+    const { VerdictCard } = verdictMod;
+
+    const sampleTurn = {
+      id: 'guide-1',
+      turn: 1,
+      kind: 'venture' as const,
+      topicLabel: '想做一件新事',
+      restated: '你真正要决定的是：要不要投 20 万开社区自习室。',
+      preliminaryTake: '先别急着签长租约，先把周边客流和定价摸清。',
+      diagnosis: '',
+      assumptions: ['周边学生和考公人群足够稳定'],
+      blindSpots: ['寒暑假淡季房租照付'],
+      nextQuestion: {
+        id: 'g1-q1',
+        seatLabel: '总管',
+        question: '关于社区自习室，你现在能承受的预算上限和停手线大概是多少？',
+        whyItMatters: '决定选址面积和装修投入',
+        quickOptions: ['10 万以内', '20 万左右'],
+      },
+      requiredElements: ['预算上限', '首批获客渠道'],
+      filled: [],
+      missing: ['预算上限', '首批获客渠道'],
+      skipStreak: 0,
+      selectedSeats: ['steward', 'ceo', 'cost_analyst'],
+      recommendedRoleSummary: '已挑 3 位对口顾问',
+      modelUsed: 'claude-opus-5-5',
+      channelUsed: 'claude-cli',
+      liveModel: true,
+      createdAt: 1700000000000,
+    };
+
+    // 1. 验证 GuideCard 在 isLatest && !hasProcess && nextQuestion 时渲染零压力出口按钮
+    const quickReplies: string[] = [];
+    const deferredLog: Array<{ label: string; question: string }> = [];
+    let sessionPremises: string[] = [];
+    const deferPremise = (label: string, question: string) => {
+      deferredLog.push({ label, question });
+      sessionPremises = appendUndecidedPremise(sessionPremises, label);
+    };
+
+    const guideHtml = renderToStaticMarkup(
+      React.createElement(
+        UndecidedPremisesContext.Provider,
+        { value: { premises: sessionPremises, deferPremise } },
+        React.createElement(GuideCard, {
+          turn: sampleTurn,
+          idea: '开一家社区 24 小时自助自习室',
+          isLatest: true,
+          hasProcess: false,
+          busy: false,
+          onQuickReply: (t: string) => quickReplies.push(t),
+          onDeferPremise: deferPremise,
+          onStartDebate: () => {},
+        }),
+      ),
+    );
+    assert.ok(guideHtml.includes('data-zero-pressure-exit="true"'), 'GuideCard 应渲染零压力出口按钮');
+    assert.ok(guideHtml.includes('还不确定，先把这当未知风险往下聊'), '零压力出口按钮文案必须一字不差');
+
+    // 非最新或已开跑时不渲染零压力出口按钮
+    const guideClosedHtml = renderToStaticMarkup(
+      React.createElement(GuideCard, {
+        turn: sampleTurn,
+        isLatest: true,
+        hasProcess: true,
+        busy: false,
+        onQuickReply: () => {},
+        onStartDebate: () => {},
+      }),
+    );
+    assert.equal(guideClosedHtml.includes('data-zero-pressure-exit="true"'), false);
+
+    // 2. 模拟用户点击零压力出口（不经 onQuickReply），写入未定前提并通过 Context 传入 VerdictCard
+    const extracted = extractLabel(sampleTurn);
+    deferPremise(extracted, sampleTurn.nextQuestion.question);
+    assert.equal(quickReplies.length, 0, '零压力出口绝不能调用 onQuickReply');
+    assert.deepEqual(sessionPremises, ['预算上限']);
+
+    const makeVerdictItem = (premiseGaps?: string[]): VerdictItem => ({
+      kind: 'verdict',
+      id: 'verdict',
+      verdict: 'pilot',
+      veto: null,
+      headline: '建议先做两周预售试水再签长约。',
+      reasons: [{ sentence: '先拿定金验证周边付费意愿', utteranceIds: ['ceo@1'] }],
+      moreCount: 0,
+      score: null,
+      stopLossCny: 80_000,
+      investPct: null,
+      investCny: null,
+      dissents: [{ seat: 'cost_analyst', claim: '淡季房租压力大', utteranceId: 'cost_analyst@1' }],
+      flips: [{ seat: 'cost_analyst', condition: '预售满 40 张月卡再签约', utteranceId: 'cost_analyst@1' }],
+      owner: '发起人',
+      reviewDates: { t30: '2027-01-16', t90: '2027-03-17' },
+      predictionCount: 0,
+      snapshotHash: 'm31hash001',
+      order: {
+        sessionId: 's-m31-1',
+        verdict: 'pilot',
+        quant: null,
+        stopLossCny: 80_000,
+        owner: '发起人',
+        reviewDates: { t30: '2027-01-16', t90: '2027-03-17' },
+        dissents: [{ seat: 'cost_analyst', claim: '淡季房租压力大', utteranceId: 'cost_analyst@1' }],
+        predictions: [],
+        snapshotHash: 'm31hash001',
+        cashflow: null,
+        ...(premiseGaps ? { premiseGaps } : {}),
+      },
+      audit: {
+        sessionId: 's-m31-1',
+        path: ['grilling', 'issued'],
+        rounds: 1,
+        echoBlocks: 0,
+        rewrites: 0,
+        failedGates: 0,
+        vetoes: [],
+        flipThresholds: [{ seat: 'cost_analyst', condition: '预售满 40 张月卡再签约', utteranceId: 'cost_analyst@1' }],
+        dissents: [{ seat: 'cost_analyst', claim: '淡季房租压力大', utteranceId: 'cost_analyst@1' }],
+        conclusion: [{ sentence: '先拿定金验证周边付费意愿', utteranceIds: ['ceo@1'] }],
+        channels: [{ seat: 'steward', channel: 'claude-cli', model: 'claude-opus-5-5', latencyMs: 120 }],
+        ...(premiseGaps ? { premiseGaps } : {}),
+      },
+    });
+
+    // 合并 Context（预算上限）与 order.premiseGaps（预算上限 + 首批获客渠道）→ 去重保序并渲染在 VerdictCard 最顶部
+    const verdictWithPremisesHtml = renderToStaticMarkup(
+      React.createElement(
+        UndecidedPremisesContext.Provider,
+        { value: { premises: sessionPremises, deferPremise } },
+        React.createElement(VerdictCard, {
+          item: makeVerdictItem(['预算上限', '首批获客渠道']),
+          onOpenSeat: () => {},
+          onOpenAudit: () => {},
+          onRerun: () => {},
+          onExport: () => {},
+          exporting: false,
+        }),
+      ),
+    );
+    const expectedBanner =
+      '下面的结论是在「预算上限、首批获客渠道」还没定的前提下给的，这几项一变，结论可能就变';
+    assert.ok(verdictWithPremisesHtml.includes('data-undecided-premises="true"'), 'VerdictCard 应渲染顶部未定前提声明条');
+    assert.ok(verdictWithPremisesHtml.includes(expectedBanner), `声明条文案必须精确匹配，实际片段：${verdictWithPremisesHtml.slice(0, 320)}`);
+    const bannerPos = verdictWithPremisesHtml.indexOf('data-undecided-premises="true"');
+    const headMetaPos = verdictWithPremisesHtml.indexOf('v-head-meta');
+    assert.ok(bannerPos > 0 && bannerPos < headMetaPos, '未定前提声明条必须位于裁决卡顶部（在总管汇总与结论行之前）');
+
+    // 3. 当未定前提为空列表且无 premiseGaps 时，整条声明绝不渲染
+    const verdictCleanHtml = renderToStaticMarkup(
+      React.createElement(
+        UndecidedPremisesContext.Provider,
+        { value: { premises: [], deferPremise: () => {} } },
+        React.createElement(VerdictCard, {
+          item: makeVerdictItem(undefined),
+          undecidedPremises: [],
+          onOpenSeat: () => {},
+          onOpenAudit: () => {},
+          onRerun: () => {},
+          onExport: () => {},
+          exporting: false,
+        }),
+      ),
+    );
+    assert.equal(verdictCleanHtml.includes('data-undecided-premises="true"'), false, '无未定前提时整条声明绝不渲染');
+    assert.equal(verdictCleanHtml.includes('还没定的前提下给的'), false, '无未定前提时不应出现声明文案');
+  } finally {
+    await viteServer.close();
+  }
 });
