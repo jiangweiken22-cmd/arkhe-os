@@ -316,7 +316,7 @@ function SeatMessageCard({
           {u ? (
             stanceBadge(u.stance, Boolean(u.veto))
           ) : entry.status === 'rewriting' ? (
-            <span className="orca-streaming-pill warn">门禁打回补充硬证据中…</span>
+            <span className="orca-streaming-pill warn">被要求拿出真数字，正在补…</span>
           ) : entry.status === 'waiting' ? (
             <span className="orca-streaming-pill">通道挂起等待恢复</span>
           ) : (
@@ -353,7 +353,7 @@ function SeatMessageCard({
             </>
           ) : (
             <p className="orca-msg-claim live">
-              {entry.preview ? <RichText text={entry.preview} /> : entry.status === 'rewriting' ? '正在按门禁要求补充可核验数字与证据…' : '正在群内输入判断…'}
+              {entry.preview ? <RichText text={entry.preview} /> : entry.status === 'rewriting' ? '被要求拿出真数字，正在补…' : '正在群内输入判断…'}
               {isSpeaking && <span className="orca-cursor" aria-hidden="true" />}
             </p>
           )}

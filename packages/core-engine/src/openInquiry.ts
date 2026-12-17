@@ -91,13 +91,13 @@ export interface QuestionTermGateResult {
 }
 
 export const KIND_LABELS: Record<InquiryKind, string> = {
-  venture: '新业务 / 产品立项',
+  venture: '想做一件新事',
   equity: '合伙人股权与激励',
   hire: '招聘与组织分工',
   pricing: '定价策略与商业化',
   strategy: '战略取舍与方向',
   personal: '个人职业与重大抉择',
-  other: '开放式综合决策',
+  other: '先理理思路',
 };
 
 const VALID_KINDS: ReadonlySet<string> = new Set<InquiryKind>([

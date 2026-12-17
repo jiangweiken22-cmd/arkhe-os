@@ -90,7 +90,7 @@ export function JumpPalette({
         id: 'act:new-pitch',
         group: '快捷动作',
         title: '+ 新建立项深度评估',
-        subtitle: '5 问摸底 + 止损线 + 全席位深度立项推演',
+        subtitle: '顺着聊几句，定个最多亏多少，然后全员开聊',
         keywords: '新建 立项 评估 pitch',
         run: () => {
           onClose();
@@ -104,7 +104,7 @@ export function JumpPalette({
         {
           id: 'act:ground',
           group: '快捷动作',
-          title: '全网检索补数与经管案例对齐',
+          title: '全网找资料和真实案例',
           subtitle: '/ground · 拉取实时外部证据与正反商业案例',
           badge: '/ground',
           keywords: '全网 检索 补数 案例 ground',
@@ -116,8 +116,8 @@ export function JumpPalette({
         {
           id: 'act:canvas',
           group: '快捷动作',
-          title: '查看商业模式九宫格',
-          subtitle: '/canvas · 白话 9 格体检与跨格商业闭环排雷',
+          title: '查看生意九宫格',
+          subtitle: '/canvas · 白话 9 格体检，查哪格有漏洞',
           badge: '/canvas',
           keywords: '商业模式 九宫格 画布 体检 canvas bmc',
           run: () => {
@@ -143,10 +143,10 @@ export function JumpPalette({
       list.push({
         id: 'act:orcad',
         group: '快捷动作',
-        title: '同步至 orcad 编排底座',
-        subtitle: '/orcad · 同步当前会话与待拍板门禁状态',
+        title: '挂进我的待办清单',
+        subtitle: '等你拍板的事，记到清单里',
         badge: '/orcad',
-        keywords: 'orcad 同步 门禁 底座 sync',
+        keywords: 'orcad 同步 门禁 底座 sync 待办',
         run: () => {
           onClose();
           onSyncOrcad();
@@ -156,8 +156,8 @@ export function JumpPalette({
         list.push({
           id: 'act:export',
           group: '快捷动作',
-          title: '导出决策审计报告 (.md)',
-          subtitle: '/export · 包含九宫格、Mermaid 脑图与完整审计',
+          title: '导出这次讨论（.md）',
+          subtitle: '含生意九宫格、思路图和全部依据',
           badge: '/export',
           keywords: '导出 报告 markdown export',
           run: () => {
@@ -201,7 +201,7 @@ export function JumpPalette({
         id: `seat:${c.id}`,
         group: '群内专家直达',
         title: `@点名：${c.label}`,
-        subtitle: c.isAll ? '召集多席位实时回应' : `在底部输入框预填 @${c.label} 并聚焦`,
+        subtitle: c.isAll ? '让所有顾问都说一句' : `在底部输入框预填 @${c.label} 并聚焦`,
         badge: c.badge,
         keywords: `@ ${c.label} ${c.id} ${c.aliases.join(' ')}`,
         run: () => {
@@ -305,7 +305,7 @@ export function JumpPalette({
             ref={inputRef}
             type="text"
             value={query}
-            placeholder="搜索会话、动作（如九宫格、补数、orcad）或 @点名专家…"
+            placeholder="找会话、找工具，或 @ 某位顾问…"
             aria-label="快速跳转搜索"
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={onKeyDown}

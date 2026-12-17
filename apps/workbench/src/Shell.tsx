@@ -60,7 +60,7 @@ export function Shell({ wb }: { wb: Workbench }) {
   const drawerOverlay = useMedia('(max-width: 1179px)');
   const [sidebarOpen, setSidebarOpen] = useState(() => !matchMedia('(max-width: 1023px)').matches);
   const [panelOpen, setPanelOpen] = useState(false);
-  const [panelTab, setPanelTab] = useState<RightPanelTab>('seats');
+  const [panelTab, setPanelTab] = useState<RightPanelTab>('tools');
   const [mapSubView, setMapSubView] = useState<'mindmap' | 'canvas'>('mindmap');
   const [mapSubViewTick, setMapSubViewTick] = useState(0);
   const [distillOpenTick, setDistillOpenTick] = useState(0);
@@ -104,13 +104,13 @@ export function Shell({ wb }: { wb: Workbench }) {
     setSidebarOpen(!narrow);
   }, [narrow]);
 
-  // 换会话：回到顶部、恢复“跟随底部”；桌面宽度（≥1180px）进入会话即默认展开右侧活体工作区，消灭大片空白！
+  // 换会话：回到顶部、恢复“跟随底部”；首屏未开口前绝不挂载右栏，开口后只亮 1 个当前最合用的小工具
   useEffect(() => {
     stickRef.current = true;
     setHasNew(false);
     setTitleExpanded(false);
     setEnginePopoverOpen(false);
-    setPanelTab('seats');
+    setPanelTab('tools');
     setPanelOpen(wb.currentId !== null && !drawerOverlay);
     prevHasProcessRef.current = false;
     prevHasAudienceRef.current = false;
@@ -405,6 +405,9 @@ export function Shell({ wb }: { wb: Workbench }) {
         seats={wb.seats}
         bindings={wb.bindings}
         orcadStatus={wb.orcadStatus}
+        localRadar={wb.localRadar}
+        privacyMode={wb.privacyMode}
+        onTogglePrivacyMode={(mode) => void wb.togglePrivacyMode(mode)}
         grounding={wb.grounding}
         mentioning={wb.mentioning}
         acknowledgedNeedsYou={wb.acknowledgedNeedsYou}
@@ -502,13 +505,13 @@ export function Shell({ wb }: { wb: Workbench }) {
                 )}
                 <div className="engine-orcad-sec">
                   <div className="engine-pop-head">
-                    <span>orcad 编排底座</span>
+                    <span>本机 AI 帮手</span>
                     <span className="meta">
                       {wb.orcadStatus.state === 'ready'
-                        ? `已连接${wb.orcadStatus.appVersion ? ` v${wb.orcadStatus.appVersion}` : ''}`
+                        ? `已接入 ${Math.max(1, wb.localRadar?.agents.length ?? wb.orcadStatus.agents.length)} 个`
                         : wb.orcadStatus.state === 'replay'
-                          ? '离线回放'
-                          : '本地模式'}
+                          ? '离线回看'
+                          : '纯本机模式'}
                     </span>
                   </div>
                   {!isEmpty && (
@@ -519,8 +522,8 @@ export function Shell({ wb }: { wb: Workbench }) {
                       onClick={() => void wb.syncWithOrcad('sync_gate')}
                     >
                       {wb.orcadLink
-                        ? `已同步门禁（${wb.orcadLink.gateStatus === 'pending' ? '待拍板' : wb.orcadLink.gateStatus === 'resolved' ? '已归档' : '已挂载'}）· 重新同步`
-                        : '同步当前会话至 orcad 门禁 →'}
+                        ? `已挂到待办清单（${wb.orcadLink.gateStatus === 'pending' ? '等你拍板' : wb.orcadLink.gateStatus === 'resolved' ? '已结案' : '已记下'}）· 再挂一次`
+                        : '把这件事挂进我的待办清单 →'}
                     </button>
                   )}
                 </div>
@@ -532,7 +535,7 @@ export function Shell({ wb }: { wb: Workbench }) {
                     setSettingsOpen(true);
                   }}
                 >
-                  调整各席位模型绑定 →
+                  换顾问背后用哪个 AI →
                 </button>
               </div>
             )}
@@ -610,6 +613,8 @@ export function Shell({ wb }: { wb: Workbench }) {
                 orcadLink={wb.orcadLink}
                 syncingOrcad={wb.syncingOrcad}
                 onSyncOrcad={() => void wb.syncWithOrcad('sync_gate')}
+                coachNotes={wb.coachNotes}
+                onDismissCoach={() => void wb.dismissCoachNote()}
                 onConfirmStopLoss={wb.confirmStopLoss}
                 onQuickOwner={() => void wb.send(copy.thread.ownerMe).then((sent) => sent && setDraft(''))}
                 onRestart={wb.restartWithSameIdea}
@@ -720,6 +725,7 @@ export function Shell({ wb }: { wb: Workbench }) {
         )}
       </main>
 
+      {!isEmpty && (
       <RightPanel
         open={effectivePanelOpen}
         overlay={drawerOverlay}
@@ -753,6 +759,8 @@ export function Shell({ wb }: { wb: Workbench }) {
         audienceDraft={wb.audienceDraft}
         calibrationOverride={wb.calibrationOverride}
         calibrationHistory={wb.calibrationHistory}
+        onApplyBusinessTemplate={wb.applyBusinessTemplate}
+        savingSeats={wb.savingSeats}
         seatsConfigSlot={
           !hasProcess && wb.thread ? (
             <SeatsConfigPanel
@@ -771,6 +779,7 @@ export function Shell({ wb }: { wb: Workbench }) {
           ) : undefined
         }
       />
+      )}
       {scrimOpen && (
         <div
           className="scrim"
@@ -783,8 +792,14 @@ export function Shell({ wb }: { wb: Workbench }) {
       {settingsOpen && (
         <Settings
           bindings={wb.bindings}
+          localRadar={wb.localRadar}
+          privacyMode={wb.privacyMode}
+          coachPreference={wb.coachPreference}
           onChange={wb.updateBinding}
           onReset={wb.resetBindings}
+          onRefreshRadar={() => void wb.refreshLocalRadar()}
+          onTogglePrivacyMode={(mode) => void wb.togglePrivacyMode(mode)}
+          onToggleCoachPreference={(enabled) => void wb.toggleCoachPreference(enabled)}
           onClose={() => setSettingsOpen(false)}
         />
       )}

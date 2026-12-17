@@ -417,8 +417,8 @@ test('MCP stdio M2.2：orcad_status 与 ask_advisor 工具端到端闭环', asyn
       }),
     );
     assert.match(advisorText, /# 源策专家群聊实时回复/);
-    assert.match(advisorText, /财税合规官（`cpa`）/);
-    assert.match(advisorText, /法务与知识产权（`legal_ip`）/);
+    assert.match(advisorText, /管钱和税的人（`cpa`）/);
+    assert.match(advisorText, /看合同的人（`legal_ip`）/);
     assert.match(advisorText, /核心判断/);
     assert.match(advisorText, /改判条件/);
     assert.match(advisorText, new RegExp(`网页页面：${h.baseUrl}/#s=${id}`));

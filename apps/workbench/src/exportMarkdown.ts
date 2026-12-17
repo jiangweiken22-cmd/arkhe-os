@@ -1,16 +1,16 @@
 import type { SeatId, SeatSpec } from '@arkhe/shared-contracts';
-import type { Thread, VerdictItem } from './thread';
+import type { Thread, VerdictItem } from './thread.js';
 import type {
   ExtendedSessionSnapshot,
   GroundingBrief,
   HumanOpinion,
   MatchedFramework,
   ReferenceCase,
-} from './m18Types';
-import { buildBmcMarkdownSection, buildBmcNineGrid, deriveSessionKnowledge } from './bmcCanvas';
-import { buildClientDecisionMap, buildMermaidMindmap, derive48hAction } from './decisionMap';
-import { copy, regimeName, seatName } from './shellCopy';
-import { formatCny, formatMonthDay, formatMonthDayOf, formatSeconds } from './format';
+} from './m18Types.js';
+import { buildBmcMarkdownSection, buildBmcNineGrid, deriveSessionKnowledge } from './bmcCanvas.js';
+import { buildClientDecisionMap, buildMermaidMindmap, derive48hAction } from './decisionMap.js';
+import { copy, regimeName, seatName } from './shellCopy.js';
+import { formatCny, formatMonthDay, formatMonthDayOf, formatSeconds } from './format.js';
 
 function refSeats(utteranceIds: readonly string[], seats?: readonly SeatSpec[]): string {
   return [...new Set(utteranceIds.map((id) => seatName(id.split('@')[0] as SeatId, seats)))].join('、');

@@ -10,7 +10,7 @@ import {
 import type { Orchestration } from '@arkhe/core-engine/orchestrator';
 import {
   defaultCoreSeats,
-  type AudienceDraft, type ChatRoomReplyRecord, type Edition, type ForkPremise, type GuideTurn, type HumanOpinion, type Locale,
+  type AudienceDraft, type BusinessTemplateId, type ChatRoomReplyRecord, type CoachNote, type CoachPreference, type Edition, type ForkPremise, type GuideTurn, type HumanOpinion, type Locale,
   type MidRunNote, type OrcadSessionLink, type PersonaCard, type PersonaSeatTier, type Prediction, type SeatId, type SeatRebuttalRecord,
   type SeatSpec, type ServerEvent, type SessionMode, type SessionSource, type SessionState, type Verdict,
 } from '@arkhe/shared-contracts';
@@ -56,6 +56,10 @@ export interface SessionRow {
   customSeats: boolean;
   /** 信息缺口外部补数与权威经管语料摘要 */
   groundingBrief: GroundingBrief | null;
+  /** 会话发起人身份标识（用于私密心智锦囊服务端身份过滤） */
+  initiatorId: string;
+  /** 静默匹配或用户切换的 6 大生意模板 ID */
+  businessTemplateId: BusinessTemplateId | null;
 }
 
 export interface AudienceCalibrationEntry {
@@ -96,7 +100,8 @@ CREATE TABLE IF NOT EXISTS sessions(
   audience TEXT, human_opinions_json TEXT NOT NULL DEFAULT '[]',
   mode TEXT NOT NULL DEFAULT 'business_pitch', guide_json TEXT NOT NULL DEFAULT '[]',
   parent_id TEXT, premise_json TEXT, human_notes_json TEXT NOT NULL DEFAULT '[]',
-  custom_seats INTEGER NOT NULL DEFAULT 0, grounding_json TEXT);
+  custom_seats INTEGER NOT NULL DEFAULT 0, grounding_json TEXT,
+  initiator_id TEXT NOT NULL DEFAULT 'initiator-local', business_template_id TEXT);
 DROP TRIGGER IF EXISTS sessions_frozen;
 CREATE TRIGGER sessions_frozen BEFORE UPDATE OF edition, locale, idea, stop_loss, owner, answers, state, orch, seat_models, source, seats, audience, custom_seats ON sessions WHEN OLD.state = 'issued'
   BEGIN SELECT RAISE(ABORT, 'session issued: snapshot frozen'); END;
@@ -130,6 +135,11 @@ CREATE TABLE IF NOT EXISTS session_chat_replies(
   id TEXT PRIMARY KEY, session_id TEXT NOT NULL, reply_json TEXT NOT NULL, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS session_orcad_links(
   session_id TEXT PRIMARY KEY, link_json TEXT NOT NULL, updated_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS session_coach_notes(
+  id TEXT PRIMARY KEY, session_id TEXT NOT NULL, initiator_id TEXT NOT NULL,
+  data_json TEXT NOT NULL, dismissed INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS user_preferences(
+  key TEXT PRIMARY KEY, value_json TEXT NOT NULL, updated_at INTEGER NOT NULL);
 `;
 
 export class Store {
@@ -151,6 +161,8 @@ export class Store {
     try { this.db.exec("ALTER TABLE sessions ADD COLUMN human_notes_json TEXT NOT NULL DEFAULT '[]'"); } catch {}
     try { this.db.exec('ALTER TABLE sessions ADD COLUMN custom_seats INTEGER DEFAULT 0'); } catch {}
     try { this.db.exec('ALTER TABLE sessions ADD COLUMN grounding_json TEXT'); } catch {}
+    try { this.db.exec("ALTER TABLE sessions ADD COLUMN initiator_id TEXT NOT NULL DEFAULT 'initiator-local'"); } catch {}
+    try { this.db.exec('ALTER TABLE sessions ADD COLUMN business_template_id TEXT'); } catch {}
     try { this.db.exec("ALTER TABLE audience_calibration ADD COLUMN history TEXT NOT NULL DEFAULT '[]'"); } catch {}
     try { this.db.exec("ALTER TABLE personas ADD COLUMN option_swap_json TEXT NOT NULL DEFAULT '{}'"); } catch {}
     try { this.db.exec('ALTER TABLE personas ADD COLUMN verification_meta_json TEXT'); } catch {}
@@ -162,7 +174,7 @@ export class Store {
   }
 
   create(
-    r: Omit<SessionRow, 'answers' | 'orch' | 'source' | 'seats' | 'audience' | 'humanOpinions' | 'mode' | 'guide' | 'parentId' | 'premise' | 'humanNotes' | 'customSeats' | 'groundingBrief'> & {
+    r: Omit<SessionRow, 'answers' | 'orch' | 'source' | 'seats' | 'audience' | 'humanOpinions' | 'mode' | 'guide' | 'parentId' | 'premise' | 'humanNotes' | 'customSeats' | 'groundingBrief' | 'initiatorId' | 'businessTemplateId'> & {
       source?: SessionSource;
       seats?: SeatSpec[];
       audience?: AudienceDraft | null;
@@ -174,12 +186,14 @@ export class Store {
       answers?: string[];
       customSeats?: boolean;
       groundingBrief?: GroundingBrief | null;
+      initiatorId?: string;
+      businessTemplateId?: BusinessTemplateId | null;
     },
     updatedAt = Date.now(),
   ) {
     const seats = r.seats?.length ? r.seats : defaultCoreSeats(r.locale, r.edition);
     this.db.prepare(
-      'INSERT INTO sessions(id, edition, locale, idea, stop_loss, owner, answers, seat_models, updated_at, source, seats, audience, mode, guide_json, parent_id, premise_json, human_notes_json, custom_seats, grounding_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO sessions(id, edition, locale, idea, stop_loss, owner, answers, seat_models, updated_at, source, seats, audience, mode, guide_json, parent_id, premise_json, human_notes_json, custom_seats, grounding_json, initiator_id, business_template_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
     ).run(
       r.id, r.edition, r.locale, r.idea, r.stopLossCny, r.owner,
       JSON.stringify(r.answers ?? []),
@@ -195,6 +209,8 @@ export class Store {
       JSON.stringify(r.humanNotes ?? []),
       r.customSeats ? 1 : 0,
       r.groundingBrief ? JSON.stringify(r.groundingBrief) : null,
+      r.initiatorId?.trim() || 'initiator-local',
+      r.businessTemplateId ?? null,
     );
   }
 
@@ -276,6 +292,8 @@ export class Store {
       humanNotes,
       customSeats: Boolean(r.custom_seats),
       groundingBrief,
+      initiatorId: typeof r.initiator_id === 'string' && r.initiator_id.trim() ? r.initiator_id.trim() : 'initiator-local',
+      businessTemplateId: typeof r.business_template_id === 'string' && r.business_template_id ? (r.business_template_id as BusinessTemplateId) : null,
     };
   }
 
@@ -646,5 +664,82 @@ export class Store {
   insertPredictions(ps: readonly Prediction<SeatId>[]) {
     const ins = this.db.prepare('INSERT INTO predictions(id, session_id, seat, statement, prob, locked_at, due_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
     for (const p of ps) ins.run(p.id, p.sessionId, p.seat ?? null, p.statement, p.prob, p.lockedAt, p.dueAt);
+  }
+
+  saveBusinessTemplate(id: string, templateId: BusinessTemplateId, seats: SeatSpec[], updatedAt = Date.now()) {
+    this.db.prepare('UPDATE sessions SET business_template_id = ?, seats = ?, custom_seats = 1, updated_at = ? WHERE id = ?')
+      .run(templateId, JSON.stringify(seats), updatedAt, id);
+  }
+
+  listCoachNotes(sessionId: string): CoachNote[] {
+    const rows = this.db.prepare(
+      'SELECT data_json, dismissed FROM session_coach_notes WHERE session_id = ? ORDER BY created_at ASC, rowid ASC',
+    ).all(sessionId) as { data_json: string; dismissed: number }[];
+    return rows.map((r) => {
+      const parsed = JSON.parse(r.data_json) as CoachNote;
+      return { ...parsed, ...(r.dismissed ? { dismissed: true } : {}) };
+    });
+  }
+
+  insertCoachNote(note: CoachNote) {
+    this.db.prepare(
+      'INSERT OR REPLACE INTO session_coach_notes(id, session_id, initiator_id, data_json, dismissed, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+    ).run(note.id, note.sessionId, note.initiatorId, JSON.stringify(note), note.dismissed ? 1 : 0, note.createdAt);
+  }
+
+  getCoachPreference(initiatorId = 'initiator-local'): CoachPreference {
+    const row = this.db.prepare('SELECT value_json FROM user_preferences WHERE key = ?')
+      .get(`coach:${initiatorId}`) as { value_json: string } | undefined;
+    if (!row) return { enabled: true, dismissCount: 0 };
+    try {
+      const parsed = JSON.parse(row.value_json) as Partial<CoachPreference>;
+      return {
+        enabled: parsed.enabled !== false,
+        dismissCount: typeof parsed.dismissCount === 'number' && Number.isFinite(parsed.dismissCount) ? parsed.dismissCount : 0,
+      };
+    } catch {
+      return { enabled: true, dismissCount: 0 };
+    }
+  }
+
+  setCoachPreference(enabled: boolean, initiatorId = 'initiator-local', updatedAt = Date.now()): CoachPreference {
+    const cur = this.getCoachPreference(initiatorId);
+    const next: CoachPreference = { enabled, dismissCount: enabled ? 0 : cur.dismissCount };
+    this.db.prepare(
+      'INSERT OR REPLACE INTO user_preferences(key, value_json, updated_at) VALUES (?, ?, ?)',
+    ).run(`coach:${initiatorId}`, JSON.stringify(next), updatedAt);
+    return next;
+  }
+
+  dismissCoachNotesForSession(sessionId: string, initiatorId = 'initiator-local', updatedAt = Date.now()): CoachPreference {
+    this.db.prepare('UPDATE session_coach_notes SET dismissed = 1 WHERE session_id = ? AND initiator_id = ?')
+      .run(sessionId, initiatorId);
+    const cur = this.getCoachPreference(initiatorId);
+    const dismissCount = cur.dismissCount + 1;
+    // Opus §5.3：用户关掉过两次 → 本账号默认关闭，设置里留开关让他自己开回来
+    const next: CoachPreference = {
+      enabled: dismissCount >= 2 ? false : cur.enabled,
+      dismissCount,
+    };
+    this.db.prepare(
+      'INSERT OR REPLACE INTO user_preferences(key, value_json, updated_at) VALUES (?, ?, ?)',
+    ).run(`coach:${initiatorId}`, JSON.stringify(next), updatedAt);
+    return next;
+  }
+
+  countRecentSetbacks(initiatorId: string, sinceMs: number): number {
+    const rows = this.db.prepare(
+      "SELECT orch FROM sessions WHERE initiator_id = ? AND state = 'issued' AND updated_at >= ?",
+    ).all(initiatorId, sinceMs) as { orch: string | null }[];
+    let count = 0;
+    for (const r of rows) {
+      if (!r.orch) continue;
+      try {
+        const orch = JSON.parse(r.orch) as Orchestration;
+        const v = orch.order?.verdict;
+        if (v === 'graveyard' || v === 'blocked') count++;
+      } catch {}
+    }
+    return count;
   }
 }

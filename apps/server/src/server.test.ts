@@ -443,12 +443,14 @@ test('服务重启：运行中会话自动重发 pending 调用并出裁决', as
   } finally { await b.close(); }
 });
 
-test('会话自选模型：白名单外 400；选 deepseek-flash 的席位走 dsh，主模型无通道时降级事件写模型名', async () => {
+test('会话自选模型：非法格式 400、解锁本机扩展模型 201；选 deepseek-flash 的席位走 dsh，主模型无通道时降级事件写模型名', async () => {
   const f = fixtures.find(x => x.id === 'golden-01-go')!;
   const s = await boot(new Map<ChannelId, SeatChannel>([['claude-cli', new CassetteChannel(f)], ['dsh', new CassetteChannel(f, 'dsh')]]));
   try {
-    const bad = await s.api('POST', '/api/sessions', { edition: f.edition, locale: f.locale, idea: f.idea, seatModels: { ceo: { primaryModel: 'gpt-6', fallbackModel: 'claude-opus-5-5', effort: 'max' } } });
+    const bad = await s.api('POST', '/api/sessions', { edition: f.edition, locale: f.locale, idea: f.idea, seatModels: { ceo: { primaryModel: 'bad model; inject', fallbackModel: 'claude-opus-5-5', effort: 'max' } } });
     assert.equal(bad.status, 400);
+    const unlocked = await s.api('POST', '/api/sessions', { edition: f.edition, locale: f.locale, idea: f.idea, seatModels: { ceo: { primaryModel: 'ollama/qwen3:8b', fallbackModel: 'claude-opus-5-5', effort: 'max' } } });
+    assert.equal(unlocked.status, 201);
     assert.equal((await s.api('POST', '/api/sessions', { edition: f.edition, locale: f.locale, idea: f.idea, seatModels: { boss: {} } })).status, 400);
 
     const { body: { id } } = await s.api('POST', '/api/sessions', {
@@ -1560,6 +1562,8 @@ test('M2.1：POST /api/sessions/:id/ground 全网与经管补数 + SSE session.g
       distillPersona: true,
       grounding: true,
       rsi: true,
+      coach: true,
+      localRadar: true,
     });
 
     // 7) 已冻结（issued）会话调用 /ground 必须返回 409 禁止篡改快照
@@ -1724,7 +1728,7 @@ test('M2.2：GET /api/orcad/status + POST /api/sessions/:id/mention（@财税解
     assert.equal(grillMention.status, 200, JSON.stringify(grillMention.body));
     assert.equal(grillMention.body.replies.length, 1);
     assert.equal(grillMention.body.replies[0].seatId, 'cpa');
-    assert.equal(grillMention.body.replies[0].seatName, '财税合规官');
+    assert.equal(grillMention.body.replies[0].seatName, '管钱和税的人');
     assert.equal(grillMention.body.userNote.author, '创始人');
     assert.equal(s.store.getHumanNotes(sidGrill).length, 1);
 
@@ -1742,7 +1746,7 @@ test('M2.2：GET /api/orcad/status + POST /api/sessions/:id/mention（@财税解
     assert.equal(issuedMention.body.replies.length, 1);
     const legalReply = issuedMention.body.replies[0];
     assert.equal(legalReply.seatId, 'legal_ip');
-    assert.equal(legalReply.seatName, '法务与知识产权');
+    assert.equal(legalReply.seatName, '看合同的人');
     assert.equal(legalReply.blockedSycophancy, true, '无新证据试图从 oppose/veto 改为 support 必须被反阿谀锁拦截');
     assert.equal(legalReply.stance, 'oppose', '拦截后必须锁定回原立场 oppose');
 
@@ -1987,6 +1991,148 @@ test('M2.2 RC 终审加固：P1-1 纯口头数字拦截 vs 凭据实体词+数�
   } finally {
     releaseCpa?.();
     releaseOrcad?.();
+    await s.close();
+  }
+});
+
+
+test('M3.2 端到端闭环：6 套白话模板 + 本机雷达与断网绝密模式 + 私密心智教练按发起人过滤与故障静默跳过', async () => {
+  const fx = fixtures.find((x) => x.id === 'golden-05-blocked')!;
+  let coachFail = false;
+  const coachText =
+    '被卡住的是「先垫 6 个月货款」这一条，不是你看中的客户群——那部分顾问团也认了。\n\n同一批客户先收全款卖最贵型号，两周就见分晓。\n\n政策节奏你管不了，先放着。48 小时内能动的一件事：给三个老客户打电话确认能否先付定金。';
+
+  const ch = new Map<ChannelId, SeatChannel>([['claude-cli', new CassetteChannel(fx)]]);
+  const s = await boot(ch, new Store(), {
+    localHour: () => 14,
+    coachModelCaller: async () => {
+      if (coachFail) throw new Error('simulated coach model outage');
+      return { text: coachText, model: 'claude-opus-5-5', channel: 'claude-cli' };
+    },
+  });
+  const base = `http://127.0.0.1:${(s.app.address() as AddressInfo).port}`;
+
+  try {
+    // 1) 6 套白话业态模板查询与切换
+    const tplList = await s.api('GET', '/api/templates');
+    assert.equal(tplList.status, 200);
+    assert.equal(tplList.body.length, 6);
+    assert.ok(tplList.body.some((t: any) => t.label === '开店做餐饮'));
+
+    const created = await s.api('POST', '/api/sessions', {
+      edition: 'executive',
+      locale: 'zh-CN',
+      mode: 'open_inquiry',
+      idea: '已经投了 30 万开社区店，不甘心停手，准备再追加投入',
+      initiatorId: 'founder-alice',
+    });
+    assert.equal(created.status, 201);
+    const sid = created.body.id as string;
+
+    const switched = await s.api('POST', `/api/sessions/${sid}/template`, { templateId: 'offline_store' });
+    assert.equal(switched.status, 200);
+    assert.equal(switched.body.businessTemplateId, 'offline_store');
+    assert.ok(switched.body.seats.some((st: any) => st.name === '管货和交付的人'));
+    assert.ok(switched.body.seats.some((st: any) => st.name === '挑剔的买家'));
+
+    // 2) 本机智能体雷达 + 一键纯本机断网绝密模式
+    const radar = await s.api('GET', '/api/agents/radar');
+    assert.equal(radar.status, 200);
+    assert.ok(Array.isArray(radar.body.agents) && radar.body.agents.length > 0);
+    const privOn = await s.api('POST', '/api/privacy/mode', {
+      mode: 'offline_confidential',
+      ollamaModel: 'ollama/qwen3:8b',
+    });
+    assert.equal(privOn.status, 200);
+    assert.equal(privOn.body.offlineConfidentialMode, true);
+    assert.equal(privOn.body.activeOfflineModel, 'ollama/qwen3:8b');
+    await s.api('POST', '/api/privacy/mode', { mode: 'masked' });
+
+    // 3) 私密心智教练：故障时静默跳过，绝不输出生硬兜底安慰
+    coachFail = true;
+    const failedEval = await s.api('POST', `/api/sessions/${sid}/coach/evaluate`, {
+      extraUserText: '已经投了 30 万，舍不得停',
+      round: 1,
+    });
+    assert.equal(failedEval.status, 200);
+    assert.equal(failedEval.body.delivered, false);
+    assert.equal(failedEval.body.note, null);
+
+    // 4) 恢复正常后触发私密锦囊 + 同步监听发起人 vs 其他参会人 SSE
+    coachFail = false;
+    const acInitiator = new AbortController();
+    const acColleague = new AbortController();
+    const initiatorEvents: any[] = [];
+    const colleagueEvents: any[] = [];
+
+    const listenSse = async (viewer: string, out: any[], signal: AbortSignal) => {
+      const res = await fetch(`${base}/api/sessions/${sid}/events?viewer=${encodeURIComponent(viewer)}`, {
+        headers: { 'x-arkhe-token': TOKEN },
+        signal,
+      });
+      const reader = res.body!.getReader();
+      const dec = new TextDecoder();
+      let buf = '';
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += dec.decode(value, { stream: true });
+          for (let i; (i = buf.indexOf('\n\n')) >= 0; buf = buf.slice(i + 2)) {
+            const dataLine = buf.slice(0, i).split('\n').find((l) => l.startsWith('data: '));
+            if (dataLine) out.push(JSON.parse(dataLine.slice(6)));
+          }
+        }
+      } catch {
+        /* aborted cleanly */
+      }
+    };
+
+    const pInit = listenSse('founder-alice', initiatorEvents, acInitiator.signal);
+    const pCol = listenSse('colleague-bob', colleagueEvents, acColleague.signal);
+    await new Promise((r) => setTimeout(r, 40));
+
+    const okEval = await s.api(
+      'POST',
+      `/api/sessions/${sid}/coach/evaluate`,
+      { extraUserText: '已经投了 30 万，实在不甘心停', round: 1 },
+      { 'x-arkhe-viewer-id': 'founder-alice' },
+    );
+    assert.equal(okEval.status, 200);
+    assert.equal(okEval.body.delivered, true);
+    assert.ok(okEval.body.note.body.includes('先垫 6 个月货款'));
+
+    await new Promise((r) => setTimeout(r, 50));
+    acInitiator.abort();
+    acColleague.abort();
+    await Promise.allSettled([pInit, pCol]);
+
+    assert.ok(initiatorEvents.some((e) => e.type === 'coach.note'), '发起人 SSE 应收到 coach.note');
+    assert.equal(colleagueEvents.some((e) => e.type === 'coach.note'), false, '其他参会人 SSE 绝不得收到 coach.note');
+
+    // 快照按发起人身份过滤：发起人可见，同事响应中彻底不存在 coachNotes 字段
+    const snapInit = await s.api('GET', `/api/sessions/${sid}`, undefined, { 'x-arkhe-viewer-id': 'founder-alice' });
+    assert.equal(snapInit.body.coachNotes.length, 1);
+
+    const snapCol = await s.api('GET', `/api/sessions/${sid}`, undefined, { 'x-arkhe-viewer-id': 'colleague-bob' });
+    assert.equal('coachNotes' in snapCol.body, false, '其他参会人接口响应中不得存在 coachNotes 字段');
+
+    // 非发起人无权关闭发起人锦囊（403）
+    const forbidDismiss = await s.api('POST', `/api/sessions/${sid}/coach/dismiss`, {}, { 'x-arkhe-viewer-id': 'colleague-bob' });
+    assert.equal(forbidDismiss.status, 403);
+
+    // 发起人连续关掉两次 → 账号默认关闭；设置开关可重新打开
+    const d1 = await s.api('POST', `/api/sessions/${sid}/coach/dismiss`, {}, { 'x-arkhe-viewer-id': 'founder-alice' });
+    assert.equal(d1.body.preference.enabled, true);
+    assert.equal(d1.body.preference.dismissCount, 1);
+
+    const d2 = await s.api('POST', `/api/sessions/${sid}/coach/dismiss`, {}, { 'x-arkhe-viewer-id': 'founder-alice' });
+    assert.equal(d2.body.preference.enabled, false);
+    assert.equal(d2.body.preference.dismissCount, 2);
+
+    const reEnable = await s.api('PUT', '/api/coach/preference', { enabled: true }, { 'x-arkhe-viewer-id': 'founder-alice' });
+    assert.equal(reEnable.body.enabled, true);
+  } finally {
     await s.close();
   }
 });

@@ -350,10 +350,10 @@ export function VerdictCard({
               onClick={onSyncOrcad}
             >
               {syncingOrcad
-                ? '同步中…'
+                ? '正在记进待办…'
                 : orcadLink
-                  ? `已同步 orcad · ${orcadLink.gateStatus === 'pending' ? '待拍板' : orcadLink.gateStatus === 'resolved' ? '已归档' : '已挂载'}`
-                  : '同步 Orca 门禁'}
+                  ? `已挂进待办 · ${orcadLink.gateStatus === 'pending' ? '等你拍板' : orcadLink.gateStatus === 'resolved' ? '已结案' : '已记下'}`
+                  : '挂进待办清单'}
             </button>
           )}
           <button type="button" className="btn ghost" onClick={onExport} disabled={exporting}>

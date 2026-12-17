@@ -148,7 +148,7 @@ export function GuideCard({
 
       {/* 3.5 全网补数溯源 + 经管学科框架/正反商业案例卡片 */}
       {knowledge && (knowledge.frameworks.length > 0 || knowledge.cases.length > 0 || knowledge.evidence.length > 0) && (
-        <div className="guide-knowledge-card" role="region" aria-label="经管框架与外部补数溯源">
+        <div className="guide-knowledge-card" role="region" aria-label="参考过的方法和真实案例">
           <div className="guide-k-head">
             <button
               type="button"
@@ -156,7 +156,7 @@ export function GuideCard({
               aria-expanded={knowledgeOpen}
               onClick={() => setKnowledgeOpen((v) => !v)}
             >
-              <span className="guide-sec-label">经管框架与案例溯源</span>
+              <span className="guide-sec-label">参考过的方法和真实案例</span>
               <span className={`ground-badge ${knowledge.hasLiveWeb ? 'live' : 'corpus'}`}>
                 {knowledge.hasLiveWeb ? '实时全网检索' : '经管基准语料库'}
               </span>
@@ -358,13 +358,13 @@ export function StreamingGuideCard({
           <span className="spin" />
           <span className="guide-speaker">总管</span>
           <span className="model-tag">· {modelLabel}</span>
-          <span className="guide-topic-pill">正在拆解与分诊…</span>
+          <span className="guide-topic-pill">正在读你说的话…</span>
         </div>
       </div>
       {preview.restated ? (
         <p className="guide-restated">{preview.restated}</p>
       ) : (
-        <p className="meta">正在阅读你的原话、识别议题类型并选配对口专家席位…</p>
+        <p className="meta">在看这是什么事、该请哪几位顾问…</p>
       )}
       {preview.preliminaryTake && (
         <div className="guide-take">

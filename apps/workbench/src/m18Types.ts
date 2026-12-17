@@ -1,18 +1,24 @@
 import type {
   AudiencePanelSummary,
+  BusinessTemplateId,
   CanvasDiagnosis,
   ChatRoomReplyRecord,
+  CoachNote,
+  CoachPreference,
   DecisionMap as SharedDecisionMap,
+  DiscoveredLocalAgent,
   ForkPremise,
   GuideTurn,
   HoldoutQuestion,
   HumanOpinion as SharedHumanOpinion,
+  LocalAgentRadarReport,
   MidRunNote,
   OrcadAgentSummary,
   OrcadBotSummary,
   OrcadRuntimeStatus,
   OrcadSessionLink,
   PersonaCard,
+  PrivacyMode,
   RuntimeInfo,
   SeatId,
   SeatRebuttalRecord,
@@ -23,11 +29,17 @@ import type {
 import type { SessionSnapshot } from './thread.js';
 
 export type {
+  BusinessTemplateId,
   ChatRoomReplyRecord,
+  CoachNote,
+  CoachPreference,
+  DiscoveredLocalAgent,
+  LocalAgentRadarReport,
   OrcadAgentSummary,
   OrcadBotSummary,
   OrcadRuntimeStatus,
   OrcadSessionLink,
+  PrivacyMode,
 };
 
 export type DecisionDimensionId = 'demand' | 'finance' | 'risk' | 'execution';
@@ -286,6 +298,9 @@ export interface ExtendedSessionSnapshot extends SessionSnapshot {
   groundingBrief?: GroundingBrief | null;
   chatReplies?: ChatRoomReplyRecord[];
   orcadLink?: OrcadSessionLink | null;
+  coachNotes?: CoachNote[];
+  businessTemplateId?: BusinessTemplateId;
+  privacyMode?: PrivacyMode;
   capabilities?: {
     challenge?: boolean;
     humanOpinions?: boolean;
@@ -294,6 +309,8 @@ export interface ExtendedSessionSnapshot extends SessionSnapshot {
     rsi?: boolean;
     mention?: boolean;
     orcad?: boolean;
+    coach?: boolean;
+    localRadar?: boolean;
   };
 }
 

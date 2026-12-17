@@ -12,6 +12,9 @@ import { ChannelError } from './errors.js';
 
 export { ChannelError } from './errors.js';
 export * from './orcad.js';
+export * from './ollama.js';
+export * from './radar.js';
+import { resolveChannelIdForAnyModel } from './radar.js';
 
 /** docs/M1_SEAT_REPLY.md §3 */
 export interface CaseFixture {
@@ -196,6 +199,17 @@ export class CassetteChannel implements SeatChannel {
       const synth = buildOfflineFocusGroupReply(req.prompt);
       onDelta?.(synth);
       return { channel: this.id, model, text: synth, latencyMs: 0 };
+    }
+    if (req.seat === 'guest:coach') {
+      const cKey = `coach:${req.round}:${req.attempt}`;
+      const cFail = this.fixture.failChannels?.[cKey];
+      if (cFail) throw new ChannelError(cFail, `cassette ${cKey}: ${cFail}`);
+      const cText = this.fixture.replies[cKey];
+      if (cText !== undefined) {
+        onDelta?.(cText);
+        return { channel: this.id, model, text: cText, latencyMs: 0 };
+      }
+      throw new ChannelError('exit', `cassette miss ${cKey}`);
     }
     if (isGuestSeat(req.seat)) {
       const synth = buildOfflineGuestReply(req.seat, req.round, req.attempt);
@@ -418,6 +432,9 @@ export class Router {
   private limits = new Map<ChannelId, ReturnType<typeof limiter>>();
   /** 目标人群批量扮演独立并发闸：每通道并发 4（保持席位通道 limiter(2) 不动）。 */
   private audienceLimits = new Map<ChannelId, ReturnType<typeof limiter>>();
+  /** M3.2 纯本机断网绝密模式：开启后强制只允许本机离线通道（ollama / 离线回放），阻断一切公网通道。 */
+  private offlineConfidentialMode = false;
+  private offlineConfidentialModel: string | null = null;
 
   /** ChannelBinding.model 只对应 primary；fallback 通道的模型取 fallbackModels[id]。 */
   constructor(
@@ -430,6 +447,8 @@ export class Router {
       orcad: 'gemini-4-neon',
       'gemini-web': 'gemini-carbon-max',
       'minimax-api': 'minimax-m4',
+      ollama: 'ollama/qwen3:8b',
+      'codex-cli': 'codex/default',
     },
     /** 用户自选模型；有选择的席位按「主模型 → 备用模型」走各自的通道，覆盖 bindings 里的通道和模型。 */
     private seatModels: Partial<Record<SeatId, SeatModelChoice>> = {},
@@ -446,12 +465,39 @@ export class Router {
     }
   }
 
+  setOfflineConfidentialMode(enabled: boolean, model?: string | null) {
+    this.offlineConfidentialMode = enabled;
+    if (model !== undefined) {
+      this.offlineConfidentialModel = model ? model.trim() : null;
+    }
+  }
+
+  isOfflineConfidentialMode(): boolean {
+    return this.offlineConfidentialMode;
+  }
+
+  getOfflineConfidentialModel(): string | null {
+    return this.offlineConfidentialModel ?? this.fallbackModels.ollama ?? null;
+  }
+
   availableChannelIds(): ChannelId[] {
+    if (this.offlineConfidentialMode) {
+      return [...this.channels.keys()].filter((id) => id === 'ollama' || this.channels.get(id) instanceof CassetteChannel);
+    }
     return [...this.channels.keys()];
   }
 
   resolveChannelForModel(m: SeatModelId): ChannelId | undefined {
-    return MODEL_CHANNEL[m] ?? (m === 'gemini-4-neon' && this.channels.has('orcad') ? 'orcad' : undefined);
+    if (this.offlineConfidentialMode) {
+      if (this.channels.has('ollama')) return 'ollama';
+      for (const [id, ch] of this.channels.entries()) {
+        if (ch instanceof CassetteChannel) return id;
+      }
+      return undefined;
+    }
+    const direct = MODEL_CHANNEL[m];
+    if (direct) return direct;
+    return resolveChannelIdForAnyModel(m, new Set(this.channels.keys()));
   }
 
   /** 透明返回每个已注册通道的模型、熔断状态与是否为离线回放（Cassette）。 */
@@ -491,12 +537,22 @@ export class Router {
     signal: AbortSignal,
     onDelta?: (t: string) => void,
   ): Promise<SeatCallResult> {
-    const ch = this.channels.get(channelId);
-    const lim = this.audienceLimits.get(channelId);
-    const br = this.breakers.get(channelId);
-    if (!ch || !lim || !br) throw new ChannelError('exit', `rawCall: channel ${channelId} not registered`);
-    if (!br.allow(this.now())) throw new ChannelError('exit', `rawCall: channel ${channelId} unavailable (breaker ${br.state})`);
-    const model = req.model ?? this.fallbackModels[channelId] ?? 'deepseek-account/deepseek-flash';
+    const targetChannel: ChannelId = this.offlineConfidentialMode
+      ? (this.channels.has('ollama')
+        ? 'ollama'
+        : ([...this.channels.entries()].find(([, c]) => c instanceof CassetteChannel)?.[0] ?? channelId))
+      : channelId;
+    if (this.offlineConfidentialMode && targetChannel !== 'ollama' && !(this.channels.get(targetChannel) instanceof CassetteChannel)) {
+      throw new ChannelError('exit', 'offline confidential mode active: external channel blocked');
+    }
+    const ch = this.channels.get(targetChannel);
+    const lim = this.audienceLimits.get(targetChannel);
+    const br = this.breakers.get(targetChannel);
+    if (!ch || !lim || !br) throw new ChannelError('exit', `rawCall: channel ${targetChannel} not registered`);
+    if (!br.allow(this.now())) throw new ChannelError('exit', `rawCall: channel ${targetChannel} unavailable (breaker ${br.state})`);
+    const model = this.offlineConfidentialMode
+      ? (this.offlineConfidentialModel ?? this.fallbackModels.ollama ?? req.model ?? 'ollama/qwen3:8b')
+      : (req.model ?? this.fallbackModels[targetChannel] ?? 'deepseek-account/deepseek-flash');
     const timeoutMs = req.timeoutMs ?? 60_000;
     const synthReq: SeatCallRequest = {
       sessionId: req.sessionId ?? 'audience',
@@ -529,11 +585,17 @@ export class Router {
       ?? (isGuestSeat(req.seat) ? (this.bindings.find((x) => x.role === 'ceo') ?? this.bindings[0]) : undefined);
     if (!b) throw new Error(`no channel binding for seat ${req.seat}`);
     const errors: string[] = [];
-    const resolveModelChannel = (m: SeatModelId): ChannelId | undefined =>
-      MODEL_CHANNEL[m] ?? (m === 'gemini-4-neon' && this.channels.has('orcad') ? 'orcad' : undefined);
-    const plan: { id?: ChannelId; model?: string }[] = choice
-      ? [...new Set([choice.primaryModel, choice.fallbackModel])].map((m) => ({ id: resolveModelChannel(m), model: m }))
-      : [b.primary, ...b.fallbacks].map((id) => ({ id, model: id === b.primary ? b.model : this.fallbackModels[id] }));
+    const resolveModelChannel = (m: SeatModelId): ChannelId | undefined => this.resolveChannelForModel(m);
+    const plan: { id?: ChannelId; model?: string }[] = this.offlineConfidentialMode
+      ? [{
+          id: this.channels.has('ollama')
+            ? 'ollama'
+            : [...this.channels.entries()].find(([, c]) => c instanceof CassetteChannel)?.[0],
+          model: this.offlineConfidentialModel ?? this.fallbackModels.ollama ?? 'ollama/qwen3:8b',
+        }]
+      : choice
+        ? [...new Set([choice.primaryModel, choice.fallbackModel])].map((m) => ({ id: resolveModelChannel(m), model: m }))
+        : [b.primary, ...b.fallbacks].map((id) => ({ id, model: id === b.primary ? b.model : this.fallbackModels[id] }));
     // 主模型没有通道时（如 gemini-4-neon）没有主通道名，degradedFrom 写主模型名。
     const primary = plan[0].id, from = primary ?? (plan[0].model as SeatModelId);
     for (const { id, model } of plan) {

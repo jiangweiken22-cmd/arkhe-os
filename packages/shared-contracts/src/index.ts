@@ -20,7 +20,7 @@ export type ThinkingHatColor =
 export type ScoringRegimeId = 'cashcow' | 'powerlaw' | 'blitz' | 'efficiency';
 export type VerdictSignal = 'CORE_CONVICTION' | 'CALL_OPTION_MVP' | 'LIMIT_ORDER_WATCH' | 'HARD_VETO_GRAVEYARD';
 
-/** 席位可选模型白名单：用户只能在这里面选，界面下拉框和 core-engine 校验都以此为准。 */
+/** 推荐默认模型列表（M3.2 起解除 5 模型硬编码白名单，允许自由接入本机扫描到的全部智能体与离线 Ollama 模型）。 */
 export const SEAT_MODEL_WHITELIST = [
   'claude-opus-5-5',                 // Claude.app / PPAI Opus 5.5
   'gemini-carbon-max',               // Gemini.app Carbon
@@ -28,7 +28,8 @@ export const SEAT_MODEL_WHITELIST = [
   'deepseek-account/deepseek-flash', // DSH
   'minimax-m4',                      // MiniMax Code / 豆包
 ] as const;
-export type SeatModelId = (typeof SEAT_MODEL_WHITELIST)[number];
+export type BuiltinSeatModelId = (typeof SEAT_MODEL_WHITELIST)[number];
+export type SeatModelId = BuiltinSeatModelId | (string & {});
 export const EFFORT_LEVELS = ['max', 'xhigh', 'high'] as const;
 export type EffortLevel = (typeof EFFORT_LEVELS)[number];
 
@@ -36,7 +37,18 @@ export interface ModelChannelBinding {
   seatId: string;
   seatLabel: Record<LocaleCode, string>;
   primaryModel: SeatModelId;
-  primarySource: 'claude_cli_ppai' | 'agy_neon' | 'gemini_web' | 'minimax_m4' | 'dsh_flash';
+  primarySource:
+    | 'claude_cli_ppai'
+    | 'agy_neon'
+    | 'gemini_web'
+    | 'minimax_m4'
+    | 'dsh_flash'
+    | 'ollama_local'
+    | 'codex_cli'
+    | 'orca_bot'
+    | 'claude_agent'
+    | 'doubao_local'
+    | 'custom_local';
   fallbackModel: SeatModelId;
   effort: EffortLevel;
   circuitState: 'CLOSED' | 'OPEN' | 'HALF_OPEN';

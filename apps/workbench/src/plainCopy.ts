@@ -46,12 +46,8 @@ export function plainThinkingHeadline(text: string): string {
     .trim();
 }
 
-/** Grill 阻断原因 / 责任人重问提示：将服务端硬门禁术语转成白话。 */
+/** Grill 阻断原因 / 责任人重问提示：将服务端硬红线转成白话（M3.1 起废除 85% 清晰度拦路虎）。 */
 export function plainBlockerReason(reason: string): string {
-  const clarity = /当前立项前提清晰度\s*(\d+(?:\.\d+)?)%[（(]未满\s*85%\s*准入红线[，,]禁止启动高管圆桌[）)]/.exec(reason);
-  if (clarity) {
-    return `关键信息还差一些（完整度 ${clarity[1]}%，补到 85% 才能开始）：谁付钱、成本多少、怎么交付、最多亏多少`;
-  }
   if (/禁止填[“「"]老板兼管[”」"]或空缺[：:]必须指定脱产盯盘的一号位责任人/.test(reason)) {
     return '请填一个具体姓名：这件事由他一人全职负责，不能写“老板兼管”，也不能空着';
   }

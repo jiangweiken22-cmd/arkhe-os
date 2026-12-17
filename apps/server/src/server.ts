@@ -7,18 +7,23 @@ import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { AddressInfo } from 'node:net';
 import {
+  BUSINESS_TEMPLATES,
   buildCanvasDiagnosis,
   buildDecisionMap,
   buildDynamicSeatsForInquiry,
   buildFallbackGuideTurn,
   buildGuideDecisionMap,
   buildGuidePrompt,
+  buildSeatsForBusinessTemplate,
   buildSeatsFromGuideTurn,
   classifyInquiryTopic,
   deriveAudienceDraft,
+  detectBusinessTemplate,
   evaluateHoldoutBaseline,
   evaluateProblemCharter,
   extractJson,
+  filterCoachNotesForViewer,
+  generatePrivateCoachNote,
   groundInformationGaps,
   isSkipOrIrrelevant,
   isStartNowCommand,
@@ -26,6 +31,7 @@ import {
   matchKnowledgeForInquiry,
   parseGuideReply,
   redact,
+  REPEATED_SETBACK_WINDOW_MS,
   resolveRsiRuntimeConfig,
   restore,
   runRebuttalGate,
@@ -35,6 +41,7 @@ import {
   validateRsiPatchCandidate,
   validateSeatModelBinding,
   validateSeatReply,
+  type CoachModelCaller,
   type GroundingBrief,
   type MatchedFrameworkSummary,
   type ReferenceCaseSummary,
@@ -59,6 +66,7 @@ import {
   type AudienceMode,
   type AudiencePanelSummary,
   type AudienceSegment,
+  type BusinessTemplateId,
   type ChannelBinding,
   type ChannelId,
   type ChatRoomReplyRecord,
@@ -77,6 +85,7 @@ import {
   type PersonaCard,
   type PersonaSample,
   type Prediction,
+  type PrivacyMode,
   type PurchaseIntent,
   type RuntimeInfo,
   type SeatCallRequest,
@@ -94,12 +103,16 @@ import {
   AllChannelsDownError,
   CassetteChannel,
   ClaudeCliChannel,
+  CodexCliChannel,
   DshChannel,
   MODEL_CHANNEL,
+  OllamaChannel,
   OrcadChannel,
   OrcadRuntimeClient,
   Router,
+  scanLocalAgentEcosystem,
   type CaseFixture,
+  type LocalRadarScanOptions,
   type SeatModelChoice,
 } from '@arkhe/seat-runtime';
 import {
@@ -179,6 +192,12 @@ export interface AppOptions {
   rsiDataDir?: string;
   /** 可选注入 orcad 运行时客户端（未注入且全部通道为 Cassette 回放时自动走零子进程 replay 态） */
   orcadClient?: OrcadRuntimeClient;
+  /** 可选注入本机全生态智能体雷达探测选项（单测可零副作用覆盖） */
+  localRadarOptions?: Partial<LocalRadarScanOptions>;
+  /** 可选注入私密心智教练模型调用器（测试可注入成功/故障场景） */
+  coachModelCaller?: CoachModelCaller;
+  /** 可选注入本地小时函数（用于确定性测试深夜不可逆触发） */
+  localHour?: () => number;
 }
 
 const MIME: Record<string, string> = {
@@ -208,10 +227,12 @@ export function createApp(o: AppOptions): Server {
   const audienceDir = o.audienceDir ?? '.arkhe/audience';
   const audienceTimeoutMs = o.audienceTimeoutMs ?? 180_000;
   const runAudienceSim = o.audienceSimulator ?? simulateAudience;
-  const subs = new Map<string, Set<(id: number | null, ev: ExtendedServerEvent) => void>>();
+  const subs = new Map<string, Set<{ viewerId: string; write: (id: number | null, ev: ExtendedServerEvent) => void }>>();
   const inFlightGuides = new Set<string>();
   const inFlightMentions = new Set<string>();
   const inFlightOrcadSyncs = new Set<string>();
+  const inFlightCoach = new Set<string>();
+  let privacyMode: PrivacyMode = router.isOfflineConfidentialMode() ? 'offline_confidential' : 'masked';
   const abort = new AbortController();
   const predictHoldout = o.predictHoldoutAnswers ?? createDefaultHoldoutPredictor(router, abort.signal);
   const orcadClient = o.orcadClient ?? new OrcadRuntimeClient({ now });
@@ -337,8 +358,83 @@ export function createApp(o: AppOptions): Server {
     };
   }
 
-  const publish = (sid: string, id: number | null, ev: ExtendedServerEvent) => { for (const f of subs.get(sid) ?? []) f(id, ev); };
+  const publish = (sid: string, id: number | null, ev: ExtendedServerEvent) => {
+    for (const sub of subs.get(sid) ?? []) {
+      // M3.2 私密心智教练红线：服务端按发起人身份过滤，绝不向其他参会人推送
+      if (ev.type === 'coach.note' && sub.viewerId !== ev.note.initiatorId) continue;
+      sub.write(id, ev);
+    }
+  };
   const record = (sid: string, ev: ExtendedServerEvent) => publish(sid, store.append(sid, ev), ev);
+
+  const defaultCoachCaller: CoachModelCaller = async ({ system, prompt }) => {
+    const preferred: ChannelId[] = router.isOfflineConfidentialMode()
+      ? ['ollama', 'claude-cli']
+      : ['claude-cli', 'minimax-api', 'dsh', 'ollama', 'orcad'];
+    const avail = router.availableChannelIds();
+    const target = preferred.find((id) => avail.includes(id)) ?? avail[0];
+    if (!target) throw new Error('no channel available for coach');
+    const res = await router.rawCall(
+      target,
+      { seat: 'guest:coach', system, prompt, timeoutMs: 25_000, round: 1, attempt: 0 },
+      abort.signal,
+    );
+    return { text: res.text, model: res.model, channel: res.channel };
+  };
+
+  async function maybeDeliverCoachNote(sid: string, opts: { round?: number; extraUserText?: string } = {}) {
+    if (inFlightCoach.has(sid)) return null;
+    const r = store.get(sid);
+    if (!r) return null;
+    inFlightCoach.add(sid);
+    try {
+      const existingNotes = store.listCoachNotes(sid);
+      const preference = store.getCoachPreference(r.initiatorId);
+      const utterances = r.orch?.utterances ?? [];
+      const verdict = r.orch?.order?.verdict ?? null;
+      const opposeCount = utterances.filter((u) => u.gate.passed && (u.stance === 'oppose' || Boolean(u.veto))).length;
+      const userTexts = [
+        r.idea,
+        ...r.answers,
+        ...r.guide.map((g) => g.userInput).filter((x): x is string => Boolean(x)),
+        ...r.humanNotes.map((n) => n.text),
+        ...(opts.extraUserText ? [opts.extraUserText] : []),
+      ];
+      const recentSetbackCount7d = store.countRecentSetbacks(r.initiatorId, now() - REPEATED_SETBACK_WINDOW_MS);
+      const currentRound = opts.round ?? Math.max(1, r.orch?.audit?.rounds ?? r.guide.length ?? 1);
+      const vetoReason = r.orch?.audit?.vetoes?.[0]?.reason ?? null;
+      const note = await generatePrivateCoachNote(
+        {
+          sessionId: sid,
+          initiatorId: r.initiatorId,
+          idea: r.idea,
+          verdict,
+          opposeCount,
+          userTexts,
+          recentSetbackCount7d,
+          localHour: o.localHour ? o.localHour() : new Date(now()).getHours(),
+          stopLossCny: r.stopLossCny,
+          existingNotes,
+          currentRound,
+          preference,
+          advisorQuotes: utterances.filter((u) => u.gate.passed).slice(-6),
+          vetoReason,
+          now,
+        },
+        o.coachModelCaller ?? defaultCoachCaller,
+      );
+      if (!note) return null;
+      store.insertCoachNote(note);
+      // 私密锦囊只推给发起人订阅者，不写进公开 events 表（杜绝非发起人断线重连拉取）
+      publish(sid, null, { type: 'coach.note', note });
+      return note;
+    } catch {
+      // 模型故障或任何异常均静默跳过（Opus §5.3 硬红线）
+      return null;
+    } finally {
+      inFlightCoach.delete(sid);
+    }
+  }
 
   /** step → 落库（同一事务）→ 推流 → 执行 call_seat。node:sqlite 同步，单线程下天然按会话串行。 */
   function drive(sid: string, input: OrchestrationInput) {
@@ -352,6 +448,9 @@ export function createApp(o: AppOptions): Server {
     });
     evs.forEach((e, i) => publish(sid, ids[i], e));
     for (const e of effects) if (e.kind === 'call_seat') void call(sid, e.req);
+    if (next.state === 'issued' && prev.state !== 'issued') {
+      void maybeDeliverCoachNote(sid, { round: next.audit?.rounds ?? 1 });
+    }
   }
 
   async function call(sid: string, req: SeatCallRequest) {
@@ -729,7 +828,7 @@ export function createApp(o: AppOptions): Server {
     return undefined;
   }
 
-  function buildSnapshot(r: SessionRow) {
+  function buildSnapshot(r: SessionRow, viewerId?: string | null) {
     const rebuttals = store.getRebuttals(r.id);
     const decisionMap = computeLiveDecisionMap(r, rebuttals);
     const canvas = buildCanvasDiagnosis({
@@ -745,6 +844,8 @@ export function createApp(o: AppOptions): Server {
     });
     const { matchedFrameworks, referenceCases } = computeSessionKnowledge(r);
     const bridgedGrounding = bridgeGroundingBrief(r.groundingBrief);
+    const resolvedViewer = viewerId === undefined ? r.initiatorId : viewerId;
+    const coachNotes = filterCoachNotesForViewer(store.listCoachNotes(r.id), r.initiatorId, resolvedViewer);
     return {
       id: r.id,
       edition: r.edition,
@@ -772,6 +873,9 @@ export function createApp(o: AppOptions): Server {
       referenceCases,
       chatReplies: store.listChatReplies(r.id),
       orcadLink: store.getOrcadLink(r.id),
+      businessTemplateId: r.businessTemplateId ?? detectBusinessTemplate(r.idea, r.answers).id,
+      privacyMode,
+      ...(coachNotes !== undefined ? { coachNotes } : {}),
       ...(bridgedGrounding ? { groundingBrief: bridgedGrounding } : {}),
       ...(decisionMap ? { decisionMap } : {}),
       capabilities: {
@@ -780,6 +884,8 @@ export function createApp(o: AppOptions): Server {
         distillPersona: true,
         grounding: true,
         rsi: true,
+        coach: true,
+        localRadar: true,
       },
     };
   }
@@ -907,10 +1013,18 @@ export function createApp(o: AppOptions): Server {
     const json = (status: number, v: unknown) => { res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(v)); };
     let g: RegExpExecArray | null;
 
+    const resolveViewerId = (fallback: string): string => {
+      const header = req.headers['x-arkhe-viewer-id'];
+      if (typeof header === 'string' && header.trim()) return header.trim().slice(0, 80);
+      const param = url.searchParams.get('viewer');
+      if (param && param.trim()) return param.trim().slice(0, 80);
+      return fallback;
+    };
+
     if (req.method === 'GET' && url.pathname === '/api/sessions') return json(200, store.list());
     if (req.method === 'GET' && (g = m(/^\/api\/sessions\/([\w-]+)$/))) {
       const r = session(g[1]);
-      return json(200, buildSnapshot(r));
+      return json(200, buildSnapshot(r, resolveViewerId(r.initiatorId)));
     }
     if (req.method === 'POST' && url.pathname === '/api/sessions') {
       const b = await body(req);
@@ -920,13 +1034,34 @@ export function createApp(o: AppOptions): Server {
       const mode: SessionMode = b.mode === undefined ? 'business_pitch' : b.mode;
       if (!SESSION_MODES.includes(mode)) throw new HttpError(400, 'mode must be open_inquiry | business_pitch');
       const idea = text(b.idea, 'idea');
+      const initiatorId = typeof b.initiatorId === 'string' && b.initiatorId.trim()
+        ? b.initiatorId.trim().slice(0, 80)
+        : resolveViewerId('initiator-local');
+      const detectedTemplate = detectBusinessTemplate(idea);
+      const requestedTemplateId = typeof b.businessTemplateId === 'string' && BUSINESS_TEMPLATES.some((t) => t.id === b.businessTemplateId)
+        ? (b.businessTemplateId as BusinessTemplateId)
+        : detectedTemplate.id;
       const hasCustomSeats = b.seats !== undefined || b.guests !== undefined || b.coreFocus !== undefined || b.corePersonas !== undefined;
       const { seats: parsedSeats, guestModels } = hasCustomSeats || mode === 'business_pitch'
         ? parseSessionSeats(b, b.locale, b.edition, store)
         : { seats: buildDynamicSeatsForInquiry(idea, b.locale, b.edition), guestModels: {} };
       const seatModels = { ...parseSeatModels(b.seatModels, parsedSeats), ...guestModels };
       const id = randomUUID();
-      store.create({ id, edition: b.edition, locale: b.locale, idea, stopLossCny: 0, owner: '', seatModels, source, seats: parsedSeats, mode, customSeats: hasCustomSeats }, now());
+      store.create({
+        id,
+        edition: b.edition,
+        locale: b.locale,
+        idea,
+        stopLossCny: 0,
+        owner: '',
+        seatModels,
+        source,
+        seats: parsedSeats,
+        mode,
+        customSeats: hasCustomSeats,
+        initiatorId,
+        businessTemplateId: requestedTemplateId,
+      }, now());
       if (mode === 'open_inquiry') {
         if (b.asyncGuide === true) {
           const row0 = store.get(id)!;
@@ -956,7 +1091,9 @@ export function createApp(o: AppOptions): Server {
         const freshAfterGuide = store.get(r.id)!;
         const groundingBrief = bridgeGroundingBrief(await computeAndSaveLocalGrounding(freshAfterGuide));
         const fresh = store.get(r.id)!;
-        const snap = buildSnapshot(fresh);
+        const viewerId = resolveViewerId(fresh.initiatorId);
+        void maybeDeliverCoachNote(r.id, { round: Math.max(1, fresh.guide.length), extraUserText: message });
+        const snap = buildSnapshot(fresh, viewerId);
         return json(200, {
           turn,
           guide: snap.guide,
@@ -1063,6 +1200,7 @@ export function createApp(o: AppOptions): Server {
       } else {
         record(r.id, { type: 'human.note', note });
       }
+      void maybeDeliverCoachNote(r.id, { extraUserText: rawText });
       return json(201, { note, humanNotes });
     }
     if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/fork$/))) {
@@ -1224,19 +1362,36 @@ export function createApp(o: AppOptions): Server {
       return json(202, { id: r.id });
     }
     if (req.method === 'GET' && (g = m(/^\/api\/sessions\/([\w-]+)\/events$/))) {
-      const sid = session(g[1]).id;
+      const r = session(g[1]);
+      const sid = r.id;
+      const viewerId = resolveViewerId(r.initiatorId);
       const last = Number(req.headers['last-event-id'] ?? url.searchParams.get('lastEventId') ?? 0) || 0;
+      const filterEvent = (ev: ExtendedServerEvent): boolean =>
+        ev.type !== 'coach.note' || viewerId === ev.note.initiatorId;
       if (url.searchParams.get('format') === 'json') {
-        return json(200, store.eventsAfter(sid, last).map(e => ({ id: e.id, ev: JSON.parse(e.data) as ExtendedServerEvent })));
+        const list = store.eventsAfter(sid, last)
+          .map(e => ({ id: e.id, ev: JSON.parse(e.data) as ExtendedServerEvent }))
+          .filter((item) => filterEvent(item.ev));
+        return json(200, list);
       }
       res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache', connection: 'keep-alive' });
-      // 回放与订阅在同一同步段内完成，中间不会漏事件
-      for (const e of store.eventsAfter(sid, last)) res.write(`id: ${e.id}\ndata: ${e.data}\n\n`);
-      const write = (id: number | null, ev: ExtendedServerEvent) => res.write(`${id === null ? '' : `id: ${id}\n`}data: ${JSON.stringify(ev)}\n\n`);
+      // 回放与订阅在同一同步段内完成，中间不会漏事件；私密锦囊严格按发起人身份过滤
+      for (const e of store.eventsAfter(sid, last)) {
+        try {
+          const parsed = JSON.parse(e.data) as ExtendedServerEvent;
+          if (!filterEvent(parsed)) continue;
+        } catch {}
+        res.write(`id: ${e.id}\ndata: ${e.data}\n\n`);
+      }
+      const sub = {
+        viewerId,
+        write: (id: number | null, ev: ExtendedServerEvent) =>
+          res.write(`${id === null ? '' : `id: ${id}\n`}data: ${JSON.stringify(ev)}\n\n`),
+      };
       if (!subs.has(sid)) subs.set(sid, new Set());
-      subs.get(sid)!.add(write);
+      subs.get(sid)!.add(sub);
       const ping = setInterval(() => res.write(': ping\n\n'), 15_000);
-      req.on('close', () => { clearInterval(ping); subs.get(sid)?.delete(write); });
+      req.on('close', () => { clearInterval(ping); subs.get(sid)?.delete(sub); });
       return;
     }
     if (req.method === 'GET' && (g = m(/^\/api\/sessions\/([\w-]+)\/audit$/))) {
@@ -1581,6 +1736,93 @@ export function createApp(o: AppOptions): Server {
       });
       return json(200, status);
     }
+    if (req.method === 'GET' && url.pathname === '/api/agents/radar') {
+      const forceRefresh = url.searchParams.get('force') === '1' || url.searchParams.get('refresh') === '1';
+      const orcadStatus = await orcadClient.getStatus(router.channelRuntimeInfo(), {
+        isReplay: isOrcadReplay(),
+        forceRefresh,
+      });
+      const report = await scanLocalAgentEcosystem({
+        orcadStatus,
+        privacyMode,
+        activeOfflineModel: router.getOfflineConfidentialModel(),
+        isReplay: o.localRadarOptions ? false : isOrcadReplay(),
+        now,
+        ...o.localRadarOptions,
+      });
+      return json(200, report);
+    }
+    if (req.method === 'POST' && url.pathname === '/api/privacy/mode') {
+      const b = await body(req);
+      const nextMode: PrivacyMode = b.mode === 'offline_confidential' ? 'offline_confidential' : b.mode === 'masked' ? 'masked' : (() => {
+        throw new HttpError(400, 'mode must be masked | offline_confidential');
+      })();
+      const ollamaModel = typeof b.ollamaModel === 'string' && b.ollamaModel.trim() ? b.ollamaModel.trim() : undefined;
+      privacyMode = nextMode;
+      router.setOfflineConfidentialMode(nextMode === 'offline_confidential', ollamaModel);
+      return json(200, {
+        privacyMode,
+        offlineConfidentialMode: router.isOfflineConfidentialMode(),
+        activeOfflineModel: router.getOfflineConfidentialModel(),
+      });
+    }
+    if (req.method === 'GET' && url.pathname === '/api/templates') {
+      return json(200, BUSINESS_TEMPLATES.map((t) => ({
+        id: t.id,
+        label: t.label,
+        summary: t.summary,
+        coreSeats: t.coreSeats,
+        frontlineGuests: t.frontlineGuests.map((g) => ({ id: g.id, name: g.name, tagline: g.tagline, focus: g.focus })),
+      })));
+    }
+    if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/template$/))) {
+      const b = await body(req);
+      const r = session(g[1]);
+      if (r.orch) throw new HttpError(409, 'seats locked: session already running');
+      const tplId = typeof b.templateId === 'string' ? b.templateId.trim() : '';
+      if (!BUSINESS_TEMPLATES.some((t) => t.id === tplId)) {
+        throw new HttpError(400, 'invalid templateId');
+      }
+      const nextSeats = buildSeatsForBusinessTemplate(
+        tplId as BusinessTemplateId,
+        r.locale,
+        r.edition,
+        { includeAllCore: r.mode === 'business_pitch' },
+      );
+      store.saveBusinessTemplate(r.id, tplId as BusinessTemplateId, nextSeats, now());
+      return json(200, { businessTemplateId: tplId, seats: nextSeats });
+    }
+    if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/coach\/dismiss$/))) {
+      const r = session(g[1]);
+      const viewerId = resolveViewerId(r.initiatorId);
+      if (viewerId !== r.initiatorId) {
+        throw new HttpError(403, 'only session initiator can manage private coach notes');
+      }
+      const preference = store.dismissCoachNotesForSession(r.id, r.initiatorId, now());
+      return json(200, { dismissed: true, preference });
+    }
+    if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/coach\/evaluate$/))) {
+      const b = await body(req);
+      const r = session(g[1]);
+      const viewerId = resolveViewerId(r.initiatorId);
+      if (viewerId !== r.initiatorId) {
+        throw new HttpError(403, 'only session initiator can access private coach notes');
+      }
+      const extraUserText = typeof b.extraUserText === 'string' ? b.extraUserText.slice(0, MAX_TEXT) : undefined;
+      const round = typeof b.round === 'number' && Number.isFinite(b.round) ? Math.max(1, Math.floor(b.round)) : undefined;
+      const note = await maybeDeliverCoachNote(r.id, { extraUserText, round });
+      return json(200, { delivered: Boolean(note), note });
+    }
+    if (req.method === 'GET' && url.pathname === '/api/coach/preference') {
+      const viewerId = resolveViewerId('initiator-local');
+      return json(200, store.getCoachPreference(viewerId));
+    }
+    if (req.method === 'PUT' && url.pathname === '/api/coach/preference') {
+      const b = await body(req);
+      if (typeof b.enabled !== 'boolean') throw new HttpError(400, 'enabled must be a boolean');
+      const viewerId = resolveViewerId('initiator-local');
+      return json(200, store.setCoachPreference(b.enabled, viewerId, now()));
+    }
     if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/mention$/))) {
       const b = await body(req);
       const r = session(g[1]);
@@ -1785,7 +2027,7 @@ export function createApp(o: AppOptions): Server {
         res.setHeader('vary', 'origin');
       }
       if (req.method === 'OPTIONS') {
-        res.writeHead(204, { 'access-control-allow-methods': 'GET, POST, PUT', 'access-control-allow-headers': 'content-type, x-arkhe-token, last-event-id', 'access-control-max-age': '600' });
+        res.writeHead(204, { 'access-control-allow-methods': 'GET, POST, PUT', 'access-control-allow-headers': 'content-type, x-arkhe-token, x-arkhe-viewer-id, last-event-id', 'access-control-max-age': '600' });
         return res.end();
       }
       const url = new URL(req.url ?? '/', 'http://127.0.0.1');
@@ -2286,6 +2528,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     channels.set('orcad', new OrcadChannel({ id: 'orcad', defaultAgent: 'antigravity', defaultModel: 'gemini-4-neon' }));
     channels.set('gemini-web', new OrcadChannel({ id: 'gemini-web', defaultAgent: 'gemini', defaultModel: 'gemini-4-carbon' }));
     channels.set('minimax-api', new OrcadChannel({ id: 'minimax-api', defaultAgent: 'minimax-code', defaultModel: 'minimax/MiniMax-M4' }));
+    channels.set('ollama', new OllamaChannel());
+    channels.set('codex-cli', new CodexCliChannel());
   }
   const token = resolveOrCreateServerToken('.arkhe/token');
   const defaultStatic = fileURLToPath(new URL('../../workbench/dist', import.meta.url));

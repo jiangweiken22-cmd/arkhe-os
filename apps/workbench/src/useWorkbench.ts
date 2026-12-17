@@ -2,10 +2,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AudienceDraft,
   AudienceMode,
+  BusinessTemplateId,
+  CoachNote,
+  CoachPreference,
   CoreSeat,
   ForkPremise,
+  LocalAgentRadarReport,
   ModelChannelBinding,
   PersonaSample,
+  PrivacyMode,
   SeatId,
   SeatRebuttalRecord,
   SeatSpec,
@@ -15,11 +20,15 @@ import type {
 } from '@arkhe/shared-contracts';
 import {
   ApiError,
+  applyBusinessTemplate as apiApplyBusinessTemplate,
   challengeSeat,
   createSession,
+  dismissCoachNote as apiDismissCoachNote,
   distillPersona,
   forkSession,
   getAudienceCalibration,
+  getCoachPreference,
+  getLocalAgentRadar,
   getOrcadStatus,
   getSession,
   grill,
@@ -31,11 +40,13 @@ import {
   run,
   saveSessionSeats,
   sendGuideMessage,
+  setPrivacyMode as apiSetPrivacyMode,
   streamEvents,
   submitHumanOpinion,
   syncOrcadSession,
   updateAudience,
   updateAudienceCalibration,
+  updateCoachPreference,
   verifyPersona,
   type AudienceCalibrationEntry,
   type SessionSummary,
@@ -154,6 +165,15 @@ export interface Workbench {
   groundCurrentSession(query?: string): Promise<boolean>;
   orcadStatus: OrcadRuntimeStatus;
   refreshOrcadStatus(): Promise<void>;
+  localRadar: LocalAgentRadarReport | null;
+  refreshLocalRadar(): Promise<void>;
+  privacyMode: PrivacyMode;
+  togglePrivacyMode(mode: PrivacyMode): Promise<void>;
+  applyBusinessTemplate(templateId: BusinessTemplateId): Promise<boolean>;
+  coachNotes: readonly CoachNote[];
+  coachPreference: CoachPreference;
+  dismissCoachNote(): Promise<void>;
+  toggleCoachPreference(enabled: boolean): Promise<void>;
   orcadLink: OrcadSessionLink | null;
   syncingOrcad: boolean;
   syncWithOrcad(action?: 'sync_gate' | 'resolve_gate' | 'dispatch_plan', resolution?: string): Promise<OrcadSessionLink | null>;
@@ -319,6 +339,10 @@ export function useWorkbench(): Workbench {
     groundingBrief?: GroundingBrief | null;
   } | null>(null);
   const [orcadStatus, setOrcadStatus] = useState<OrcadRuntimeStatus>(() => deriveFallbackOrcadStatus(null, 0));
+  const [localRadar, setLocalRadar] = useState<LocalAgentRadarReport | null>(null);
+  const [privacyMode, setPrivacyModeState] = useState<PrivacyMode>('masked');
+  const [liveCoachNotes, setLiveCoachNotes] = useState<CoachNote[]>([]);
+  const [coachPreference, setCoachPreference] = useState<CoachPreference>({ enabled: true, dismissCount: 0 });
   const [localOrcadLink, setLocalOrcadLink] = useState<OrcadSessionLink | null>(null);
   const [syncingOrcad, setSyncingOrcad] = useState(false);
   const [localChatReplies, setLocalChatReplies] = useState<ChatRoomReplyRecord[]>([]);
@@ -367,6 +391,86 @@ export function useWorkbench(): Workbench {
     const status = await getOrcadStatus(snapshot?.runtimeInfo ?? null);
     setOrcadStatus(status);
   }, [snapshot?.runtimeInfo]);
+
+  const refreshLocalRadar = useCallback(async () => {
+    const report = await getLocalAgentRadar(true);
+    setLocalRadar(report);
+    setPrivacyModeState(report.privacyMode);
+  }, []);
+
+  const togglePrivacyMode = useCallback(
+    async (mode: PrivacyMode) => {
+      try {
+        const res = await apiSetPrivacyMode(mode, localRadar?.activeOfflineModel ?? undefined);
+        setPrivacyModeState(res.privacyMode);
+        pushToast(
+          res.privacyMode === 'offline_confidential'
+            ? '已切到纯本机模式（断网，谁也看不到）'
+            : '已切回自动隐去真名真账模式',
+        );
+      } catch (e) {
+        pushToast(errorText(e));
+      }
+    },
+    [localRadar?.activeOfflineModel, pushToast],
+  );
+
+  const applyBusinessTemplate = useCallback(
+    async (templateId: BusinessTemplateId): Promise<boolean> => {
+      const id = currentRef.current;
+      if (!id) return false;
+      setSavingSeats(true);
+      try {
+        const res = await apiApplyBusinessTemplate(id, templateId);
+        setSnapshot((prev) => (prev ? { ...prev, seats: res.seats, businessTemplateId: res.businessTemplateId } : prev));
+        pushToast('已换成对应生意的顾问班子');
+        return true;
+      } catch (e) {
+        pushToast(errorText(e));
+        return false;
+      } finally {
+        setSavingSeats(false);
+      }
+    },
+    [pushToast],
+  );
+
+  const dismissCoachNote = useCallback(async () => {
+    const id = currentRef.current;
+    if (!id) return;
+    setLiveCoachNotes([]);
+    setSnapshot((prev) => (prev ? { ...prev, coachNotes: [] } : prev));
+    try {
+      const res = await apiDismissCoachNote(id);
+      setCoachPreference(res.preference);
+    } catch {
+      /* 本地已收起，不打扰用户 */
+    }
+  }, []);
+
+  const toggleCoachPreference = useCallback(
+    async (enabled: boolean) => {
+      try {
+        const pref = await updateCoachPreference(enabled);
+        setCoachPreference(pref);
+      } catch (e) {
+        pushToast(errorText(e));
+      }
+    },
+    [pushToast],
+  );
+
+  useEffect(() => {
+    void getLocalAgentRadar(false).then((r) => {
+      setLocalRadar(r);
+      setPrivacyModeState(r.privacyMode);
+    });
+    void getCoachPreference().then(setCoachPreference);
+  }, []);
+
+  useEffect(() => {
+    setLiveCoachNotes(snapshot?.coachNotes ?? []);
+  }, [snapshot?.id, snapshot?.coachNotes]);
 
   const acknowledgeNeedsYou = useCallback((sessionId: string) => {
     setAcknowledgedNeedsYou((prev) => {
@@ -449,6 +553,17 @@ export function useWorkbench(): Workbench {
               const link = evAny.link;
               setLocalOrcadLink(link);
               setSnapshot((prev) => (prev ? { ...prev, orcadLink: link } : prev));
+              if (evId === null) return;
+            }
+            if (ev.type === 'coach.note') {
+              const coachNote = ev.note;
+              setLiveCoachNotes((prev) => (prev.some((n) => n.id === coachNote.id) ? prev : [...prev, coachNote]));
+              setSnapshot((prev) => {
+                if (!prev) return prev;
+                const prevNotes = prev.coachNotes ?? [];
+                if (prevNotes.some((n) => n.id === coachNote.id)) return prev;
+                return { ...prev, coachNotes: [...prevNotes, coachNote] };
+              });
               if (evId === null) return;
             }
             if (evId === null) return;
@@ -1693,6 +1808,15 @@ export function useWorkbench(): Workbench {
     groundCurrentSession,
     orcadStatus: effectiveOrcadStatus,
     refreshOrcadStatus,
+    localRadar,
+    refreshLocalRadar,
+    privacyMode,
+    togglePrivacyMode,
+    applyBusinessTemplate,
+    coachNotes: liveCoachNotes,
+    coachPreference,
+    dismissCoachNote,
+    toggleCoachPreference,
     orcadLink,
     syncingOrcad,
     syncWithOrcad,

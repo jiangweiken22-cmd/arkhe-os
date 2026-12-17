@@ -104,7 +104,90 @@ export interface RuntimeInfo {
   defaultModel: string;
   isOfflineReplay: boolean;
 }
-export type ChannelId = 'claude-cli' | 'dsh' | 'minimax-api' | 'gemini-web' | 'orcad';
+export type ChannelId =
+  | 'claude-cli'
+  | 'dsh'
+  | 'minimax-api'
+  | 'gemini-web'
+  | 'orcad'
+  | 'ollama'
+  | 'codex-cli';
+
+export type PrivacyMode = 'masked' | 'offline_confidential';
+
+export type BusinessTemplateId =
+  | 'software_ai'
+  | 'tob_enterprise'
+  | 'ecommerce_consumer'
+  | 'offline_store'
+  | 'education_training'
+  | 'hardware_overseas';
+
+export type LocalAgentSourceKind =
+  | 'orca_bot'
+  | 'claude_agent'
+  | 'codex_cli'
+  | 'dsh_gateway'
+  | 'doubao_minimax'
+  | 'ollama_local';
+
+export type LocalAgentSpecialty =
+  | 'math_finance'
+  | 'mind_coach'
+  | 'high_concurrency'
+  | 'strategy_deep'
+  | 'coding_execution'
+  | 'general';
+
+export interface DiscoveredLocalAgent {
+  id: string;
+  name: string;
+  modelId: string;
+  channelId: ChannelId;
+  source: LocalAgentSourceKind;
+  summary: string;
+  specialty: LocalAgentSpecialty;
+  recommendedSeats: string[];
+  isOfflineLocal: boolean;
+  available: boolean;
+}
+
+export interface LocalAgentRadarReport {
+  scannedAt: number;
+  privacyMode: PrivacyMode;
+  offlineConfidentialMode: boolean;
+  activeOfflineModel: string | null;
+  agents: DiscoveredLocalAgent[];
+  countsBySource: Record<LocalAgentSourceKind, number>;
+  ollamaReachable: boolean;
+  ollamaModels: string[];
+  recommendedSeatBindings: Record<string, { primaryModel: string; fallbackModel: string; reason: string }>;
+}
+
+export type CoachTriggerReason =
+  | 'verdict_rejected'
+  | 'sunk_cost'
+  | 'fomo_rush'
+  | 'repeated_setback'
+  | 'late_night_irreversible';
+
+export interface CoachNote {
+  id: string;
+  sessionId: string;
+  initiatorId: string;
+  triggers: CoachTriggerReason[];
+  body: string;
+  model: string;
+  channel: string;
+  round: number;
+  createdAt: number;
+  dismissed?: boolean;
+}
+
+export interface CoachPreference {
+  enabled: boolean;
+  dismissCount: number;
+}
 
 export interface OrcadAgentSummary {
   id: string;
@@ -195,6 +278,12 @@ export interface SessionSnapshot<S extends SeatId = SeatId> {
   decisionMap?: DecisionMap;
   chatReplies?: ChatRoomReplyRecord<S>[];
   orcadLink?: OrcadSessionLink | null;
+  /** M3.2 发起人私密心智锦囊：服务端按发起人身份过滤，非发起人绝不下发。 */
+  coachNotes?: CoachNote[];
+  /** M3.2 自动匹配或用户切换的 6 大白话生意模板 ID */
+  businessTemplateId?: BusinessTemplateId;
+  /** M3.2 当前隐私保护模式 */
+  privacyMode?: PrivacyMode;
 }
 export const CORE_SEATS = [
   'steward', 'ceo', 'hrd', 'cost_analyst',
@@ -633,20 +722,21 @@ export type ServerEvent<S extends SeatId = SeatRole> =
   | { type: 'seat.chat.delta'; seat: S; text: string }
   | { type: 'seat.chat.done'; reply: ChatRoomReplyRecord<S> }
   | { type: 'seat.chat.error'; seat: S; error: string }
-  | { type: 'orcad.synced'; link: OrcadSessionLink };
+  | { type: 'orcad.synced'; link: OrcadSessionLink }
+  | { type: 'coach.note'; note: CoachNote };
 
 export const SEAT_DISPLAY_NAMES: Record<Edition, Record<Locale, Record<SeatRole, string>>> = {
   executive: {
     'zh-CN': {
-      steward: '大内总管',
-      ceo: 'CEO 战略官',
-      hrd: '人力与采购',
-      cost_analyst: '成本分析师',
-      cpa: '财税合规官',
-      legal_ip: '法务与知识产权',
-      industry_compliance: '行业合规官',
-      intl_trade_legal: '跨境法务官',
-      cto: 'CTO 首席技术官',
+      steward: '总管',
+      ceo: '掌舵人',
+      hrd: '管人的人',
+      cost_analyst: '管钱的人',
+      cpa: '管钱和税的人',
+      legal_ip: '看合同的人',
+      industry_compliance: '盯规矩的人',
+      intl_trade_legal: '盯出海规矩的人',
+      cto: '做技术的人',
     },
     'zh-TW': {
       steward: '大內總管',
@@ -733,7 +823,7 @@ export const VERDICT_DISPLAY_NAMES: Record<Locale, Record<Verdict, string>> = {
     pilot: '先小规模试',
     watch: '先观望',
     graveyard: '不建议做',
-    blocked: '被专业席位一票叫停',
+    blocked: '有人坚决反对，先别动',
   },
   'zh-TW': {
     go: '可以做',

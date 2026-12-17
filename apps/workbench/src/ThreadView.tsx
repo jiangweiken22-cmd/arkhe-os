@@ -3,6 +3,7 @@ import {
   isGuestSeat,
   type AudienceDraft,
   type AudienceMode,
+  type CoachNote,
   type CoreSeat,
   type ForkPremise,
   type PersonaSample,
@@ -27,6 +28,7 @@ import { copy } from './shellCopy';
 import { formatCny } from './format';
 import { formatModelBadge } from './m19Helpers';
 import { AudienceChip } from './AudienceChip';
+import { CoachCard } from './CoachCard';
 import { GuideCard, StreamingGuideCard } from './GuideCard';
 import { OrcaGroupStream } from './OrcaGroupStream';
 import { ProcessCard } from './ProcessCard';
@@ -88,6 +90,8 @@ export interface ThreadViewProps {
   orcadLink?: OrcadSessionLink | null;
   syncingOrcad?: boolean;
   onSyncOrcad?(): void;
+  coachNotes?: readonly CoachNote[];
+  onDismissCoach?(): void;
   onConfirmStopLoss(amount: number): void;
   onQuickOwner(): void;
   onRestart(): void;
@@ -149,6 +153,8 @@ export function ThreadView({
   orcadLink = null,
   syncingOrcad = false,
   onSyncOrcad,
+  coachNotes = [],
+  onDismissCoach,
   onConfirmStopLoss,
   onQuickOwner,
   onRestart,
@@ -232,7 +238,6 @@ export function ThreadView({
               copy.thread.steward,
               defaultModelLabel,
               copy.thread.question(item.index, item.total),
-              item.clarity !== null ? copy.thread.clarity(Math.round(item.clarity * 100)) : null,
             ]
               .filter(Boolean)
               .join(' · ');
@@ -277,11 +282,10 @@ export function ThreadView({
             );
           }
           case 'ready': {
-            const readyClarity = item.clarity ?? clarity;
             const manualStart = !hasProcess && !thread.autoRun && Boolean(onStartRun);
             return (
               <div className="msg bot" key={item.id}>
-                <div className="meta">{metaLine(copy.thread.steward, readyClarity !== null ? copy.thread.clarity(Math.round(readyClarity * 100)) : null)}</div>
+                <div className="meta">{metaLine(copy.thread.steward)}</div>
                 <p>{copy.thread.ready(item.seatTotal)}</p>
                 {manualStart && (
                   <div className="row quick">
@@ -291,7 +295,7 @@ export function ThreadView({
                       disabled={audienceDraft?.mode === 'draft'}
                       onClick={() => onStartRun?.(false)}
                     >
-                      开始推演
+                      让顾问团开聊
                     </button>
                     {audienceDraft?.mode === 'draft' && (
                       <span className="meta">请先确认或关闭下方目标客户探风草稿</span>
@@ -397,6 +401,16 @@ export function ThreadView({
             return null;
         }
       })}
+
+      {/* M3.2 发起人私密心智锦囊：仅服务端按身份下发给发起人，内联不弹窗不抢焦点 */}
+      {coachNotes.length > 0 &&
+        coachNotes.map((note) => (
+          <CoachCard
+            key={note.id}
+            note={note}
+            onDismiss={() => onDismissCoach?.()}
+          />
+        ))}
 
       {/* 开辩前（如开放引导期）用户发起了 @专家 点名互动时，直接展示群聊互动气泡 */}
       {!hasProcess && (chatReplies.length > 0 || Object.keys(chatStreams).length > 0) && (

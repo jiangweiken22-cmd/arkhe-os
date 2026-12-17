@@ -4,6 +4,7 @@ import {
   isCoreSeat,
   isGuestSeat,
   type AudienceDraft,
+  type BusinessTemplateId,
   type CashflowProjection,
   type CoreSeat,
   type DecisionMap as SharedDecisionMap,
@@ -15,6 +16,7 @@ import {
   type SeatSpec,
   type SeatUtterance,
 } from '@arkhe/shared-contracts';
+import { BUSINESS_TEMPLATES, getAdvisorTagline } from '@arkhe/core-engine';
 import type { NoteEntry, ProcessItem, SeatEntry, Thread, VerdictItem } from './thread';
 import type {
   CalibrationHistoryPoint,
@@ -49,8 +51,10 @@ import { RichText } from './RichText';
 import { ChallengePanel } from './ChallengePanel';
 import { DecisionMapTab } from './DecisionMapTab';
 import { NotesTab } from './NotesTab';
+import { ThinkingToolsPanel } from './ThinkingToolsPanel';
+import { buildLinkedCashflow, createInitialLedgerState, type SingleLedgerState } from './thinkingTools';
 
-export type RightPanelTab = 'seats' | 'map' | 'notes' | 'ledger' | 'audience' | 'audit';
+export type RightPanelTab = 'tools' | 'seats' | 'map' | 'notes' | 'ledger' | 'audience' | 'audit';
 
 export interface SeatDetailView {
   kind: 'seat';
@@ -107,15 +111,18 @@ export interface RightPanelProps {
   /** 开跑前班子配置或校准入口 */
   seatsConfigSlot?: ReactNode;
   audienceFooterSlot?: ReactNode;
+  onApplyBusinessTemplate?(templateId: BusinessTemplateId): Promise<boolean>;
+  savingSeats?: boolean;
 }
 
 const TAB_LABELS: Record<RightPanelTab, string> = {
-  seats: '专家团',
-  map: '脑图与画布',
+  tools: '帮我想',
+  seats: '在场班子',
+  map: '脑图与九宫格',
   notes: '笔记',
-  ledger: '账本',
-  audience: '人群',
-  audit: '审计',
+  ledger: '算细账',
+  audience: '买家测价',
+  audit: '背后依据',
 };
 
 const INTENT_LABELS: Record<PurchaseIntent, string> = {
@@ -148,7 +155,7 @@ export function getAvailableTabs(
   const hasUtterance = Boolean(process?.entries.some((e) => e.type === 'seat' && e.utterance !== null));
   const hasOpenMap = Boolean(snapshot?.mode === 'open_inquiry' || snapshot?.canvas || snapshot?.decisionMap);
   const audience = thread.audience ?? verdict?.order.audience ?? null;
-  const tabs: RightPanelTab[] = ['seats'];
+  const tabs: RightPanelTab[] = ['tools', 'seats'];
   if (hasUtterance || verdict != null || hasOpenMap) tabs.push('map');
   tabs.push('notes');
   if (verdict?.order.cashflow != null) tabs.push('ledger');
@@ -192,9 +199,27 @@ export function RightPanel({
   calibrationHistory = [],
   seatsConfigSlot,
   audienceFooterSlot,
+  onApplyBusinessTemplate,
+  savingSeats = false,
 }: RightPanelProps) {
   const verdict = thread?.items.find((i): i is VerdictItem => i.kind === 'verdict') ?? null;
   const process = thread?.items.find((i): i is ProcessItem => i.kind === 'process') ?? null;
+  const [ledgerState, setLedgerState] = useState<SingleLedgerState>(() =>
+    createInitialLedgerState({
+      stopLossCny: snapshot?.stopLossCny,
+      cashflow: verdict?.order.cashflow ?? null,
+      calibrationK: calibrationOverride?.k ?? null,
+    }),
+  );
+  useEffect(() => {
+    setLedgerState(
+      createInitialLedgerState({
+        stopLossCny: snapshot?.stopLossCny,
+        cashflow: verdict?.order.cashflow ?? null,
+        calibrationK: calibrationOverride?.k ?? null,
+      }),
+    );
+  }, [snapshot?.id, snapshot?.stopLossCny, calibrationOverride?.k]);
   const rawAudience = (thread?.audience ?? verdict?.order.audience ?? null) as ExtendedAudiencePanelSummary | null;
   const audience: ExtendedAudiencePanelSummary | null =
     rawAudience && calibrationOverride
@@ -318,6 +343,15 @@ export function RightPanel({
             challenging={challengingId === detail.utterance.id}
             onChallenge={onChallenge}
           />
+        ) : effectiveTab === 'tools' ? (
+          <ThinkingToolsPanel
+            idea={idea || snapshot?.idea || ''}
+            kind={snapshot?.guide?.at(-1)?.kind ?? null}
+            ledger={ledgerState}
+            onLedgerChange={setLedgerState}
+            baseCashflow={cashflow}
+            onOpenBmcCanvas={() => onTabChange('map')}
+          />
         ) : effectiveTab === 'seats' ? (
           <SeatsTab
             process={process}
@@ -326,6 +360,10 @@ export function RightPanel({
             bindings={bindings}
             isOfflineReplay={isOfflineReplay}
             isOpenInquiry={snapshot?.mode === 'open_inquiry'}
+            activeTemplateId={snapshot?.businessTemplateId}
+            canSwitchTemplate={!process && Boolean(onApplyBusinessTemplate)}
+            savingTemplate={savingSeats}
+            onApplyBusinessTemplate={onApplyBusinessTemplate}
             onOpenSeat={onOpenSeat}
             configSlot={seatsConfigSlot}
           />
@@ -356,7 +394,14 @@ export function RightPanel({
             exporting={exporting}
           />
         ) : effectiveTab === 'ledger' && cashflow ? (
-          <LedgerTab cashflow={cashflow} />
+          <LedgerTab
+            cashflow={buildLinkedCashflow(ledgerState, cashflow)}
+            revDelta={ledgerState.revenueDeltaPct}
+            costDelta={ledgerState.costDeltaPct}
+            onRevDeltaChange={(v) => setLedgerState((prev) => ({ ...prev, revenueDeltaPct: v }))}
+            onCostDeltaChange={(v) => setLedgerState((prev) => ({ ...prev, costDeltaPct: v }))}
+            onResetDeltas={() => setLedgerState((prev) => ({ ...prev, revenueDeltaPct: 0, costDeltaPct: 0 }))}
+          />
         ) : effectiveTab === 'audience' && audience ? (
           <AudienceTab
             panel={audience}
@@ -377,11 +422,11 @@ export function RightPanel({
             exporting={exporting}
           />
         ) : effectiveTab === 'audit' ? (
-          <div className="rp-preverdict-audit">
+          <div className="rp-preverdict-audit" data-audit-detail="true">
             <div className="rp-notice">
               <span className="rp-notice-strong">讨论前质量自检</span>
               <span className="rp-notice-sep">·</span>
-              <span>顾问团正式出结论后，这里会自动补全完整的改主意条件与审计留痕</span>
+              <span>顾问团正式出结论后，这里会自动补全每位顾问在什么情况下会改口，以及他们的依据</span>
             </div>
             <RsiAuditPanel snapshot={snapshot} thread={thread} bmc={bmc} />
           </div>
@@ -523,6 +568,10 @@ function SeatsTab({
   bindings,
   isOfflineReplay = false,
   isOpenInquiry = false,
+  activeTemplateId,
+  canSwitchTemplate = false,
+  savingTemplate = false,
+  onApplyBusinessTemplate,
   onOpenSeat,
   configSlot,
 }: {
@@ -532,9 +581,14 @@ function SeatsTab({
   bindings: readonly ModelChannelBinding[];
   isOfflineReplay?: boolean;
   isOpenInquiry?: boolean;
+  activeTemplateId?: BusinessTemplateId;
+  canSwitchTemplate?: boolean;
+  savingTemplate?: boolean;
+  onApplyBusinessTemplate?(templateId: BusinessTemplateId): Promise<boolean>;
   onOpenSeat(utteranceId: string): void;
   configSlot?: ReactNode;
 }) {
+  const [tplOpen, setTplOpen] = useState(false);
   if (!process && configSlot && !isOpenInquiry) {
     return <>{configSlot}</>;
   }
@@ -634,15 +688,17 @@ function SeatsTab({
       </>
     );
 
+    const tagline = getAdvisorTagline(id);
     return (
-      <div key={id} className="rp-seat-wrap">
+      <div key={id} className="rp-seat-wrap" title={tagline}>
         {u ? (
-          <button type="button" className="rp-seat-row clickable" onClick={() => onOpenSeat(u.id)}>
+          <button type="button" className="rp-seat-row clickable" title={tagline} onClick={() => onOpenSeat(u.id)}>
             {content}
           </button>
         ) : (
-          <div className="rp-seat-row">{content}</div>
+          <div className="rp-seat-row" title={tagline}>{content}</div>
         )}
+        <div className="rp-seat-sub">{tagline}</div>
         {(extPersona?.simulatedDisclaimer || extPersona?.fidelityPct !== undefined) && (
           <div className="rp-seat-sub">
             {extPersona?.simulatedDisclaimer && <span>风格模拟，非本人观点</span>}
@@ -656,21 +712,57 @@ function SeatsTab({
     );
   };
 
+  const activeTpl = BUSINESS_TEMPLATES.find((t) => t.id === activeTemplateId) ?? BUSINESS_TEMPLATES[0];
+
   return (
     <div className="rp-seats">
+      <div className="rp-tpl-bar">
+        <div className="rp-tpl-head">
+          <span>当前配的班子：{activeTpl.label}</span>
+          {canSwitchTemplate && (
+            <button
+              type="button"
+              className="rp-link-btn"
+              onClick={() => setTplOpen((v) => !v)}
+            >
+              {tplOpen ? '收起' : '班子不对口？换一套 →'}
+            </button>
+          )}
+        </div>
+        {tplOpen && canSwitchTemplate && onApplyBusinessTemplate && (
+          <div className="rp-tpl-grid">
+            {BUSINESS_TEMPLATES.map((tpl) => (
+              <button
+                key={tpl.id}
+                type="button"
+                className={`capsule-btn${tpl.id === activeTpl.id ? ' on' : ''}`}
+                disabled={savingTemplate}
+                title={tpl.summary}
+                onClick={() => {
+                  void onApplyBusinessTemplate(tpl.id);
+                  setTplOpen(false);
+                }}
+              >
+                {tpl.label}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
       {isOpenInquiry && (
         <div className="rp-notice">
-          <span className="rp-notice-strong">动态精简班子</span>
+          <span className="rp-notice-strong">按你的事自动配的班子</span>
           <span className="rp-notice-sep">·</span>
-          <span>已按议题自动筛出 {activeCoreSeats.length} 核心 + {guestIds.length} 列席，排除无关专席</span>
+          <span>已挑出 {activeCoreSeats.length} 位主顾问 + {guestIds.length} 位特邀顾问</span>
         </div>
       )}
-      <div className="rp-group-title">核心席位（{activeCoreSeats.length}）</div>
+      <div className="rp-group-title">在场顾问（{activeCoreSeats.length}）</div>
       <div className="rp-seat-list">{activeCoreSeats.map((id) => renderSeatRow(id))}</div>
 
       {guestIds.length > 0 && (
         <>
-          <div className="rp-group-title rp-group-guest">列席（{guestIds.length}）</div>
+          <div className="rp-group-title rp-group-guest">特邀顾问（{guestIds.length}）</div>
           <div className="rp-seat-list">{guestIds.map((id) => renderSeatRow(id))}</div>
         </>
       )}
@@ -685,12 +777,23 @@ function fmtSignedPct(val: number): string {
   return `${val}%`;
 }
 
-function LedgerTab({ cashflow }: { cashflow: CashflowProjection }) {
-  const [revDelta, setRevDelta] = useState(0);
-  const [costDelta, setCostDelta] = useState(0);
+function LedgerTab({
+  cashflow,
+  revDelta,
+  costDelta,
+  onRevDeltaChange,
+  onCostDeltaChange,
+  onResetDeltas,
+}: {
+  cashflow: CashflowProjection;
+  revDelta: number;
+  costDelta: number;
+  onRevDeltaChange(v: number): void;
+  onCostDeltaChange(v: number): void;
+  onResetDeltas(): void;
+}) {
   const isModified = revDelta !== 0 || costDelta !== 0;
-  const adjustedCashflow = applyWhatIfCashflow(cashflow, revDelta, costDelta);
-  const s = computeCashflowSummary(adjustedCashflow);
+  const s = computeCashflowSummary(cashflow);
 
   const W = 372;
   const H = 196;
@@ -740,10 +843,7 @@ function LedgerTab({ cashflow }: { cashflow: CashflowProjection }) {
             type="button"
             className="rp-link-btn"
             disabled={!isModified}
-            onClick={() => {
-              setRevDelta(0);
-              setCostDelta(0);
-            }}
+            onClick={onResetDeltas}
           >
             恢复默认
           </button>
@@ -764,7 +864,7 @@ function LedgerTab({ cashflow }: { cashflow: CashflowProjection }) {
             max={40}
             step={5}
             value={revDelta}
-            onChange={(e) => setRevDelta(Number(e.target.value))}
+            onChange={(e) => onRevDeltaChange(Number(e.target.value))}
           />
         </label>
 
@@ -783,7 +883,7 @@ function LedgerTab({ cashflow }: { cashflow: CashflowProjection }) {
             max={30}
             step={5}
             value={costDelta}
-            onChange={(e) => setCostDelta(Number(e.target.value))}
+            onChange={(e) => onCostDeltaChange(Number(e.target.value))}
           />
         </label>
 
@@ -1301,7 +1401,8 @@ function AuditTab({
   const totalRebuttals = Math.max(audit.rebuttals?.length ?? 0, rebuttals.length);
 
   return (
-    <>
+    <div data-audit-detail="true">
+      <div className="meta">下面是给较真的人看的原始数据和方法出处</div>
       <div className="rp-audit-actions">
         <span className="meta">
           复盘日：{formatMonthDay(order.reviewDates.t30)}、{formatMonthDay(order.reviewDates.t90)}
@@ -1397,26 +1498,27 @@ function AuditTab({
         </div>
       ))}
 
-      {/* 专业/学术术语与原始底层明细：严格收在审计页签最底部的折叠区 */}
-      <details className="rp-tech-details">
-        <summary>底层技术明细与专业参数（默认折叠）</summary>
+      {/* 专业/学术术语与原始底层明细：严格收在背后依据折叠区 */}
+      <details className="rp-tech-details" data-audit-detail="true">
+        <summary>查看背后依据</summary>
+        <p className="meta">下面是给较真的人看的原始数据和方法出处</p>
         <dl className="kv audit-kv">
-          <Row label="回音室拦截">{audit.echoBlocks} 次</Row>
+          <Row label="观点太雷同、打回重说">{audit.echoBlocks} 次</Row>
           {q && <Row label={copy.drawer.regime}>{regimeName(q.regime)}</Row>}
         </dl>
         {rewriteNotes.length > 0 && (
           <>
-            <h3 className="h">门禁打回原始原因</h3>
+            <h3 className="h">打回重说的原话</h3>
             {rewriteNotes.map((n) => (
               <div className="flipbox" key={n.id}>
-                <b>{n.seat ? seatName(n.seat, seats) : '席位'}</b>：{(n.reasons ?? []).join('；')}
+                <b>{n.seat ? seatName(n.seat, seats) : '顾问'}</b>：{(n.reasons ?? []).join('；')}
               </div>
             ))}
           </>
         )}
         <p className="snap">{copy.drawer.snapshot(order.snapshotHash.slice(0, 12))}</p>
       </details>
-    </>
+    </div>
   );
 }
 
@@ -1503,7 +1605,7 @@ function RsiAuditPanel({
       {/* 历史盲测门禁状态（主审计区不裸露打分条，只给清晰结论与通过用例数） */}
       <div className={`rsi-holdout ${active.holdoutGate.passed ? 'pass' : 'warn'}`}>
         <div className="rsi-holdout-top">
-          <b>历史盲测门禁：{active.holdoutGate.passed ? '通过' : '待补强'}</b>
+          <b>拿过去的真实案例考过它：{active.holdoutGate.passed ? '通过' : '还不够稳'}</b>
           {active.holdoutGate.passedCases !== undefined && active.holdoutGate.totalCases !== undefined && (
             <span className="num">
               {active.holdoutGate.passedCases}/{active.holdoutGate.totalCases} 项通过

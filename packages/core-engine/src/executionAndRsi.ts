@@ -17,7 +17,7 @@ function tr(locale: LocaleCode, zhCN: string, zhTW: string, enUS: string): strin
 export const DEFAULT_ROLE_QUOTA_BINDINGS: ModelChannelBinding[] = [
   {
     seatId: 'chief_of_staff',
-    seatLabel: { 'zh-CN': '大内总管 Bot', 'zh-TW': '大內總管 Bot', 'en-US': 'Chief-of-Staff Bot' },
+    seatLabel: { 'zh-CN': '总管', 'zh-TW': '總管', 'en-US': 'Coordinator' },
     primaryModel: 'gemini-carbon-max',
     primarySource: 'gemini_web',
     fallbackModel: 'claude-opus-5-5',
@@ -26,7 +26,7 @@ export const DEFAULT_ROLE_QUOTA_BINDINGS: ModelChannelBinding[] = [
   },
   {
     seatId: 'ceo_strategist',
-    seatLabel: { 'zh-CN': '虚拟 CEO / 升维破局者', 'zh-TW': '虛擬 CEO / 升維破局者', 'en-US': 'CEO & Dimensional Strategist' },
+    seatLabel: { 'zh-CN': '掌舵人', 'zh-TW': '掌舵人', 'en-US': 'Strategy Lead' },
     primaryModel: 'claude-opus-5-5',
     primarySource: 'claude_cli_ppai',
     fallbackModel: 'claude-opus-5-5',
@@ -35,7 +35,7 @@ export const DEFAULT_ROLE_QUOTA_BINDINGS: ModelChannelBinding[] = [
   },
   {
     seatId: 'cfo_cpa_auditor',
-    seatLabel: { 'zh-CN': 'CFO & CPA 财税挑刺官', 'zh-TW': 'CFO & 會計稅務挑刺官', 'en-US': 'CFO & CPA Tax Contrarian' },
+    seatLabel: { 'zh-CN': '管钱的人', 'zh-TW': '管錢的人', 'en-US': 'Finance & Tax Lead' },
     primaryModel: 'claude-opus-5-5',
     primarySource: 'claude_cli_ppai',
     fallbackModel: 'deepseek-account/deepseek-flash',
@@ -44,7 +44,7 @@ export const DEFAULT_ROLE_QUOTA_BINDINGS: ModelChannelBinding[] = [
   },
   {
     seatId: 'cto_lead_eng',
-    seatLabel: { 'zh-CN': 'CTO & 毒舌一线主程', 'zh-TW': 'CTO & 毒舌一線主程', 'en-US': 'CTO & Cynical Lead Engineer' },
+    seatLabel: { 'zh-CN': '做技术的人', 'zh-TW': '做技術的人', 'en-US': 'Tech Lead' },
     primaryModel: 'gemini-4-neon',
     primarySource: 'agy_neon',
     fallbackModel: 'claude-opus-5-5',
@@ -53,7 +53,7 @@ export const DEFAULT_ROLE_QUOTA_BINDINGS: ModelChannelBinding[] = [
   },
   {
     seatId: 'hr_procurement_social_swarm',
-    seatLabel: { 'zh-CN': '人事/采购核价与社媒消费群', 'zh-TW': '人事/採購核價與社群消費群', 'en-US': 'HR/Procurement & Social Consumer Swarm' },
+    seatLabel: { 'zh-CN': '管人的人与买家团', 'zh-TW': '管人的人與買家團', 'en-US': 'People & Buyer Panel' },
     primaryModel: 'deepseek-account/deepseek-flash',
     primarySource: 'dsh_flash',
     fallbackModel: 'claude-opus-5-5',
@@ -62,13 +62,15 @@ export const DEFAULT_ROLE_QUOTA_BINDINGS: ModelChannelBinding[] = [
   },
 ];
 
-/** 校验用户自设的席位模型：主备模型必须在白名单内，档位必须合法。返回错误列表，空数组表示通过。 */
+const SAFE_MODEL_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,127}$/;
+
+/** M3.2 校验模型绑定：已解除 5 模型硬编码白名单，允许任意合法本机模型/帮手标识，同时阻断空值、非法字符与非法档位。 */
 export function validateSeatModelBinding(b: { primaryModel: string; fallbackModel: string; effort: string }): string[] {
-  const models: readonly string[] = SEAT_MODEL_WHITELIST;
   const efforts: readonly string[] = EFFORT_LEVELS;
   const errors: string[] = [];
-  if (!models.includes(b.primaryModel)) errors.push(`primaryModel 不在白名单：${b.primaryModel}`);
-  if (!models.includes(b.fallbackModel)) errors.push(`fallbackModel 不在白名单：${b.fallbackModel}`);
+  const isValidModel = (m: unknown): boolean => typeof m === 'string' && SAFE_MODEL_ID_RE.test(m.trim());
+  if (!isValidModel(b.primaryModel)) errors.push(`primaryModel 格式不合法：${String(b.primaryModel ?? '')}`);
+  if (!isValidModel(b.fallbackModel)) errors.push(`fallbackModel 格式不合法：${String(b.fallbackModel ?? '')}`);
   if (!efforts.includes(b.effort)) errors.push(`effort 不合法：${b.effort}`);
   return errors;
 }

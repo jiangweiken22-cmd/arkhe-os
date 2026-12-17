@@ -6,8 +6,11 @@ import type {
   AudienceDraft,
   AudienceMode,
   AuditReport,
+  BusinessTemplateId,
   CanvasDiagnosis,
   ChannelHealth,
+  CoachNote,
+  CoachPreference,
   CoreSeat,
   DecisionMap as SharedDecisionMap,
   Edition,
@@ -15,9 +18,11 @@ import type {
   GuideTurn,
   HumanOpinion as SharedHumanOpinion,
   Locale,
+  LocalAgentRadarReport,
   MidRunNote,
   PersonaCard,
   PersonaSample,
+  PrivacyMode,
   RuntimeInfo,
   SeatId,
   SeatRebuttalRecord,
@@ -73,9 +78,10 @@ function token(): string {
   return t;
 }
 
-async function request<T>(path: string, body?: unknown): Promise<T> {
+async function request<T>(path: string, body?: unknown, methodOverride?: 'GET' | 'POST' | 'PUT'): Promise<T> {
+  const method = methodOverride ?? (body === undefined ? 'GET' : 'POST');
   const res = await fetch(path, {
-    method: body === undefined ? 'GET' : 'POST',
+    method,
     headers: { 'x-arkhe-token': token(), ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
@@ -226,6 +232,68 @@ export function syncOrcadSession(
 ): Promise<{ link: OrcadSessionLink }> {
   return request(session(id) + '/orcad-sync', body);
 }
+
+/** M3.2 扫描本机全部可用 AI 帮手与本机离线模型 */
+export async function getLocalAgentRadar(refresh = false): Promise<LocalAgentRadarReport> {
+  try {
+    return await request<LocalAgentRadarReport>(`/api/agents/radar${refresh ? '?refresh=1' : ''}`);
+  } catch {
+    return {
+      scannedAt: Date.now(),
+      privacyMode: 'masked',
+      offlineConfidentialMode: false,
+      activeOfflineModel: null,
+      agents: [],
+      countsBySource: {
+        orca_bot: 0,
+        claude_agent: 0,
+        codex_cli: 0,
+        dsh_gateway: 0,
+        doubao_minimax: 0,
+        ollama_local: 0,
+      },
+      ollamaReachable: false,
+      ollamaModels: [],
+      recommendedSeatBindings: {},
+    };
+  }
+}
+
+/** M3.2 切换隐私保护模式：自动隐去真名真账 ⇄ 纯本机模式（断网） */
+export function setPrivacyMode(
+  mode: PrivacyMode,
+  ollamaModel?: string,
+): Promise<{ privacyMode: PrivacyMode; offlineConfidentialMode: boolean; activeOfflineModel: string | null }> {
+  return request('/api/privacy/mode', { mode, ...(ollamaModel ? { ollamaModel } : {}) });
+}
+
+/** M3.2 切换 6 套白话生意顾问班子 */
+export function applyBusinessTemplate(
+  id: string,
+  templateId: BusinessTemplateId,
+): Promise<{ businessTemplateId: BusinessTemplateId; seats: SeatSpec[] }> {
+  return request(session(id) + '/template', { templateId });
+}
+
+/** M3.2 关闭本会话私密定心锦囊 */
+export function dismissCoachNote(id: string): Promise<{ dismissed: boolean; preference: CoachPreference }> {
+  return request(session(id) + '/coach/dismiss', {});
+}
+
+/** M3.2 读取/切换「遇到坏消息时给我一句私下的话」设置 */
+export async function getCoachPreference(): Promise<CoachPreference> {
+  try {
+    return await request<CoachPreference>('/api/coach/preference');
+  } catch {
+    return { enabled: true, dismissCount: 0 };
+  }
+}
+
+export function updateCoachPreference(enabled: boolean): Promise<CoachPreference> {
+  return request<CoachPreference>('/api/coach/preference', { enabled }, 'PUT');
+}
+
+export type { CoachNote, CoachPreference, LocalAgentRadarReport, PrivacyMode };
 
 /** 提交一个回答，或同步止损线 / 责任人。返回后调用方重新取快照，不在前端拼回答。 */
 export function grill(id: string, body: { answer?: string; stopLossCny?: number; owner?: string }): Promise<void> {

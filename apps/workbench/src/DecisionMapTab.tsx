@@ -153,7 +153,7 @@ export function DecisionMapTab({
           九宫格体检画布
           <span className="tab-badge num">{bmc.cells.length}</span>
           {bmc.conflicts.length > 0 && (
-            <span className="tab-badge warn num" title="已检出跨格商业闭环冲突">
+            <span className="tab-badge warn num" title="有两格前后对不上">
               ⚡{bmc.conflicts.length}
             </span>
           )}

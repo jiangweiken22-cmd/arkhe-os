@@ -186,7 +186,7 @@ test('buildClientDecisionMap 确定性按四维度归组并识别团队真人盲
 test('derive48hAction 从分歧与翻转条件生成可执行 48 小时验证行动卡', () => {
   const { verdict } = makeFixtureThread();
   const card = derive48hAction(verdict);
-  assert.ok(card.hypothesis.includes('法务与知识产权'));
+  assert.ok(card.hypothesis.includes('看合同的人'));
   assert.ok(card.minimalTest.length > 10);
   assert.ok(card.passSignal.includes('消防'));
 });

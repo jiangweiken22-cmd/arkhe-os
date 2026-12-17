@@ -28,6 +28,11 @@
     "src/bmcCanvas.ts",
     "src/bmcCanvas.test.ts",
     "src/orcaWorkbench.ts",
-    "src/orcaWorkbench.test.ts"
+    "src/orcaWorkbench.test.ts",
+    "src/thinkingTools.ts",
+    "src/thinkingTools.test.ts",
+    "src/exportMarkdown.ts",
+    "src/shellCopy.ts",
+    "src/format.ts"
   ]
 }

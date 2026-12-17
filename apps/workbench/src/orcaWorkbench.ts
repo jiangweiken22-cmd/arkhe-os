@@ -332,14 +332,14 @@ export interface SlashCommandDef {
 }
 
 export const SLASH_COMMANDS: readonly SlashCommandDef[] = [
-  { id: 'start', cmd: '/start', usage: '/start', description: '立即结束追问，召集专家团进群开辩' },
-  { id: 'ground', cmd: '/ground', usage: '/ground [关键词]', description: '触发全网公开检索补数与经管案例对齐' },
-  { id: 'fork', cmd: '/fork', usage: '/fork <新假设>', description: '派生反事实商业假设分支', requiresArg: true },
-  { id: 'canvas', cmd: '/canvas', usage: '/canvas', description: '展开右侧白话商业模式九宫格与跨格排雷' },
-  { id: 'ledger', cmd: '/ledger', usage: '/ledger', description: '展开右侧税后 12 个月现金流沙盘' },
-  { id: 'invite', cmd: '/invite', usage: '/invite', description: '打开右侧「班子与列席 / 蒸馏真人顾问」面板' },
-  { id: 'orcad', cmd: '/orcad', usage: '/orcad', description: '同步当前会话与待拍板门禁至本机 orcad 底座' },
-  { id: 'export', cmd: '/export', usage: '/export', description: '导出完整商业决策审计纪要 Markdown' },
+  { id: 'start', cmd: '/start', usage: '/start', description: '立即结束追问，让顾问团开聊' },
+  { id: 'ground', cmd: '/ground', usage: '/ground [关键词]', description: '全网找资料和真实商业案例' },
+  { id: 'fork', cmd: '/fork', usage: '/fork <新假设>', description: '换个设想试试', requiresArg: true },
+  { id: 'canvas', cmd: '/canvas', usage: '/canvas', description: '展开右侧白话生意九宫格体检' },
+  { id: 'ledger', cmd: '/ledger', usage: '/ledger', description: '展开右侧 12 个月现金流细账' },
+  { id: 'invite', cmd: '/invite', usage: '/invite', description: '打开右侧「在场班子 / 邀请顾问」面板' },
+  { id: 'orcad', cmd: '/orcad', usage: '/orcad', description: '挂进待办清单' },
+  { id: 'export', cmd: '/export', usage: '/export', description: '导出这次讨论' },
 ];
 
 /** 检测输入框是否正在键入 `/` 斜杠指令（第一个词内尚未含空格）。 */

@@ -15,3 +15,5 @@ export * from './knowledge.js';
 export * from './webGrounding.js';
 export * from './openInquiry.js';
 export * from './rsi.js';
+export * from './advisorTemplates.js';
+export * from './coach.js';

@@ -32,8 +32,8 @@ export interface OrcadModelTarget {
   effort: string;
 }
 
-/** 覆盖 SEAT_MODEL_WHITELIST 全部 5 个白名单模型的 orcad 原生 Agent 路由映射表。 */
-export const ORCAD_MODEL_TARGETS: Record<SeatModelId, OrcadModelTarget> = {
+/** 覆盖默认推荐模型的 orcad 原生 Agent 路由映射表（M3.2 起支持动态透传任意本机模型与 Bot）。 */
+export const ORCAD_MODEL_TARGETS: Record<string, OrcadModelTarget> = {
   'gemini-4-neon': { agent: 'antigravity', providerModel: 'gemini-4-neon', effort: 'xhigh' },
   'gemini-carbon-max': { agent: 'gemini', providerModel: 'gemini-4-carbon', effort: 'max' },
   'minimax-m4': { agent: 'minimax-code', providerModel: 'minimax/MiniMax-M4', effort: 'max' },

@@ -249,7 +249,7 @@ test('默认白话：gate.reject 带 uiReasons、missing_factors 白话映射、
   delete fallbackFx.replies['steward:1:0'];
   const fb = drive(fallbackFx).events.find(e => e.type === 'verdict');
   assert.ok(fb && fb.type === 'verdict');
-  assert.ok(fb.audit.conclusion.some(c => c.sentence.startsWith('CEO 战略官：')));
+  assert.ok(fb.audit.conclusion.some(c => c.sentence.startsWith('掌舵人：')));
   assert.ok(fb.audit.conclusion.every(c => !/^cost_analyst：|^legal_ip：/.test(c.sentence)));
 });
 

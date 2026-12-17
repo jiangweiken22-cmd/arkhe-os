@@ -36,9 +36,9 @@ export function CanvasView({ bmc, onOpenSeat, onFork, onSupplement, onExcerpt }:
   const renderConflictBanner = () => {
     if (bmc.conflicts.length === 0) return null;
     return (
-      <div className="canvas-conflicts-card" role="region" aria-label="跨格商业闭环告警">
+      <div className="canvas-conflicts-card" role="region" aria-label="两格打架提醒">
         <div className="canvas-conflicts-head">
-          <span className="canvas-conflicts-title">⚡ 跨格商业闭环告警（{bmc.conflicts.length} 处）</span>
+          <span className="canvas-conflicts-title">⚡ 两格前后矛盾（{bmc.conflicts.length} 处）</span>
           <span className="meta">点击告警高亮对应两格</span>
         </div>
         <div className="canvas-conflicts">
@@ -143,7 +143,7 @@ function ConflictAlertRow({
         <span className="canvas-conflict-pair">
           <b>⚡ {conflict.headline}</b>
           <span className={`canvas-sev-tag ${conflict.severity}`}>
-            {conflict.severity === 'high' ? '高危闭环冲突' : '闭环张力'}
+            {conflict.severity === 'high' ? '明显前后矛盾' : '两头有点打架'}
           </span>
         </span>
         <span className="canvas-conflict-summary">{conflict.summary}</span>
@@ -210,7 +210,7 @@ function BmcCellCard({
         </div>
         <div className="canvas-cell-tags">
           {hasConflict && (
-            <span className="canvas-conflict-edge-tag" title="该格涉及跨格商业闭环冲突">
+            <span className="canvas-conflict-edge-tag" title="这格跟别的格子前后对不上">
               ⚡ 跨格冲突
             </span>
           )}
@@ -245,7 +245,7 @@ function BmcCellCard({
       <div className="canvas-cell-actions">
         {cell.utteranceIds[0] && onOpenSeat && (
           <button type="button" className="rp-link-btn" onClick={() => onOpenSeat(cell.utteranceIds[0])}>
-            溯源原话
+            看原话
           </button>
         )}
         {onFork && (

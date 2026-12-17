@@ -1,7 +1,7 @@
 import { Fragment, useState } from 'react';
 import { CORE_SEATS, isGuestSeat, type ModelChannelBinding, type SeatId, type SeatSpec } from '@arkhe/shared-contracts';
 import type { SessionSummary } from './api';
-import type { ExtendedSessionSnapshot, OrcadRuntimeStatus } from './m18Types';
+import type { ExtendedSessionSnapshot, LocalAgentRadarReport, OrcadRuntimeStatus, PrivacyMode } from './m18Types';
 import { copy, seatName, type SessionStatus } from './shellCopy';
 import { formatTimer } from './format';
 import { distillShortTitle } from './m19Helpers';
@@ -15,6 +15,9 @@ export interface SidebarProps {
   seats?: readonly SeatSpec[];
   bindings?: readonly ModelChannelBinding[];
   orcadStatus?: OrcadRuntimeStatus;
+  localRadar?: LocalAgentRadarReport | null;
+  privacyMode?: PrivacyMode;
+  onTogglePrivacyMode?(mode: PrivacyMode): void;
   grounding?: boolean;
   mentioning?: boolean;
   acknowledgedNeedsYou?: ReadonlySet<string>;
@@ -84,6 +87,9 @@ export function Sidebar({
   seats = [],
   bindings = [],
   orcadStatus,
+  localRadar = null,
+  privacyMode = 'masked',
+  onTogglePrivacyMode,
   grounding = false,
   mentioning = false,
   acknowledgedNeedsYou,
@@ -126,12 +132,13 @@ export function Sidebar({
   const hiddenBotCount = Math.max(0, botList.length - visibleBots.length);
 
   const orcadState = orcadStatus?.state ?? 'offline';
+  const discoveredCount = localRadar?.agents.length ?? orcadStatus?.agents.length ?? 0;
   const orcadLabel =
     orcadState === 'ready'
-      ? 'orcad 底座 · 已连接'
+      ? `本机 AI 帮手 · 已接入 ${Math.max(1, discoveredCount)} 个`
       : orcadState === 'replay'
-        ? 'orcad 底座 · 离线回放'
-        : 'orcad 底座 · 本地模式';
+        ? '本机 AI 帮手 · 离线回看'
+        : '本机 AI 帮手 · 纯本机模式';
   const channelCount = orcadStatus?.channels.length ?? 0;
 
   return (
@@ -235,7 +242,7 @@ export function Sidebar({
               {orcadStatus?.reachable && orcadStatus.activeWorkersCount > 0 && (
                 <div className="sb-live-card static">
                   <span className="dot running" aria-hidden="true" />
-                  <span className="sb-live-title">orcad 活跃 Worker：{orcadStatus.activeWorkersCount}</span>
+                  <span className="sb-live-title">{orcadStatus.activeWorkersCount} 个帮手正在干活</span>
                 </div>
               )}
             </div>
@@ -284,7 +291,7 @@ export function Sidebar({
                   className="sb-bot-more"
                   onClick={() => setShowAllBots(true)}
                 >
-                  +{hiddenBotCount} 位在席专家
+                  还有 {hiddenBotCount} 位顾问
                 </button>
               )}
               {showAllBots && botList.length > 5 && (
@@ -300,10 +307,10 @@ export function Sidebar({
           )}
         </section>
 
-        {/* 四区：决策树与历史（保留 .item / .item.child / .item.on / .dot.${status} 兼容既有 E2E） */}
-        <section className="sb-zone sb-zone-history" data-zone="history" aria-label="决策树与历史">
+        {/* 四区：多方案试算树（保留 .item / .item.child / .item.on / .dot.${status} 兼容既有 E2E） */}
+        <section className="sb-zone sb-zone-history" data-zone="history" aria-label="多方案试算树">
           <div className="sb-zone-head">
-            <span className="sb-zone-title">决策树与历史</span>
+            <span className="sb-zone-title">多方案试算树</span>
             {sessions.length > 0 && <span className="sb-zone-cnt num">{sessions.length}</span>}
           </div>
           {groups.length === 0 && <div className="sb-empty">{copy.sidebar.empty}</div>}
@@ -357,17 +364,29 @@ export function Sidebar({
         </section>
       </div>
 
-      {/* 底部 orcad 运行时底座状态栏 */}
+      {/* 底部隐私模式开关（Opus §2.3）+ 本机 AI 帮手状态栏 */}
+      {onTogglePrivacyMode && (
+        <button
+          type="button"
+          className={`sb-privacy-bar mode-${privacyMode}`}
+          onClick={() => onTogglePrivacyMode(privacyMode === 'masked' ? 'offline_confidential' : 'masked')}
+          title="点一下切换隐私保护方式"
+        >
+          {privacyMode === 'offline_confidential'
+            ? '纯本机模式（断网，谁也看不到）'
+            : '隐私：自动隐去真名真账'}
+        </button>
+      )}
       <button
         type="button"
         className={`sb-orcad-bar state-${orcadState}`}
         onClick={() => onInspectOrcad?.()}
-        title="查看或刷新本机 orcad 编排底座与模型通道状态"
+        title="看看本机接了哪些 AI 帮手"
       >
         <span className={`sb-orcad-dot state-${orcadState}`} aria-hidden="true" />
         <span className="sb-orcad-label">{orcadLabel}</span>
         <span className="sb-orcad-meta num">
-          {channelCount > 0 ? `${channelCount} 通道` : orcadStatus?.agents.length ? `${orcadStatus.agents.length} 引擎` : '本地'}
+          {discoveredCount > 0 ? `${discoveredCount} 个帮手` : channelCount > 0 ? `${channelCount} 个帮手` : '纯本机'}
         </span>
       </button>
     </nav>

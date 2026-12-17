@@ -91,14 +91,14 @@ test('Router：降级到 dsh 时用 fallbackModels 的模型；未配置模型�
   assert.equal(dsh.calls, 1);
 });
 
-test('Router：用户改了备用模型后，主通道故障时降级到用户选的模型；白名单外模型在入口被拒', async () => {
+test('Router：用户改了备用模型后，主通道故障时降级到用户选的模型；非法模型格式在入口被拒', async () => {
   const cli = new FakeChannel('claude-cli'), dsh = new FakeChannel('dsh'), mm = new FakeChannel('minimax-api');
   cli.fail = true;
   const chans = new Map<ChannelId, SeatChannel>([['claude-cli', cli], ['dsh', dsh], ['minimax-api', mm]]);
   const r = new Router(chans, [binding], () => 0, undefined, { ceo: { primaryModel: 'claude-opus-5-5', fallbackModel: 'minimax-m4', effort: 'max' } });
   assert.deepEqual(await r.call(req(), sig()), { result: { channel: 'minimax-api', model: 'minimax-m4', text: 'minimax-api', latencyMs: 1 }, degradedFrom: 'claude-cli' });
   assert.equal(dsh.calls, 0);
-  assert.throws(() => new Router(chans, [binding], () => 0, undefined, { ceo: { primaryModel: 'gpt-6.2-sol' as any, fallbackModel: 'minimax-m4', effort: 'max' } }), /primaryModel 不在白名单/);
+  assert.throws(() => new Router(chans, [binding], () => 0, undefined, { ceo: { primaryModel: 'bad model; inject' as any, fallbackModel: 'minimax-m4', effort: 'max' } }), /primaryModel 格式不合法/);
 });
 
 test('Router：主模型没有通道（gemini-4-neon）时降级到备用模型，degradedFrom 写主模型名', async () => {

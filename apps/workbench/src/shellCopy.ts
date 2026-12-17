@@ -4,8 +4,7 @@
  * 术语按 docs/m2-shell/design.md §6 右列；条目种类和拼法按 docs/m2-shell/thread-spec.md §2 §3。
  * 席位名沿用 uiCopy.ts 现有的 seatNames。
  */
-import { seatDisplayName, type Edition, type LocaleCode, type Regime, type ScoringRegimeId, type SeatId, type SeatSpec, type SessionState, type Stance, type Verdict } from '@arkhe/shared-contracts';
-import { UI_COPY } from './uiCopy';
+import { seatDisplayName, type Edition, type LocaleCode, type Regime, type SeatId, type SeatSpec, type SessionState, type Stance, type Verdict } from '@arkhe/shared-contracts';
 
 export type SessionStatus = 'grill' | 'running' | 'suspended' | Verdict;
 
@@ -175,14 +174,14 @@ const zhCN: ShellCopy = {
     earlier: '更早',
     empty: '还没有会话',
     status: {
-      grill: '还没开跑',
-      running: '推演中',
+      grill: '还没开聊',
+      running: '顾问团讨论中',
       suspended: '已暂停',
       go: '可以做',
       pilot: '先小规模试',
       watch: '先观望',
       graveyard: '不建议做',
-      blocked: '被一票否决',
+      blocked: '有人坚决反对，先别动',
     },
   },
   topbar: {
@@ -198,9 +197,9 @@ const zhCN: ShellCopy = {
     answering: '回答上面的问题，可以只写几句',
     stopLoss: '直接写金额，比如 20000',
     owner: '写负责人的名字',
-    running: '正在推演，大约需要 5 分钟。可以先去做别的，出结果时会通知你',
-    suspended: '推演已暂停，点上面的“继续推演”恢复',
-    blocked: '回答太短，清晰度不够。点“换个说法重来”再答一遍',
+    running: '顾问团正在讨论，大约需要 5 分钟。可以先去做别的，出结果时会通知你',
+    suspended: '讨论暂停了，点上面的“接着聊”恢复',
+    blocked: '关键信息还不全，点“换个说法重来”或者直接让顾问团开聊',
     rerun: '换个前提，再推一次',
     rerunPrefill: '和上次一样，只是……',
     send: '发送',
@@ -212,13 +211,13 @@ const zhCN: ShellCopy = {
     examples: [
       '开一家社区 24h 自助自习室，投 18 万',
       '给团队现有的 SaaS 加 AI 付费包，定价 99/月',
-      '要不要砍掉连续亏 4 个月的线下渠道业务',
+      '要不要砍掉连亏 4 个月的线下门店',
     ],
   },
   thread: {
     steward: '总管',
     question: (index, total) => `第 ${index}/${total} 问`,
-    clarity: (pct) => `清晰度 ${pct}%`,
+    clarity: (_pct) => '',
     confirmLead: '我理解的止损线是',
     confirmed: '✓ 已确认',
     confirmQuote: (snippet) => `来自你的回答：“${snippet}”`,
@@ -263,7 +262,7 @@ const zhCN: ShellCopy = {
     summary: (rounds, seats) => `讨论了 ${rounds} 轮 · ${seats} 位参与`,
   },
   verdict: {
-    names: { go: '可以做', pilot: '先别重投，小步试水', watch: '先观望', graveyard: '不建议做', blocked: '被一票否决' },
+    names: { go: '可以做', pilot: '先别重投，小步试水', watch: '先观望', graveyard: '不建议做', blocked: '有人坚决反对，先别动' },
     blockedWhy: (seat, reason) => `${seat}叫停：${reason}`,
     score: '综合参考分',
     stopLoss: '止损上限',
@@ -276,7 +275,7 @@ const zhCN: ShellCopy = {
     flips: (count) => `${count} 位顾问给出了会改变结论的条件`,
     owner: (name) => `负责人 ${name}`,
     review: (t30, t90) => `${t30}、${t90}复盘`,
-    fullAudit: '完整审计',
+    fullAudit: '查看背后依据',
     rerun: '换个前提再推一次',
     export: '导出思考决策包 (.md)',
     exporting: '导出中…',
@@ -285,13 +284,13 @@ const zhCN: ShellCopy = {
     less: '收起其余讨论要点',
   },
   suspend: {
-    text: '模型通道全部断开了，推演已暂停，已完成的部分都保留着。',
-    resume: '继续推演',
+    text: '本机 AI 通道暂时断开了，讨论暂停了，已完成的部分都保留着。',
+    resume: '接着聊',
     resuming: '正在恢复…',
   },
   drawer: {
     close: '关闭（Esc）',
-    auditTitle: '完整审计',
+    auditTitle: '查看背后依据',
     round: (round, attempt) => `第 ${round} 轮 · 第 ${attempt} 次回复`,
     evidence: '依据',
     flip: '什么情况下我会改主意',
@@ -320,10 +319,10 @@ const zhCN: ShellCopy = {
     kellyPlain: '1/4 凯利',
     kellyDetail: (pLow, pHigh, odds) => `胜率 ${Math.round(pLow * 100)}%–${Math.round(pHigh * 100)}%，赔率 ${odds}`,
     predictions: (count, earliest) => `${count} 条，最早 ${earliest} 到期`,
-    seatTable: '每个席位的模型与耗时',
-    seatTableHead: ['席位', '模型 · 通道', '耗时'],
-    allFlips: '全部翻转条件',
-    allConclusion: '全部结论句及溯源',
+    seatTable: '每位顾问背后是谁在算',
+    seatTableHead: ['顾问', '用的 AI', '花了多久'],
+    allFlips: '全部改主意条件',
+    allConclusion: '每句话是谁说的',
     allPredictions: '锁定的预测',
     predictionMeta: (seat, prob, due) => `${seat} · 概率 ${Math.round(prob * 100)}% · ${due}到期`,
     snapshot: (hash) => `快照 ${hash}`,
@@ -363,16 +362,30 @@ export function seatName(
   return seatDisplayName(seat, locale, edition, seats);
 }
 
-/** 评分体系只给白话中文名：界面与报告都不露出 cash_cow 这类裸英文枚举。 */
-const REGIME_TO_SCORING: Record<Regime, ScoringRegimeId> = {
-  cash_cow: 'cashcow',
-  power_law: 'powerlaw',
-  blitz: 'blitz',
-  internal_efficiency: 'efficiency',
+/** 评分体系只给白话中文名（已从旧 uiCopy.ts 迁入并删掉 900 行死代码）。 */
+const REGIME_NAMES: Record<LocaleCode, Record<Regime, string>> = {
+  'zh-CN': {
+    cash_cow: '稳健现金流生意',
+    power_law: '高回报博弈型项目',
+    blitz: '抢窗口快跑型项目',
+    internal_efficiency: '内部降本提效项目',
+  },
+  'zh-TW': {
+    cash_cow: '穩健現金流生意',
+    power_law: '高回報博弈型專案',
+    blitz: '搶窗口快跑型專案',
+    internal_efficiency: '內部降本提效專案',
+  },
+  'en-US': {
+    cash_cow: 'Steady Cash-Flow Business',
+    power_law: 'High-Upside Venture Bet',
+    blitz: 'Time-Window Growth Sprint',
+    internal_efficiency: 'Internal Efficiency Upgrade',
+  },
 };
 
 export function regimeName(regime: Regime, locale: LocaleCode = 'zh-CN'): string {
-  return UI_COPY[locale].quant.regimes[REGIME_TO_SCORING[regime]];
+  return (REGIME_NAMES[locale] ?? REGIME_NAMES['zh-CN'])[regime];
 }
 
 /** 脱敏占位符的小块文字（design.md §6 只定义了“某金额”，其余种类按同类写法补）。 */

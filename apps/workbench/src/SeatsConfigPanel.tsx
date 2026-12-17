@@ -97,7 +97,7 @@ export const SEAT_PRESETS: readonly SeatPreset[] = [
         name: '业务重组顾问',
         persona: {
           mentalModel: '用沉没成本隔离法比较继续投入与有序退出的净现金差异',
-          heuristics: '把止损触发线量化为硬指标，到期未达标无条件执行收口',
+          heuristics: '说好亏到多少就停，到点没达标就真停，不找理由',
           redLines: '禁止用新业务现金流持续输血无拐点的亏损盘子',
           tone: '冷静克制，拒绝感情用事和模糊拖延',
           blindSpots: '容易忽略长期战略协同与品牌声誉的间接影响',
