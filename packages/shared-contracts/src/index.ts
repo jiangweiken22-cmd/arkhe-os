@@ -171,3 +171,344 @@ export interface RsiEvolutionRecord {
 }
 
 export * from './runtime.js';
+
+/* ==== M3.3 ==== */
+import type { SeatId as M33SeatId } from './runtime.js';
+
+export type RoomParticipantRole = 'host' | 'guest_human';
+export type RoomParticipantPermission = 'read_only' | 'speak';
+
+export interface RoomParticipant {
+  id: string;
+  sessionId: string;
+  displayName: string;
+  roleTitle?: string;
+  role: RoomParticipantRole;
+  permission: RoomParticipantPermission;
+  joinedAt: number;
+  lastSeenAt: number;
+  online: boolean;
+}
+
+export interface RoomInviteSummary {
+  id: string;
+  sessionId: string;
+  label?: string;
+  shortCode: string;
+  tokenPreview: string;
+  defaultPermission: RoomParticipantPermission;
+  createdAt: number;
+  expiresAt: number;
+  usedAt: number | null;
+  usedByName?: string;
+  revokedAt: number | null;
+  status: 'active' | 'used' | 'expired' | 'revoked';
+}
+
+export interface RoomInviteCreated extends RoomInviteSummary {
+  /** 一次性不可猜测邀请令牌：仅在创建时返回一次，核销后即失效 */
+  token: string;
+  lanIp: string;
+  joinUrl: string;
+  shortUrl: string;
+  localJoinUrl: string;
+}
+
+export interface RoomStateSnapshot {
+  sessionId: string;
+  lanIp: string;
+  port: number;
+  participants: RoomParticipant[];
+  invites: RoomInviteSummary[];
+  activeBlindVote: BlindVoteRoundView | null;
+  blindVoteHistory: BlindVoteRoundView[];
+  viewerRole: RoomParticipantRole;
+  viewerPermission: RoomParticipantPermission;
+  viewerId: string;
+  viewerName: string;
+}
+
+export interface RoomChatMessage {
+  id: string;
+  sessionId: string;
+  senderId: string;
+  senderName: string;
+  senderRole: RoomParticipantRole;
+  text: string;
+  mentionedHumans: Array<{ id: string; displayName: string }>;
+  mentionedSeats: M33SeatId[];
+  createdAt: number;
+}
+
+export type BlindVoteStance = 'support' | 'conditional' | 'oppose';
+
+export interface BlindVoteBallot {
+  voterId: string;
+  voterName: string;
+  roleTitle?: string;
+  stance: BlindVoteStance;
+  reason: string;
+  confidence: number;
+  submittedAt: number;
+}
+
+export interface BlindVoteSummary {
+  tally: {
+    support: number;
+    conditional: number;
+    oppose: number;
+    total: number;
+  };
+  consensus:
+    | 'unanimous_support'
+    | 'unanimous_oppose'
+    | 'majority_support'
+    | 'majority_oppose'
+    | 'split'
+    | 'empty';
+  humanSplit: boolean;
+  humanAiDivergent: boolean;
+  aiMajorityStance?: BlindVoteStance | null;
+  headline: string;
+  divergences: string[];
+}
+
+export interface BlindVoteRoundView {
+  id: string;
+  sessionId: string;
+  question: string;
+  durationSec: number;
+  anonymous: boolean;
+  status: 'open' | 'revealed';
+  startedAt: number;
+  endsAt: number;
+  revealedAt: number | null;
+  createdBy: string;
+  submittedCount: number;
+  submittedVoterIds: string[];
+  /** 截止揭晓前仅本人可见自己已锁定的底牌；他人选票严格不可见 */
+  myBallot?: BlindVoteBallot | null;
+  /** 仅 status === 'revealed' 时下发全体明牌选票与分歧汇总 */
+  ballots?: BlindVoteBallot[];
+  summary?: BlindVoteSummary | null;
+}
+
+export interface PartnerQuestionnaireOption {
+  value: string;
+  label: string;
+  signal: string;
+}
+
+export interface PartnerQuestionnaireItem {
+  id:
+    | 'risk_appetite'
+    | 'conflict_style'
+    | 'bottom_line'
+    | 'negotiation_posture'
+    | 'concession_trigger'
+    | 'speaking_tone';
+  title: string;
+  prompt: string;
+  options: readonly PartnerQuestionnaireOption[];
+}
+
+export interface PartnerQuestionnaireAnswer {
+  questionId: PartnerQuestionnaireItem['id'];
+  value: string;
+  note?: string;
+}
+
+/** 3 分钟手机二选一情境问卷题目 */
+export interface PartnerMobileSurveyQuestion {
+  id: string;
+  dimension: string;
+  scenario: string;
+  optionA: string;
+  optionB: string;
+  /** 团队默认倾向或发起人预设答案（0=A，1=B），用于生成团队分歧对照卡 */
+  teamBaselineChoice: 0 | 1;
+}
+
+export interface PartnerMobileSurveyAnswer {
+  questionId: string;
+  choice: 0 | 1;
+}
+
+export interface TeamDivergenceItem {
+  questionId: string;
+  dimension: string;
+  scenario: string;
+  partnerChoiceLabel: string;
+  teamChoiceLabel: string;
+  aligned: boolean;
+  coachingNote: string;
+}
+
+export interface TeamDivergenceCard {
+  partnerName: string;
+  totalQuestions: number;
+  alignedCount: number;
+  divergentCount: number;
+  alignmentPct: number;
+  headline: string;
+  items: TeamDivergenceItem[];
+  generatedAt: number;
+}
+
+export interface PartnerMobileSurveyLink {
+  id: string;
+  personaId: string;
+  personaName: string;
+  token: string;
+  lanIp: string;
+  surveyUrl: string;
+  localSurveyUrl: string;
+  status: 'pending' | 'submitted' | 'expired';
+  expiresAt: number;
+  submittedAt: number | null;
+}
+
+export interface PartnerMobileSurveyView {
+  personaId: string;
+  personaName: string;
+  roleTitle?: string;
+  status: 'pending' | 'submitted' | 'expired';
+  expiresAt: number;
+  questions: PartnerMobileSurveyQuestion[];
+  divergenceCard?: TeamDivergenceCard | null;
+}
+
+export interface PartnerDistillSources {
+  chatHistory: {
+    imported: boolean;
+    format?: 'wechat' | 'colon' | 'json' | 'plain';
+    messageCount: number;
+    targetSpeaker?: string;
+  };
+  mobileSurvey: {
+    completed: boolean;
+    answeredCount: number;
+    alignmentPct?: number;
+    divergenceCard?: TeamDivergenceCard | null;
+  };
+  negotiationRehearsal: {
+    practiced: boolean;
+    rehearsalCount: number;
+    totalRounds: number;
+    rewindCount: number;
+  };
+}
+
+export interface PartnerNegotiationProfile {
+  roleTitle?: string;
+  targetSpeaker?: string;
+  chatSampleCount: number;
+  catchphrases: string[];
+  riskAppetite: string;
+  conflictStyle: string;
+  bottomLine: string;
+  negotiationPosture: string;
+  concessionTrigger: string;
+  speakingTone: string;
+  openingStyle: string;
+  /** 三源汇合状态与一致率估算（沿用 distillPersonaLocal 口径） */
+  sources?: PartnerDistillSources;
+  estimatedFidelityPct?: number;
+  teamDivergenceCard?: TeamDivergenceCard | null;
+}
+
+export type NegotiationDifficulty = 'realistic' | 'tough' | 'cooperative';
+export type NegotiationStance = 'firm' | 'probing' | 'conditional' | 'agree' | 'walkaway';
+
+export interface NegotiationTurn {
+  id: string;
+  round: number;
+  speaker: 'user' | 'partner_twin';
+  message: string;
+  concession?: string;
+  evidence?: string;
+  stance?: NegotiationStance;
+  pressureTactic?: string;
+  unspokenConcern?: string;
+  concessionCondition?: string;
+  dealProbability?: number;
+  coachTip?: string;
+  model?: string;
+  channel?: string;
+  createdAt: number;
+}
+
+export interface NegotiationSummary {
+  outcome: 'agreement_likely' | 'deadlock' | 'needs_prep';
+  dealProbability: number;
+  likelyObjections: string[];
+  effectiveLevers: string[];
+  redLinesTriggered: string[];
+  recommendedScript: string;
+  disclaimer: string;
+  generatedAt: number;
+}
+
+export interface NegotiationRehearsal {
+  id: string;
+  sessionId?: string | null;
+  personaId: string;
+  personaName: string;
+  topic: string;
+  myGoal: string;
+  myBottomLine: string;
+  openingOffer?: string;
+  difficulty: NegotiationDifficulty;
+  status: 'active' | 'completed';
+  rewindCount: number;
+  turns: NegotiationTurn[];
+  summary?: NegotiationSummary | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type DataFeedFileType = 'pdf' | 'xlsx' | 'xls' | 'csv' | 'txt';
+
+export interface DataFeedNumericStat {
+  column: string;
+  count: number;
+  min: number;
+  max: number;
+  sum: number;
+  avg: number;
+  latest?: number;
+}
+
+export interface DataFeedSheetSummary {
+  name: string;
+  headers: string[];
+  rowCount: number;
+  numericStats: DataFeedNumericStat[];
+  sampleRows: Record<string, string>[];
+}
+
+export interface DataFeedAttachment {
+  id: string;
+  sessionId: string;
+  fileName: string;
+  fileType: DataFeedFileType;
+  byteSize: number;
+  uploadedBy: string;
+  uploadedAt: number;
+  summary: string;
+  pageCount?: number;
+  sheets?: DataFeedSheetSummary[];
+  extractedMetrics: string[];
+  redactedExcerpt: string;
+  rawTextPreview: string;
+  warnings?: string[];
+}
+
+export type M33ServerEvent =
+  | { type: 'room.participant'; participant: RoomParticipant; action: 'joined' | 'left' | 'kicked' | 'permission_changed' }
+  | { type: 'room.message'; message: RoomChatMessage }
+  | { type: 'blind_vote.update'; round: BlindVoteRoundView }
+  | { type: 'data_feed.added'; attachment: DataFeedAttachment }
+  | { type: 'data_feed.removed'; fileId: string }
+  | { type: 'negotiation.updated'; rehearsal: NegotiationRehearsal };
+/* ==== /M3.3 ==== */
