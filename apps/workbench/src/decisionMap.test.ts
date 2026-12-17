@@ -1,8 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { SeatId, SeatUtterance } from '@arkhe/shared-contracts';
+import { M34_UNCOMPUTED_LABEL, type SeatId, type SeatUtterance } from '@arkhe/shared-contracts';
 import type { ProcessItem, Thread, VerdictItem } from './thread.js';
-import { buildClientDecisionMap, buildMermaidMindmap, derive48hAction, inferDimensionFromText, normalizeHumanOpinion } from './decisionMap.js';
+import {
+  buildClientDecisionMap,
+  buildLocalCompareRow,
+  buildMermaidMindmap,
+  buildNodeForkPremise,
+  derive48hAction,
+  inferDimensionFromText,
+  normalizeHumanOpinion,
+} from './decisionMap.js';
 import { distillPersonaLocal, evaluateLocalChallenge } from './challenge.js';
 
 function makeUtterance(
@@ -260,4 +268,47 @@ test('normalizeHumanOpinion 保留服务端 conditional 立场，不再一律压
   });
   assert.equal(caution.stance, 'watch');
   assert.equal(caution.dimension, 'overall');
+});
+
+test('M3.4 buildNodeForkPremise 复用既有 ForkPremise 契约，buildLocalCompareRow 缺失数字绝不编造', () => {
+  const premise = buildNodeForkPremise({
+    text: '如果先向老客户收 50% 定金再备货',
+    kind: 'assumption',
+    fromSeat: 'cost_analyst',
+  });
+  assert.equal(premise.kind, 'assumption');
+  assert.equal(premise.fromSeat, 'cost_analyst');
+  assert.equal(premise.text, '如果先向老客户收 50% 定金再备货');
+
+  // 无账本、无结论的会话：五列必须诚实展示「这项还没算出来」，严禁前端编假数
+  const emptyRow = buildLocalCompareRow({
+    sessionId: 'sess-uncomputed',
+    idea: '开一家社区烘焙工作室',
+    isBaseline: true,
+    thread: null,
+    snapshot: null,
+  });
+  assert.equal(emptyRow.investCny, null);
+  assert.equal(emptyRow.investDisplay, M34_UNCOMPUTED_LABEL);
+  assert.equal(emptyRow.worstLossCny, null);
+  assert.equal(emptyRow.worstLossDisplay, M34_UNCOMPUTED_LABEL);
+  assert.equal(emptyRow.paybackMonths, null);
+  assert.equal(emptyRow.paybackDisplay, M34_UNCOMPUTED_LABEL);
+  assert.equal(emptyRow.opponentsDisplay, M34_UNCOMPUTED_LABEL);
+  assert.equal(emptyRow.firstStep48h, null);
+  assert.equal(emptyRow.firstStep48hDisplay, M34_UNCOMPUTED_LABEL);
+
+  // 有结论但无现金流时：投入和回本仍显示「这项还没算出来」，48 小时第一步严格复用 derive48hAction 口径
+  const { thread, verdict } = makeFixtureThread();
+  const row = buildLocalCompareRow({
+    sessionId: 'sess-1',
+    idea: '开一家社区 24h 自助自习室，投 18 万',
+    isBaseline: true,
+    thread,
+  });
+  assert.equal(row.investCny, null);
+  assert.equal(row.investDisplay, M34_UNCOMPUTED_LABEL);
+  assert.equal(row.paybackDisplay, M34_UNCOMPUTED_LABEL);
+  assert.equal(row.worstLossCny, 50000);
+  assert.equal(row.firstStep48h, derive48hAction(verdict).minimalTest);
 });

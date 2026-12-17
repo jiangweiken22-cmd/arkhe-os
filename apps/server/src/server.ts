@@ -2011,6 +2011,9 @@ export function createApp(o: AppOptions): Server {
       if (!p) throw new HttpError(409, 'prediction not found or already resolved');
       return json(200, p);
     }
+    /* ==== M3.4 routes ==== */
+    if (await (await import('./m34Routes.js')).handleM34Routes({ req, res, url, store, orcadClient, isReplay: isOrcadReplay(), readBody: () => body(req), now, json })) return;
+    /* ==== /M3.4 routes ==== */
     throw new HttpError(404, 'not found');
   }
 

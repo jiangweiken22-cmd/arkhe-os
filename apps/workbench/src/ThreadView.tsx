@@ -28,8 +28,11 @@ import { copy } from './shellCopy';
 import { formatCny } from './format';
 import { formatModelBadge } from './m19Helpers';
 import { AudienceChip } from './AudienceChip';
+import { BotDispatchAction } from './BotDispatchAction';
 import { CoachCard } from './CoachCard';
+import { ComparePanel } from './ComparePanel';
 import { GuideCard, StreamingGuideCard } from './GuideCard';
+import { buildNodeForkPremise } from './decisionMap';
 import { OrcaGroupStream } from './OrcaGroupStream';
 import { ProcessCard } from './ProcessCard';
 import { SEAT_PRESETS, type GuestDraft, type SeatPreset } from './SeatsConfigPanel';
@@ -182,6 +185,14 @@ export function ThreadView({
   const guideItems = items.filter((it) => it.kind === 'guide');
   const lastGuideId = guideItems.at(-1)?.id ?? null;
   const waitingFirstGuide = isOpenInquiry && guideItems.length === 0 && !hasProcess;
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [nodeForkDraft, setNodeForkDraft] = useState<{ key: string; text: string } | null>(null);
+
+  const submitThreadFork = () => {
+    if (!nodeForkDraft || !nodeForkDraft.text.trim() || !onFork) return;
+    onFork(buildNodeForkPremise({ text: nodeForkDraft.text, kind: 'assumption' }));
+    setNodeForkDraft(null);
+  };
 
   const applyQuickPreset = (preset: SeatPreset | 'standard') => {
     if (!onSaveSeats || savingSeats) return;
@@ -207,21 +218,67 @@ export function ThreadView({
             );
           case 'guide':
             return (
-              <GuideCard
-                key={item.id}
-                turn={item.turn as ExtendedGuideTurn}
-                idea={snapshot?.idea ?? ''}
-                isLatest={item.id === lastGuideId}
-                hasProcess={hasProcess}
-                busy={busy}
-                grounding={grounding}
-                localKnowledge={localKnowledge}
-                isOfflineReplay={isOfflineReplay}
-                onQuickReply={(txt) => onQuickGuideReply?.(txt)}
-                onStartDebate={() => onStartRun?.(true)}
-                onGround={onGround}
-                onExcerpt={onExcerpt}
-              />
+              <Fragment key={item.id}>
+                <GuideCard
+                  turn={item.turn as ExtendedGuideTurn}
+                  idea={snapshot?.idea ?? ''}
+                  isLatest={item.id === lastGuideId}
+                  hasProcess={hasProcess}
+                  busy={busy}
+                  grounding={grounding}
+                  localKnowledge={localKnowledge}
+                  isOfflineReplay={isOfflineReplay}
+                  onQuickReply={(txt) => onQuickGuideReply?.(txt)}
+                  onStartDebate={() => onStartRun?.(true)}
+                  onGround={onGround}
+                  onExcerpt={onExcerpt}
+                />
+                {onFork && (
+                  <div className="m34-node-fork-row">
+                    <button
+                      type="button"
+                      className="excerpt-btn"
+                      onClick={() =>
+                        setNodeForkDraft({
+                          key: item.id,
+                          text: `在第 ${item.turn.turn} 轮换个设想：`,
+                        })
+                      }
+                    >
+                      ↳ 换个设想试试
+                    </button>
+                  </div>
+                )}
+                {nodeForkDraft?.key === item.id && onFork && (
+                  <div className="m34-fork-box">
+                    <input
+                      type="text"
+                      className="rp-input"
+                      aria-label="新设想内容"
+                      placeholder="写下想试的新设想…"
+                      value={nodeForkDraft.text}
+                      onChange={(e) => setNodeForkDraft((prev) => (prev ? { ...prev, text: e.target.value } : prev))}
+                      onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing) return;
+                        if (e.key === 'Enter' && nodeForkDraft.text.trim()) {
+                          e.preventDefault();
+                          submitThreadFork();
+                        } else if (e.key === 'Escape') {
+                          setNodeForkDraft(null);
+                        }
+                      }}
+                    />
+                    <div className="row">
+                      <button type="button" className="btn primary rp-btn-sm" disabled={!nodeForkDraft.text.trim()} onClick={submitThreadFork}>
+                        开平行分支
+                      </button>
+                      <button type="button" className="btn ghost rp-btn-sm" onClick={() => setNodeForkDraft(null)}>
+                        取消
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </Fragment>
             );
           case 'human_note':
             if (isDuplicateChatMentionNote(item.note.text, chatReplies)) return null;
@@ -230,7 +287,50 @@ export function ThreadView({
                 <div className="human-note-pill">
                   <span className="human-note-tag">中途插话 · {item.note.author}</span>
                   <span><RichText text={item.note.text} /></span>
+                  {onFork && (
+                    <button
+                      type="button"
+                      className="excerpt-btn"
+                      onClick={() =>
+                        setNodeForkDraft({
+                          key: item.id,
+                          text: `按刚才的想法换个设想：${item.note.text.slice(0, 80)}`,
+                        })
+                      }
+                    >
+                      ↳ 换个设想试试
+                    </button>
+                  )}
                 </div>
+                {nodeForkDraft?.key === item.id && onFork && (
+                  <div className="m34-fork-box">
+                    <input
+                      type="text"
+                      className="rp-input"
+                      aria-label="新设想内容"
+                      placeholder="写下想试的新设想…"
+                      value={nodeForkDraft.text}
+                      onChange={(e) => setNodeForkDraft((prev) => (prev ? { ...prev, text: e.target.value } : prev))}
+                      onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing) return;
+                        if (e.key === 'Enter' && nodeForkDraft.text.trim()) {
+                          e.preventDefault();
+                          submitThreadFork();
+                        } else if (e.key === 'Escape') {
+                          setNodeForkDraft(null);
+                        }
+                      }}
+                    />
+                    <div className="row">
+                      <button type="button" className="btn primary rp-btn-sm" disabled={!nodeForkDraft.text.trim()} onClick={submitThreadFork}>
+                        开平行分支
+                      </button>
+                      <button type="button" className="btn ghost rp-btn-sm" onClick={() => setNodeForkDraft(null)}>
+                        取消
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             );
           case 'grill_q': {
@@ -373,29 +473,101 @@ export function ThreadView({
             );
           case 'verdict':
             return (
-              <VerdictCard
-                key={item.id}
-                item={item}
-                process={processItem}
-                audience={thread.audience}
-                seats={seats}
-                isOfflineReplay={isOfflineReplay}
-                challenges={challenges}
-                challengingId={challengingId}
-                onChallenge={onChallenge}
-                onFork={onFork}
-                onExcerpt={onExcerpt}
-                onOpenSeat={onOpenSeat}
-                onOpenMap={onOpenMap}
-                onOpenLedger={onOpenLedger}
-                onOpenAudit={onOpenAudit}
-                onRerun={onRerun}
-                onExport={onExport}
-                exporting={exporting}
-                orcadLink={orcadLink}
-                syncingOrcad={syncingOrcad}
-                onSyncOrcad={onSyncOrcad}
-              />
+              <Fragment key={item.id}>
+                <VerdictCard
+                  item={item}
+                  process={processItem}
+                  audience={thread.audience}
+                  seats={seats}
+                  isOfflineReplay={isOfflineReplay}
+                  challenges={challenges}
+                  challengingId={challengingId}
+                  onChallenge={onChallenge}
+                  onFork={onFork}
+                  onExcerpt={onExcerpt}
+                  onOpenSeat={onOpenSeat}
+                  onOpenMap={onOpenMap}
+                  onOpenLedger={onOpenLedger}
+                  onOpenAudit={onOpenAudit}
+                  onRerun={onRerun}
+                  onExport={onExport}
+                  exporting={exporting}
+                  orcadLink={orcadLink}
+                  syncingOrcad={syncingOrcad}
+                  onSyncOrcad={onSyncOrcad}
+                />
+                <div className="m34-verdict-bar" role="region" aria-label="方案对比与派活操作">
+                  <div className="m34-verdict-bar-top">
+                    <BotDispatchAction
+                      sessionId={item.order.sessionId}
+                      verdict={item}
+                      audience={thread.audience}
+                      seats={seats}
+                      idea={snapshot?.idea ?? ''}
+                    />
+                    <button
+                      type="button"
+                      className={`btn ghost${compareOpen ? ' active' : ''}`}
+                      aria-expanded={compareOpen}
+                      onClick={() => setCompareOpen((v) => !v)}
+                    >
+                      {compareOpen ? '收起多方案并排比一比' : '多方案并排比一比与准头校准'}
+                    </button>
+                    {onFork && (
+                      <button
+                        type="button"
+                        className="btn ghost"
+                        onClick={() =>
+                          setNodeForkDraft({
+                            key: item.id,
+                            text: '保留大方向，换一个关键设想再试一版：',
+                          })
+                        }
+                      >
+                        ↳ 换个设想试试
+                      </button>
+                    )}
+                  </div>
+                  {nodeForkDraft?.key === item.id && onFork && (
+                    <div className="m34-fork-box">
+                      <input
+                        type="text"
+                        className="rp-input"
+                        aria-label="新设想内容"
+                        placeholder="写下想改的前提或设想…"
+                        value={nodeForkDraft.text}
+                        onChange={(e) => setNodeForkDraft((prev) => (prev ? { ...prev, text: e.target.value } : prev))}
+                        onKeyDown={(e) => {
+                          if (e.nativeEvent.isComposing) return;
+                          if (e.key === 'Enter' && nodeForkDraft.text.trim()) {
+                            e.preventDefault();
+                            submitThreadFork();
+                          } else if (e.key === 'Escape') {
+                            setNodeForkDraft(null);
+                          }
+                        }}
+                      />
+                      <div className="row">
+                        <button type="button" className="btn primary rp-btn-sm" disabled={!nodeForkDraft.text.trim()} onClick={submitThreadFork}>
+                          开平行分支
+                        </button>
+                        <button type="button" className="btn ghost rp-btn-sm" onClick={() => setNodeForkDraft(null)}>
+                          取消
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                  {compareOpen && (
+                    <ComparePanel
+                      sessionId={item.order.sessionId}
+                      snapshot={snapshot}
+                      thread={thread}
+                      seats={seats}
+                      onFork={onFork}
+                    />
+                  )}
+                </div>
+              </Fragment>
             );
           default:
             return null;

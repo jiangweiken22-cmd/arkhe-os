@@ -17,3 +17,7 @@ export * from './openInquiry.js';
 export * from './rsi.js';
 export * from './advisorTemplates.js';
 export * from './coach.js';
+/* ==== M3.4 ==== */
+export * from './m34Compare.js';
+export * from './m34Calibration.js';
+/* ==== /M3.4 ==== */

@@ -1,13 +1,19 @@
 import {
+  M34_UNCOMPUTED_LABEL,
   seatDisplayName,
+  verdictDisplayName,
   type AudiencePanelSummary,
   type DecisionMap as SharedDecisionMap,
+  type ForkPremise,
   type HumanOpinion as SharedHumanOpinion,
+  type M34BranchCompareRow,
   type SeatId,
   type SeatSpec,
   type SeatUtterance,
   type Stance,
 } from '@arkhe/shared-contracts';
+import { computeCashflowSummary } from './cashflow.js';
+import { formatCny } from './format.js';
 import type { ProcessItem, Thread, VerdictItem } from './thread.js';
 import type {
   Action48hCard,
@@ -407,5 +413,150 @@ export function derive48hAction(
     passSignal,
     sourceSeat: topDissent?.seat ?? topFlip?.seat,
     sourceUtteranceId: topDissent?.utteranceId ?? topFlip?.utteranceId,
+  };
+}
+
+/** 复用既有 ForkPremise 契约：从任意节点文字生成平行分支前提（不另造新契约）。 */
+export function buildNodeForkPremise(opts: {
+  text: string;
+  kind?: 'flip' | 'assumption';
+  fromSeat?: SeatId;
+}): ForkPremise {
+  return {
+    kind: opts.kind ?? 'assumption',
+    text: opts.text.trim().slice(0, 1000),
+    ...(opts.fromSeat ? { fromSeat: opts.fromSeat } : {}),
+  };
+}
+
+/**
+ * 本地离线/降级兜底：严格按真实账本（computeCashflowSummary）与 derive48hAction 生成单行五列数据。
+ * 任何取不到或没算出来的项严格置为 null 并返回「这项还没算出来」，绝不编造假数。
+ */
+export function buildLocalCompareRow(params: {
+  sessionId: string;
+  idea: string;
+  premise?: ForkPremise | null;
+  isBaseline: boolean;
+  thread: Thread | null;
+  snapshot?: ExtendedSessionSnapshot | null;
+  seats?: readonly SeatSpec[];
+}): M34BranchCompareRow {
+  const { sessionId, idea, premise = null, isBaseline, thread, snapshot = null, seats = [] } = params;
+  const verdictItem = thread?.items.find((i): i is VerdictItem => i.kind === 'verdict') ?? null;
+  const processItem = thread?.items.find((i): i is ProcessItem => i.kind === 'process') ?? null;
+  const cashflow = verdictItem?.order.cashflow ?? null;
+  const stopLossRaw = verdictItem?.stopLossCny ?? snapshot?.stopLossCny ?? 0;
+  const stopLossCny = Number.isFinite(stopLossRaw) && stopLossRaw > 0 ? Math.round(stopLossRaw) : null;
+
+  let investCny: number | null = null;
+  let worstLossCny: number | null = stopLossCny;
+  let worstLossSource: 'pessimistic_drawdown' | 'stop_loss' | null = stopLossCny !== null ? 'stop_loss' : null;
+  let paybackMonths: number | null = null;
+  let paybackStatus: M34BranchCompareRow['paybackStatus'] = 'uncomputed';
+
+  if (cashflow && Array.isArray(cashflow.base) && cashflow.base.length > 0) {
+    const summary = computeCashflowSummary(cashflow);
+    let minCumBase = 0;
+    let sawNegative = false;
+    for (let i = 0; i < summary.cumBase.length; i++) {
+      const v = summary.cumBase[i];
+      if (v < minCumBase) minCumBase = v;
+      if (v < 0) sawNegative = true;
+      if (sawNegative && paybackMonths === null && v >= 0) paybackMonths = i + 1;
+    }
+    investCny = Math.round(Math.abs(Math.min(0, minCumBase)));
+    if (!sawNegative) {
+      paybackStatus = 'computed';
+      paybackMonths = 1;
+    } else if (paybackMonths !== null) {
+      paybackStatus = 'computed';
+    } else {
+      paybackStatus = 'beyond_12m';
+    }
+    if (summary.worstDrawdown < 0) {
+      worstLossCny = Math.round(Math.abs(summary.worstDrawdown));
+      worstLossSource = 'pessimistic_drawdown';
+    }
+  }
+
+  const opponents: M34BranchCompareRow['opponents'] = [];
+  const seenSeats = new Set<SeatId>();
+  if (verdictItem?.veto) {
+    seenSeats.add(verdictItem.veto.seat);
+    opponents.push({
+      seatId: verdictItem.veto.seat,
+      seatName: seatDisplayName(verdictItem.veto.seat, 'zh-CN', 'executive', seats),
+      veto: true,
+      reason: verdictItem.veto.reason,
+    });
+  }
+  for (const d of verdictItem?.dissents ?? []) {
+    if (seenSeats.has(d.seat)) continue;
+    seenSeats.add(d.seat);
+    opponents.push({
+      seatId: d.seat,
+      seatName: seatDisplayName(d.seat, 'zh-CN', 'executive', seats),
+      veto: false,
+      reason: d.claim,
+    });
+  }
+  const hasDebate = Boolean(verdictItem || processItem?.entries.some((e) => e.type === 'seat' && e.utterance));
+
+  const action48h = verdictItem ? derive48hAction(verdictItem, thread?.audience ?? null, seats) : null;
+  const firstStep48h = action48h ? action48h.minimalTest : null;
+
+  const state: M34BranchCompareRow['state'] = verdictItem
+    ? 'issued'
+    : snapshot?.state === 'suspended'
+      ? 'suspended'
+      : processItem
+        ? 'running'
+        : 'grilling';
+
+  return {
+    sessionId,
+    isBaseline,
+    branchLabel: isBaseline ? '原方案' : '当前设想',
+    premiseText: (premise?.text || idea).trim().slice(0, 100),
+    state,
+    verdict: verdictItem?.verdict ?? null,
+    verdictLabel: verdictItem
+      ? verdictDisplayName(verdictItem.verdict, 'zh-CN')
+      : state === 'running'
+        ? '讨论中'
+        : state === 'suspended'
+          ? '已暂停'
+          : '还没开聊',
+    investCny,
+    investDisplay: investCny !== null ? formatCny(investCny) : M34_UNCOMPUTED_LABEL,
+    worstLossCny,
+    worstLossDisplay:
+      worstLossCny !== null
+        ? worstLossSource === 'stop_loss'
+          ? `${formatCny(worstLossCny)}（停手上限）`
+          : formatCny(worstLossCny)
+        : M34_UNCOMPUTED_LABEL,
+    paybackMonths,
+    paybackStatus,
+    paybackDisplay:
+      paybackStatus === 'computed' && paybackMonths !== null
+        ? paybackMonths <= 1
+          ? '第 1 个月即打平'
+          : `第 ${paybackMonths} 个月回本`
+        : paybackStatus === 'beyond_12m'
+          ? '12 个月内未回本'
+          : M34_UNCOMPUTED_LABEL,
+    opponents,
+    opponentsDisplay: !hasDebate
+      ? M34_UNCOMPUTED_LABEL
+      : opponents.length === 0
+        ? '暂无反对意见'
+        : opponents.slice(0, 3).map((o) => `${o.seatName}${o.veto ? '（叫停）' : ''}`).join('、'),
+    firstStep48h,
+    firstStep48hDisplay: firstStep48h ?? M34_UNCOMPUTED_LABEL,
+    stopLossCny,
+    owner: verdictItem?.owner || snapshot?.owner || '待定',
+    updatedAt: Date.now(),
   };
 }

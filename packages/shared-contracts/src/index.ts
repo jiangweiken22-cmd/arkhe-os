@@ -171,3 +171,141 @@ export interface RsiEvolutionRecord {
 }
 
 export * from './runtime.js';
+
+/* ==== M3.4 ==== */
+import type { OrcadBotSummary, SeatId, Verdict } from './runtime.js';
+
+export const M34_UNCOMPUTED_LABEL = '这项还没算出来' as const;
+
+export const M34_COMPARE_COLUMNS = [
+  '投多少钱',
+  '最坏亏多少',
+  '多久回本',
+  '谁反对',
+  '48 小时第一步',
+] as const;
+
+export type M34CompareStatus = 'grilling' | 'running' | 'suspended' | 'issued';
+
+export interface M34CompareOpponent {
+  seatId: SeatId;
+  seatName: string;
+  veto: boolean;
+  reason: string;
+}
+
+export interface M34BranchCompareRow {
+  sessionId: string;
+  isBaseline: boolean;
+  branchLabel: string;
+  premiseText: string;
+  state: M34CompareStatus;
+  verdict: Verdict | null;
+  verdictLabel: string;
+  /** 从已有账本提取的实际投入额（元）；账本缺失时严格为 null，绝不编造 */
+  investCny: number | null;
+  investDisplay: string;
+  /** 从已有悲观现金流或止损上限提取的最坏亏损额（元）；缺失时严格为 null */
+  worstLossCny: number | null;
+  worstLossDisplay: string;
+  /** 从已有基准累计现金流算出的回本月数（1–12）；缺失或未回本时为 null */
+  paybackMonths: number | null;
+  paybackStatus: 'computed' | 'beyond_12m' | 'uncomputed';
+  paybackDisplay: string;
+  opponents: M34CompareOpponent[];
+  opponentsDisplay: string;
+  /** 复用 derive48hAction 口径的 48 小时第一步；缺失时为 null */
+  firstStep48h: string | null;
+  firstStep48hDisplay: string;
+  stopLossCny: number | null;
+  owner: string;
+  updatedAt: number;
+}
+
+export interface M34BranchCompareTable {
+  rootSessionId: string;
+  currentSessionId: string;
+  columns: typeof M34_COMPARE_COLUMNS;
+  rows: M34BranchCompareRow[];
+  generatedAt: number;
+}
+
+export interface M34CalibrationPredictionItem {
+  id: string;
+  sessionId: string;
+  sessionIdea: string;
+  seat?: SeatId;
+  statement: string;
+  prob: number;
+  lockedAt: number;
+  dueAt: number;
+  outcome?: 0 | 1;
+  resolvedAt?: number;
+  overdue: boolean;
+}
+
+export interface M34CalibrationSeatStat {
+  seatId: SeatId;
+  resolvedCount: number;
+  sufficient: boolean;
+  hitCount: number;
+  accuracyPct: number | null;
+  brierScore: number | null;
+  avgBiasPct: number | null;
+  plainBadge: string;
+}
+
+export interface M34CalibrationBucket {
+  rangeLabel: string;
+  count: number;
+  avgPredictedPct: number;
+  actualHitPct: number;
+}
+
+export interface M34CalibrationReport {
+  minSampleSize: number;
+  sufficient: boolean;
+  totalPredictions: number;
+  resolvedCount: number;
+  pendingCount: number;
+  overdueCount: number;
+  hitCount: number;
+  /** 样本不足时严格为 null，绝不用两三个样本吹出准确率 */
+  accuracyPct: number | null;
+  brierScore: number | null;
+  optimismBiasPct: number | null;
+  recommendedSafetyMarginPct: number | null;
+  plainHint: string;
+  seatStats: M34CalibrationSeatStat[];
+  buckets: M34CalibrationBucket[];
+  pendingPredictions: M34CalibrationPredictionItem[];
+  resolvedPredictions: M34CalibrationPredictionItem[];
+  updatedAt: number;
+}
+
+export interface M34BotDispatchPreview {
+  sessionId: string;
+  orcadReachable: boolean;
+  availableBots: OrcadBotSummary[];
+  recommendedBot: string | null;
+  title: string;
+  firstStep48h: string;
+  brief: string;
+  stopLossCny: number | null;
+  owner: string;
+}
+
+export interface M34BotDispatchRecord {
+  id: string;
+  sessionId: string;
+  botName: string;
+  botAddress: string;
+  title: string;
+  brief: string;
+  confirmedByUser: true;
+  confirmedAt: number;
+  messageId: string | null;
+  chatId: string | null;
+  createdAt: number;
+}
+/* ==== /M3.4 ==== */

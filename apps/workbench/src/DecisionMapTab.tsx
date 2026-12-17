@@ -1,18 +1,21 @@
 import { useEffect, useState } from 'react';
-import type { DecisionMap as SharedDecisionMap, ForkPremise } from '@arkhe/shared-contracts';
+import type { DecisionMap as SharedDecisionMap, ForkPremise, SeatId } from '@arkhe/shared-contracts';
 import type { DecisionDimensionId, DecisionMapBranch, DecisionMapData, HumanOpinion, HumanStance } from './m18Types';
 import type { BmcNineGridDiagnosis } from './bmcCanvas';
-import { buildMermaidMindmap, inferDimensionFromText } from './decisionMap';
+import { buildMermaidMindmap, buildNodeForkPremise, inferDimensionFromText } from './decisionMap';
 import { CanvasView } from './CanvasView';
+import { ComparePanel } from './ComparePanel';
 import { ChevronRightIcon, PlusIcon } from './icons';
 import { RichText } from './RichText';
+import { readSessionId } from './sessionHash';
 
 export interface DecisionMapTabProps {
   mapData: DecisionMapData;
   serverMap?: SharedDecisionMap | null;
   bmc: BmcNineGridDiagnosis;
-  preferredSubView?: 'mindmap' | 'canvas';
+  preferredSubView?: 'mindmap' | 'canvas' | 'compare';
   preferredSubViewTick?: number;
+  sessionId?: string | null;
   humanOpinions: readonly HumanOpinion[];
   onOpenSeat(utteranceId: string): void;
   onFork?(premise: ForkPremise): void;
@@ -56,6 +59,7 @@ export function DecisionMapTab({
   bmc,
   preferredSubView = 'mindmap',
   preferredSubViewTick = 0,
+  sessionId,
   humanOpinions,
   onOpenSeat,
   onFork,
@@ -64,10 +68,22 @@ export function DecisionMapTab({
   onAddHumanOpinion,
   onRemoveHumanOpinion,
 }: DecisionMapTabProps) {
-  const [subView, setSubView] = useState<'mindmap' | 'canvas'>(preferredSubView);
+  const [subView, setSubView] = useState<'mindmap' | 'canvas' | 'compare'>(preferredSubView);
   useEffect(() => {
     if (preferredSubViewTick > 0) setSubView(preferredSubView);
   }, [preferredSubView, preferredSubViewTick]);
+  const [forkDraft, setForkDraft] = useState<{ label: string; text: string; kind: 'assumption' | 'flip'; fromSeat?: SeatId } | null>(null);
+  const resolvedSessionId = sessionId ?? readSessionId();
+
+  const openNodeFork = (label: string, defaultText: string, kind: 'assumption' | 'flip' = 'assumption', fromSeat?: SeatId) => {
+    setForkDraft({ label, text: defaultText, kind, fromSeat });
+  };
+
+  const submitNodeFork = () => {
+    if (!forkDraft || !forkDraft.text.trim() || !onFork) return;
+    onFork(buildNodeForkPremise({ text: forkDraft.text, kind: forkDraft.kind, fromSeat: forkDraft.fromSeat }));
+    setForkDraft(null);
+  };
   const [mermaidCopied, setMermaidCopied] = useState(false);
   const [formOpen, setFormOpen] = useState(false);
   const [author, setAuthor] = useState('');
@@ -158,9 +174,55 @@ export function DecisionMapTab({
             </span>
           )}
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subView === 'compare'}
+          className={`dmap-sub-btn${subView === 'compare' ? ' on' : ''}`}
+          onClick={() => setSubView('compare')}
+        >
+          多方案并排比一比
+        </button>
       </div>
 
-      {subView === 'canvas' ? (
+      {forkDraft && onFork && (
+        <div className="m34-fork-box" role="region" aria-label="从当前节点开平行分支">
+          <div className="meta">从「{forkDraft.label}」换个设想试试：</div>
+          <input
+            type="text"
+            className="rp-input"
+            maxLength={400}
+            aria-label="平行分支新设想"
+            placeholder="写下想改的前提或设想…"
+            value={forkDraft.text}
+            onChange={(e) => setForkDraft((prev) => (prev ? { ...prev, text: e.target.value } : prev))}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
+              if (e.key === 'Enter' && forkDraft.text.trim()) {
+                e.preventDefault();
+                submitNodeFork();
+              } else if (e.key === 'Escape') {
+                setForkDraft(null);
+              }
+            }}
+          />
+          <div className="row">
+            <button type="button" className="btn primary rp-btn-sm" disabled={!forkDraft.text.trim()} onClick={submitNodeFork}>
+              开平行分支
+            </button>
+            <button type="button" className="btn ghost rp-btn-sm" onClick={() => setForkDraft(null)}>
+              取消
+            </button>
+          </div>
+        </div>
+      )}
+
+      {subView === 'compare' ? (
+        <ComparePanel
+          sessionId={resolvedSessionId}
+          onFork={onFork}
+        />
+      ) : subView === 'canvas' ? (
         <CanvasView
           bmc={bmc}
           onOpenSeat={onOpenSeat}
@@ -184,6 +246,15 @@ export function DecisionMapTab({
         <button type="button" className="rp-link-btn" onClick={handleCopyMermaid}>
           {mermaidCopied ? '已复制 Mermaid' : '复制 Mermaid'}
         </button>
+        {onFork && (
+          <button
+            type="button"
+            className="rp-link-btn"
+            onClick={() => openNodeFork('当前议题', `围绕「${shortText(mapData.rootTitle, 36)}」换一个做法：`)}
+          >
+            ↳ 换个设想试试
+          </button>
+        )}
         {mapData.conflictCount > 0 && (
           <span className="dmap-conflict-pill num">⚡ {mapData.conflictCount} 处三方分歧焦点</span>
         )}
@@ -379,15 +450,26 @@ export function DecisionMapTab({
                 {dim.children.map((child) => (
                   <div key={child.id} className="dmap-node-btn static">
                     <div className="dmap-node-claim">{child.label}</div>
-                    {onExcerpt && (
-                      <button
-                        type="button"
-                        className="excerpt-btn"
-                        onClick={() => onExcerpt(dim.label, child.label)}
-                      >
-                        摘录进笔记
-                      </button>
-                    )}
+                    <div className="dmap-node-actions">
+                      {onFork && (
+                        <button
+                          type="button"
+                          className="excerpt-btn"
+                          onClick={() => openNodeFork(dim.label, `换个设想：如果「${shortText(child.label, 60)}」改变，会怎样？`)}
+                        >
+                          ↳ 换个设想试试
+                        </button>
+                      )}
+                      {onExcerpt && (
+                        <button
+                          type="button"
+                          className="excerpt-btn"
+                          onClick={() => onExcerpt(dim.label, child.label)}
+                        >
+                          摘录进笔记
+                        </button>
+                      )}
+                    </div>
                   </div>
                 ))}
               </div>
@@ -407,6 +489,7 @@ export function DecisionMapTab({
             onToggle={() => toggleBranch(branch.id)}
             onOpenSeat={onOpenSeat}
             onFork={onFork}
+            onNodeFork={openNodeFork}
             onExcerpt={onExcerpt}
           />
         ))}
@@ -424,6 +507,7 @@ function BranchCard({
   onToggle,
   onOpenSeat,
   onFork,
+  onNodeFork,
   onExcerpt,
 }: {
   branch: DecisionMapBranch;
@@ -432,6 +516,7 @@ function BranchCard({
   onToggle(): void;
   onOpenSeat(utteranceId: string): void;
   onFork?(premise: ForkPremise): void;
+  onNodeFork?(label: string, defaultText: string, kind?: 'assumption' | 'flip', fromSeat?: SeatId): void;
   onExcerpt?(label: string, text: string): void;
 }) {
   const count = branch.nodes.length + (branch.audienceNote ? 1 : 0) + branch.humanNotes.length;
@@ -450,6 +535,18 @@ function BranchCard({
         <div className="dmap-branch-body">
           {branch.conflict && branch.conflictSummary && (
             <div className="dmap-conflict-note">⚡ {branch.conflictSummary}</div>
+          )}
+
+          {onFork && onNodeFork && (
+            <div className="dmap-node-actions">
+              <button
+                type="button"
+                className="excerpt-btn"
+                onClick={() => onNodeFork(branch.title, `在「${branch.title}」上换个设想：`)}
+              >
+                ↳ 换个设想试试
+              </button>
+            </div>
           )}
 
           {branch.nodes.length === 0 && !branch.audienceNote && branch.humanNotes.length === 0 && (
@@ -492,19 +589,22 @@ function BranchCard({
                 </button>
                 {(onFork || onExcerpt) && (
                   <div className="dmap-node-actions">
-                    {onFork && node.flipCondition && (
+                    {onFork && onNodeFork && (
                       <button
                         type="button"
                         className="excerpt-btn"
                         onClick={() =>
-                          onFork({
-                            kind: 'flip',
-                            fromSeat: node.seat,
-                            text: `假设成立：${node.flipCondition}`,
-                          })
+                          onNodeFork(
+                            node.seatLabel,
+                            node.flipCondition
+                              ? `假设成立：${node.flipCondition}`
+                              : `针对「${node.seatLabel}」提到的「${shortText(node.claim, 48)}」，换个做法：`,
+                            node.flipCondition ? 'flip' : 'assumption',
+                            node.seat,
+                          )
                         }
                       >
-                        分叉重推
+                        ↳ 换个设想试试
                       </button>
                     )}
                     {onExcerpt && (
@@ -528,6 +628,24 @@ function BranchCard({
                 <div className="dmap-node-claim">
                   <RichText text={node.claim} />
                 </div>
+                {onFork && onNodeFork && (
+                  <div className="dmap-node-actions">
+                    <button
+                      type="button"
+                      className="excerpt-btn"
+                      onClick={() =>
+                        onNodeFork(
+                          node.seatLabel,
+                          `针对「${node.seatLabel}」的观点「${shortText(node.claim, 48)}」，换个设想：`,
+                          'assumption',
+                          node.seat,
+                        )
+                      }
+                    >
+                      ↳ 换个设想试试
+                    </button>
+                  </div>
+                )}
               </div>
             );
           })}
@@ -536,6 +654,15 @@ function BranchCard({
             <div className="dmap-party-row audience">
               <span className="dmap-party-tag">模拟客户</span>
               <span>{branch.audienceNote.summary}</span>
+              {onFork && onNodeFork && (
+                <button
+                  type="button"
+                  className="excerpt-btn"
+                  onClick={() => onNodeFork('模拟客户反馈', `按买家反馈调整方案：${shortText(branch.audienceNote!.summary, 60)}`)}
+                >
+                  ↳ 换个设想试试
+                </button>
+              )}
             </div>
           )}
 
@@ -546,6 +673,15 @@ function BranchCard({
                 {STANCE_LABELS[h.stance]}
               </span>
               <span>{h.note}</span>
+              {onFork && onNodeFork && (
+                <button
+                  type="button"
+                  className="excerpt-btn"
+                  onClick={() => onNodeFork(`队友「${h.author}」`, `按「${h.author}」的看法调整设想：${shortText(h.note, 60)}`)}
+                >
+                  ↳ 换个设想试试
+                </button>
+              )}
             </div>
           ))}
         </div>
