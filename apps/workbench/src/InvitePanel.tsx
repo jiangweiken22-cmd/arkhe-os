@@ -1,10 +1,5 @@
 /**
- * M3.3 邀请真人一起聊面板（InvitePanel）与来宾入房卡片（GuestJoinCard）。
- *
- * 合流挂载点与 Props 契约：
- * - InvitePanel：挂在顶栏「拉人一起聊」弹层或右侧抽屉内；传 sessionId 与可选 onRoomChanged 回调即可独立工作。
- * - GuestJoinCard：当页面地址 hash 含 `#join=<token>&s=<id>` 或 `#j=<token>` 时全屏/弹窗挂载，
- *   完成一次性令牌核销后把来宾凭证存入 sessionStorage 并回调 onJoined({ sessionId, participant, participantToken })。
+ * M3.3/M3.5 邀请真人一起聊面板（InvitePanel）与来宾入房卡片（GuestJoinCard，含一键中文/EN切换）。
  */
 import { useCallback, useEffect, useState } from 'react';
 import type {
@@ -23,23 +18,15 @@ import {
   revokeRoomInvite,
   setParticipantPermission,
 } from './collabApi';
+import { useAppPrefs } from './i18n';
 
 export interface InvitePanelProps {
   sessionId: string;
-  /** 可选外部已缓存的房间状态 */
   initialRoom?: RoomStateSnapshot | null;
-  /** 房间参与者或权限变化时通知宿主刷新 */
   onRoomChanged?(room: RoomStateSnapshot): void;
-  /** 可选：点击「@他」时把 `@姓名 ` 插入输入框 */
   onMentionHuman?(displayName: string): void;
-  /** 可选关闭按钮回调（用作顶栏弹层时） */
   onClose?(): void;
 }
-
-const PERMISSION_LABELS: Record<RoomParticipantPermission, string> = {
-  read_only: '只读旁听',
-  speak: '可发言',
-};
 
 export function InvitePanel({
   sessionId,
@@ -48,6 +35,7 @@ export function InvitePanel({
   onMentionHuman,
   onClose,
 }: InvitePanelProps) {
+  const { isEn, t } = useAppPrefs();
   const [room, setRoom] = useState<RoomStateSnapshot | null>(initialRoom);
   const [loading, setLoading] = useState(!initialRoom);
   const [creating, setCreating] = useState(false);
@@ -56,6 +44,11 @@ export function InvitePanel({
   const [copied, setCopied] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const permissionLabels: Record<RoomParticipantPermission, string> = {
+    read_only: t('只读旁听', 'View only'),
+    speak: t('可发言', 'Can chat'),
+  };
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -148,21 +141,24 @@ export function InvitePanel({
   const activeInvites = (room?.invites ?? []).filter((inv) => inv.status === 'active');
 
   return (
-    <section className="m33-panel m33-invite-panel" aria-label="拉真人进房一起聊">
+    <section className="m33-panel m33-invite-panel" aria-label={t('拉真人进房一起聊', 'Invite teammates to this room')}>
       <header className="m33-panel-head">
         <div>
-          <h3 className="m33-panel-title">拉真人进房一起聊</h3>
+          <h3 className="m33-panel-title">{t('拉真人进房一起聊', 'Invite Teammates')}</h3>
           <p className="m33-panel-sub">
-            同一局域网扫码或点短链即进房；新进来的来宾默认只能看，需你点“放行发言”才能说话，且永远看不到你的私密定心话
+            {t(
+              '扫码或点短链即进房；新进来的来宾默认只能看，需你点“放行发言”才能说话，且永远看不到你的私密定心话',
+              'Scan the QR or open the one-time link to join. Guests start view-only until you allow chat, and never see your private notes.',
+            )}
           </p>
         </div>
         <div className="m33-panel-head-actions">
           <button type="button" className="btn ghost rp-btn-sm" onClick={() => void refresh()} disabled={loading}>
-            刷新
+            {t('刷新', 'Refresh')}
           </button>
           {onClose && (
             <button type="button" className="btn ghost rp-btn-sm" onClick={onClose}>
-              收起
+              {t('收起', 'Close')}
             </button>
           )}
         </div>
@@ -177,8 +173,8 @@ export function InvitePanel({
               type="text"
               className="rp-input"
               maxLength={24}
-              placeholder="备注来宾称呼（可选，如：技术合伙人）"
-              aria-label="来宾备注称呼"
+              placeholder={t('备注来宾称呼（可选，如：技术合伙人）', 'Label for this guest (optional, e.g. Co-founder)')}
+              aria-label={t('来宾备注称呼', 'Guest label')}
               value={label}
               onChange={(e) => setLabel(e.target.value)}
             />
@@ -188,23 +184,26 @@ export function InvitePanel({
               disabled={creating}
               onClick={() => void handleCreateInvite()}
             >
-              {creating ? '生成中…' : '生成一次性入房链接'}
+              {creating ? t('生成中…', 'Creating...') : t('生成一次性入房链接', 'Create one-time link')}
             </button>
           </div>
           <div className="meta">
-            仅限当前局域网（{room?.lanIp ?? '本机局域网'}），每条链接用过一次立即失效，15 分钟自动过期
+            {isEn
+              ? `Network: ${room?.lanIp ?? 'current network'} · Each link works once and expires in 15 min`
+              : `当前网络（${room?.lanIp ?? '本机网络'}），每条链接用过一次立即失效，15 分钟自动过期`}
           </div>
 
           {latestInvite && (
             <div className="m33-qr-box">
               <img
                 className="m33-qr-img"
-                alt="局域网一次性入房二维码"
+                alt={t('一次性入房二维码', 'One-time room join QR code')}
                 src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(latestInvite.qrSvg)}`}
               />
               <div className="m33-qr-info">
                 <div className="m33-qr-label">
-                  一次性入房短链{latestInvite.label ? ` · ${latestInvite.label}` : ''}
+                  {t('一次性入房短链', 'One-time invite link')}
+                  {latestInvite.label ? ` · ${latestInvite.label}` : ''}
                 </div>
                 <code className="m33-url-code">{latestInvite.shortUrl}</code>
                 <div className="m33-row">
@@ -213,14 +212,14 @@ export function InvitePanel({
                     className="btn primary rp-btn-sm"
                     onClick={() => handleCopy(latestInvite.shortUrl)}
                   >
-                    {copied ? '已复制链接' : '一键复制短链'}
+                    {copied ? t('已复制链接', 'Link copied') : t('一键复制短链', 'Copy link')}
                   </button>
                   <button
                     type="button"
                     className="btn ghost rp-btn-sm"
                     onClick={() => void handleRevoke(latestInvite.id)}
                   >
-                    立刻作废
+                    {t('立刻作废', 'Revoke')}
                   </button>
                 </div>
               </div>
@@ -230,7 +229,9 @@ export function InvitePanel({
       )}
 
       <div className="m33-section">
-        <div className="rp-group-title">当前在场真人（{participants.length} 人）</div>
+        <div className="rp-group-title">
+          {isEn ? `People in this room (${participants.length})` : `当前在场真人（${participants.length} 人）`}
+        </div>
         <div className="m33-list">
           {participants.map((p) => (
             <div className="m33-member-row" key={p.id}>
@@ -238,7 +239,7 @@ export function InvitePanel({
                 <b>{p.displayName}</b>
                 {p.roleTitle && <span className="meta"> · {p.roleTitle}</span>}
                 <span className={`m33-pill ${p.role === 'host' ? 'is-host' : p.permission === 'speak' ? 'is-speak' : 'is-readonly'}`}>
-                  {p.role === 'host' ? '房主' : PERMISSION_LABELS[p.permission]}
+                  {p.role === 'host' ? t('房主', 'Host') : permissionLabels[p.permission]}
                 </span>
               </div>
               <div className="m33-row">
@@ -259,7 +260,7 @@ export function InvitePanel({
                       disabled={busyId === p.id}
                       onClick={() => void handleTogglePermission(p)}
                     >
-                      {p.permission === 'speak' ? '改回旁听' : '放行发言'}
+                      {p.permission === 'speak' ? t('改回旁听', 'Set view-only') : t('放行发言', 'Allow chat')}
                     </button>
                     <button
                       type="button"
@@ -267,7 +268,7 @@ export function InvitePanel({
                       disabled={busyId === p.id}
                       onClick={() => void handleKick(p)}
                     >
-                      请出
+                      {t('请出', 'Remove')}
                     </button>
                   </>
                 )}
@@ -279,12 +280,14 @@ export function InvitePanel({
 
       {isHost && activeInvites.length > 0 && (
         <div className="m33-section">
-          <div className="rp-group-title">待使用的邀请码（{activeInvites.length}）</div>
+          <div className="rp-group-title">
+            {isEn ? `Unused invite links (${activeInvites.length})` : `待使用的邀请码（${activeInvites.length}）`}
+          </div>
           <div className="m33-list">
             {activeInvites.map((inv) => (
               <div className="m33-member-row" key={inv.id}>
                 <span className="meta">
-                  {inv.label || '未命名邀请'} · {inv.tokenPreview} · 默认{PERMISSION_LABELS[inv.defaultPermission]}
+                  {inv.label || t('未命名邀请', 'Invite')} · {inv.tokenPreview} · {permissionLabels[inv.defaultPermission]}
                 </span>
                 <button
                   type="button"
@@ -292,7 +295,7 @@ export function InvitePanel({
                   disabled={busyId === inv.id}
                   onClick={() => void handleRevoke(inv.id)}
                 >
-                  作废
+                  {t('作废', 'Revoke')}
                 </button>
               </div>
             ))}
@@ -309,6 +312,7 @@ export interface GuestJoinCardProps {
 }
 
 export function GuestJoinCard({ inviteToken, onJoined }: GuestJoinCardProps) {
+  const { isEn, toggleLocale, t } = useAppPrefs();
   const [displayName, setDisplayName] = useState('');
   const [roleTitle, setRoleTitle] = useState('');
   const [joining, setJoining] = useState(false);
@@ -335,10 +339,23 @@ export function GuestJoinCard({ inviteToken, onJoined }: GuestJoinCardProps) {
   };
 
   return (
-    <div className="m33-join-card card" aria-label="局域网受邀入房">
-      <h2 className="m33-panel-title">加入这场局域网讨论</h2>
+    <div className="m33-join-card card" aria-label={t('受邀入房', 'Join discussion room')}>
+      <div className="m33-row between">
+        <h2 className="m33-panel-title">{t('加入这场讨论', 'Join This Discussion')}</h2>
+        <button
+          type="button"
+          className="btn ghost rp-btn-sm lang-toggle-btn"
+          aria-label={t('切换语言', 'Switch language')}
+          onClick={toggleLocale}
+        >
+          {isEn ? '中文' : 'EN'}
+        </button>
+      </div>
       <p className="m33-panel-sub">
-        写上你的名字即可进入房间。刚进入时默认为只读旁听，房主放行后就能和大家一起 @顾问 聊。
+        {t(
+          '写上你的名字即可进入房间。刚进入时默认为只读旁听，房主放行后就能和大家一起 @顾问 聊。',
+          'Enter your name to join the room. You start in view-only mode until the host enables chat.',
+        )}
       </p>
       {error && <div className="rp-error">{error}</div>}
       <div className="m33-form-col">
@@ -346,8 +363,8 @@ export function GuestJoinCard({ inviteToken, onJoined }: GuestJoinCardProps) {
           type="text"
           className="rp-input"
           maxLength={24}
-          placeholder="怎么称呼你（必填，如：老周）"
-          aria-label="你的名字"
+          placeholder={t('怎么称呼你（必填，如：老周）', 'Your name (required, e.g. Alex)')}
+          aria-label={t('你的名字', 'Your name')}
           value={displayName}
           onChange={(e) => setDisplayName(e.target.value)}
         />
@@ -355,8 +372,8 @@ export function GuestJoinCard({ inviteToken, onJoined }: GuestJoinCardProps) {
           type="text"
           className="rp-input"
           maxLength={24}
-          placeholder="你的分工或身份（可选，如：负责产品 / 财务）"
-          aria-label="你的分工"
+          placeholder={t('你的分工或身份（可选，如：负责产品 / 财务）', 'Your role (optional, e.g. Product / Finance)')}
+          aria-label={t('你的分工', 'Your role')}
           value={roleTitle}
           onChange={(e) => setRoleTitle(e.target.value)}
         />
@@ -366,7 +383,7 @@ export function GuestJoinCard({ inviteToken, onJoined }: GuestJoinCardProps) {
           disabled={!displayName.trim() || joining}
           onClick={() => void handleJoin()}
         >
-          {joining ? '正在进入…' : '进入讨论房间'}
+          {joining ? t('正在进入…', 'Joining...') : t('进入讨论房间', 'Enter room')}
         </button>
       </div>
     </div>

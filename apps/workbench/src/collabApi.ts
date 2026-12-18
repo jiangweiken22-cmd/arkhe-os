@@ -26,6 +26,7 @@ import type {
   TeamDivergenceCard,
 } from '@arkhe/shared-contracts';
 import { ApiError, TOKEN_KEY } from './api';
+import { getActiveLocale, getClientHour, getClientPrefHeaders } from './i18n';
 
 export const PARTICIPANT_TOKEN_KEY = 'arkhe.participant.token';
 export const PARTICIPANT_INFO_KEY = 'arkhe.participant.info';
@@ -46,7 +47,7 @@ async function collabRequest<T>(
   opts: { method?: 'GET' | 'POST' | 'PUT' | 'DELETE'; skipAuth?: boolean } = {},
 ): Promise<T> {
   const method = opts.method ?? (body === undefined ? 'GET' : 'POST');
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string> = { ...getClientPrefHeaders() };
   if (!opts.skipAuth) headers['x-arkhe-token'] = readAuthToken();
   if (body !== undefined) headers['content-type'] = 'application/json';
   const res = await fetch(path, {
@@ -59,7 +60,9 @@ async function collabRequest<T>(
     const msg =
       data && typeof data === 'object' && typeof (data as { error?: unknown }).error === 'string'
         ? (data as { error: string }).error
-        : `请求失败（HTTP ${res.status}）`;
+        : getActiveLocale() === 'en-US'
+          ? `Request failed (HTTP ${res.status})`
+          : `请求失败（HTTP ${res.status}）`;
     throw new ApiError(res.status, msg, data);
   }
   return data as T;
@@ -130,9 +133,19 @@ export function getBlindVoteState(
 
 export function startBlindVote(
   sessionId: string,
-  body: { question?: string; durationSec?: number; anonymous?: boolean } = {},
+  body: {
+    question?: string;
+    durationSec?: number;
+    anonymous?: boolean;
+    mode?: 'countdown_30s' | 'async_manual';
+    manualReveal?: boolean;
+  } = {},
 ): Promise<{ round: BlindVoteRoundView }> {
-  return collabRequest(`${sess(sessionId)}/blind-vote/start`, body);
+  return collabRequest(`${sess(sessionId)}/blind-vote/start`, {
+    ...body,
+    locale: getActiveLocale(),
+    clientHour: getClientHour(),
+  });
 }
 
 export function castBlindVote(

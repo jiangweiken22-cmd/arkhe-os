@@ -9,9 +9,11 @@ import {
   type PrivacyMode,
   type SeatModelId,
 } from '@arkhe/shared-contracts';
+import { CURRENCIES, type CurrencyCode } from '@arkhe/i18n-locales';
 import type { SeatModelChoice } from './seatModels';
-import { copy } from './shellCopy';
+import { getCopy } from './shellCopy';
 import { CloseIcon } from './icons';
+import { plainSeatName, useAppPrefs } from './i18n';
 
 export interface SettingsProps {
   bindings: readonly ModelChannelBinding[];
@@ -21,12 +23,13 @@ export interface SettingsProps {
   onChange(seatId: string, patch: Partial<SeatModelChoice>): void;
   onReset(): void;
   onRefreshRadar?(): void;
+  onApplyRecommendedBindings?(): void;
   onTogglePrivacyMode?(mode: PrivacyMode): void;
   onToggleCoachPreference?(enabled: boolean): void;
   onClose(): void;
 }
 
-const SOURCE_LABELS: Record<DiscoveredLocalAgent['source'], string> = {
+const SOURCE_LABELS_ZH: Record<DiscoveredLocalAgent['source'], string> = {
   orca_bot: '本机自带帮手',
   claude_agent: '深度思考帮手',
   codex_cli: '写代码帮手',
@@ -35,7 +38,23 @@ const SOURCE_LABELS: Record<DiscoveredLocalAgent['source'], string> = {
   ollama_local: '纯本机离线模型',
 };
 
-/** 顾问背后模型设置与隐私开关（M3.2 已解除 5 模型白名单限制，自动列出本机全部可用帮手）。 */
+const SOURCE_LABELS_EN: Record<DiscoveredLocalAgent['source'], string> = {
+  orca_bot: 'Built-in helper',
+  claude_agent: 'Deep-thinking helper',
+  codex_cli: 'Coding helper',
+  dsh_gateway: 'Fast local route',
+  doubao_minimax: 'Conversation helper',
+  ollama_local: 'Offline local model',
+};
+
+function effortLabel(level: EffortLevel, isEn: boolean): string {
+  const raw = String(level);
+  if (raw === 'low' || raw === 'high') return isEn ? 'Quick' : '快聊';
+  if (raw === 'medium' || raw === 'xhigh') return isEn ? 'Balanced' : '标准';
+  if (raw === 'max') return isEn ? 'Deep' : '深想';
+  return isEn ? 'Balanced' : '标准';
+}
+
 export function Settings({
   bindings,
   localRadar = null,
@@ -44,11 +63,19 @@ export function Settings({
   onChange,
   onReset,
   onRefreshRadar,
+  onApplyRecommendedBindings,
   onTogglePrivacyMode,
   onToggleCoachPreference,
   onClose,
 }: SettingsProps) {
+  const { locale, isEn, setLocale, edition, setEdition, currency, setCurrency, t } = useAppPrefs();
+  const c = getCopy(locale);
+  const sourceLabels = isEn ? SOURCE_LABELS_EN : SOURCE_LABELS_ZH;
+
   const discoveredAgents = localRadar?.agents ?? [];
+  const hasRecommended = Boolean(
+    localRadar?.recommendedSeatBindings && Object.keys(localRadar.recommendedSeatBindings).length > 0,
+  );
   const allModelIds = [
     ...new Set<string>([
       ...SEAT_MODEL_WHITELIST,
@@ -64,31 +91,89 @@ export function Settings({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="dialog" role="dialog" aria-modal="true" aria-label={copy.settings.title}>
+      <div className="dialog" role="dialog" aria-modal="true" aria-label={c.settings.title}>
         <div className="dialog-head">
-          <span className="t">{copy.settings.title}</span>
-          <button className="icon-btn" aria-label={copy.settings.close} onClick={onClose}>
+          <span className="t">{c.settings.title}</span>
+          <button className="icon-btn" aria-label={c.settings.close} onClick={onClose}>
             <CloseIcon />
           </button>
         </div>
 
-        {/* 隐私保护与纯本机断网绝密模式 */}
+        {/* Language, Edition & Currency */}
         <div className="setting-group">
-          <div className="name">隐私与安全</div>
+          <div className="name">{t('语言、模式与币种', 'Language, Mode & Currency')}</div>
+          <div className="field wide">
+            <span>{t('界面语言', 'Language')}</span>
+            <div className="row">
+              <button
+                type="button"
+                className={`btn ${locale === 'zh-CN' ? 'primary' : 'ghost'}`}
+                onClick={() => setLocale('zh-CN')}
+              >
+                简体中文
+              </button>
+              <button
+                type="button"
+                className={`btn ${locale === 'en-US' ? 'primary' : 'ghost'}`}
+                onClick={() => setLocale('en-US')}
+              >
+                English
+              </button>
+            </div>
+          </div>
+          <div className="field wide">
+            <span>{t('思考入口', 'Mode')}</span>
+            <div className="row">
+              <button
+                type="button"
+                className={`btn ${edition === 'executive' ? 'primary' : 'ghost'}`}
+                onClick={() => setEdition('executive')}
+              >
+                {t('成人决策模式', 'Adult Pro')}
+              </button>
+              <button
+                type="button"
+                className={`btn ${edition === 'spark' ? 'primary' : 'ghost'}`}
+                onClick={() => setEdition('spark')}
+              >
+                {t('少年思考模式', 'Youth Spark')}
+              </button>
+            </div>
+          </div>
+          <div className="field wide">
+            <span>{t('默认币种', 'Currency')}</span>
+            <div className="tt-currency-pills">
+              {CURRENCIES.map((cur) => (
+                <button
+                  key={cur.code}
+                  type="button"
+                  className={`tt-cur-pill${currency === cur.code ? ' on' : ''}`}
+                  onClick={() => setCurrency(cur.code as CurrencyCode)}
+                >
+                  {cur.symbol} {cur.code}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* Privacy & Safety */}
+        <div className="setting-group">
+          <div className="name">{t('隐私与安全', 'Privacy & safety')}</div>
           <div className="field wide">
             <button
               type="button"
               className={`btn ${privacyMode === 'masked' ? 'primary' : 'ghost'}`}
               onClick={() => onTogglePrivacyMode?.('masked')}
             >
-              隐私：自动隐去真名真账
+              {t('隐私：自动隐去真名真账', 'Auto-mask real names & numbers')}
             </button>
             <button
               type="button"
               className={`btn ${privacyMode === 'offline_confidential' ? 'primary' : 'ghost'}`}
               onClick={() => onTogglePrivacyMode?.('offline_confidential')}
             >
-              纯本机模式（断网，谁也看不到）
+              {t('纯本机模式（断网，谁也看不到）', 'Local-only mode (offline)')}
             </button>
           </div>
           {onToggleCoachPreference && (
@@ -98,33 +183,53 @@ export function Settings({
                 checked={coachPreference.enabled}
                 onChange={(e) => onToggleCoachPreference(e.target.checked)}
               />
-              <span>遇到坏消息时给我一句私下的话</span>
+              <span>{t('遇到坏消息时给我一句私下的话', 'Show a private supportive note when risks look tough')}</span>
             </label>
           )}
         </div>
 
-        {/* 本机全生态帮手雷达 */}
+        {/* Local helpers radar + One-click auto-assign */}
         <div className="setting-group">
           <div className="setting-head-row">
             <div className="name">
-              本机已接入帮手（<span className="num">{discoveredAgents.length}</span> 个）
+              {t('本机已接入帮手', 'Connected local helpers')}（<span className="num">{discoveredAgents.length}</span>）
             </div>
-            {onRefreshRadar && (
-              <button type="button" className="rp-link-btn" onClick={onRefreshRadar}>
-                重新扫描本机帮手
-              </button>
-            )}
+            <div className="row">
+              {onApplyRecommendedBindings && (
+                <button
+                  type="button"
+                  className="btn primary rp-btn-sm"
+                  disabled={!hasRecommended}
+                  title={
+                    hasRecommended
+                      ? t('按每个帮手的专长自动配给各位顾问', 'Match local helpers to advisors by strength')
+                      : t('先点击重新扫描发现本机帮手', 'Scan for local helpers first')
+                  }
+                  onClick={onApplyRecommendedBindings}
+                >
+                  {t('一键按专长自动配好帮手', 'Auto-Assign Local Helpers')}
+                </button>
+              )}
+              {onRefreshRadar && (
+                <button type="button" className="rp-link-btn" onClick={onRefreshRadar}>
+                  {t('重新扫描本机帮手', 'Rescan')}
+                </button>
+              )}
+            </div>
           </div>
           {discoveredAgents.length === 0 ? (
             <div className="meta">
-              还没有扫到额外本机帮手。点右上角“重新扫描本机帮手”看看这台电脑里装了哪些 AI。
+              {t(
+                '还没有扫到额外本机帮手。点右上角“重新扫描本机帮手”看看这台电脑里装了哪些 AI。',
+                'No extra local helpers detected yet. Click Rescan to check what is installed on this machine.',
+              )}
             </div>
           ) : (
             <div className="radar-list">
               {discoveredAgents.slice(0, 8).map((ag) => (
                 <div className="radar-row" key={ag.id}>
                   <span className="radar-name">{ag.name}</span>
-                  <span className="meta">{SOURCE_LABELS[ag.source]}</span>
+                  <span className="meta">{sourceLabels[ag.source]}</span>
                 </div>
               ))}
             </div>
@@ -137,44 +242,51 @@ export function Settings({
           ))}
         </datalist>
 
-        {bindings.map((b) => (
-          <div className="setting-group" key={b.seatId}>
-            <div className="name">{b.seatLabel['zh-CN']}</div>
-            <div className="field wide">
-              <span>{copy.settings.primary}</span>
-              <input
-                list="arkhe-unlocked-models"
-                value={b.primaryModel}
-                aria-label={`${b.seatLabel['zh-CN']} 主用模型`}
-                onChange={(e) => onChange(b.seatId, { primaryModel: e.target.value as SeatModelId })}
-              />
-              <span>{copy.settings.fallback}</span>
-              <input
-                list="arkhe-unlocked-models"
-                value={b.fallbackModel}
-                aria-label={`${b.seatLabel['zh-CN']} 备用模型`}
-                onChange={(e) => onChange(b.seatId, { fallbackModel: e.target.value as SeatModelId })}
-              />
+        {bindings.map((b) => {
+          const displayName = plainSeatName(b.seatId, undefined, locale, edition);
+          return (
+            <div className="setting-group" key={b.seatId}>
+              <div className="name">{displayName}</div>
+              <div className="field wide">
+                <span>{c.settings.primary}</span>
+                <input
+                  list="arkhe-unlocked-models"
+                  value={b.primaryModel}
+                  aria-label={t(`${displayName} 主用模型`, `${displayName} primary model`)}
+                  onChange={(e) => onChange(b.seatId, { primaryModel: e.target.value as SeatModelId })}
+                />
+                <span>{c.settings.fallback}</span>
+                <input
+                  list="arkhe-unlocked-models"
+                  value={b.fallbackModel}
+                  aria-label={t(`${displayName} 备用模型`, `${displayName} fallback model`)}
+                  onChange={(e) => onChange(b.seatId, { fallbackModel: e.target.value as SeatModelId })}
+                />
+              </div>
+              <div className="field">
+                <span>{c.settings.effort}</span>
+                <select
+                  value={b.effort}
+                  aria-label={t(`${displayName} 思考深度`, `${displayName} depth`)}
+                  onChange={(e) => onChange(b.seatId, { effort: e.target.value as EffortLevel })}
+                >
+                  {EFFORT_LEVELS.map((level) => (
+                    <option key={level} value={level}>
+                      {effortLabel(level, isEn)}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
-            <div className="field">
-              <span>{copy.settings.effort}</span>
-              <select value={b.effort} onChange={(e) => onChange(b.seatId, { effort: e.target.value as EffortLevel })}>
-                {EFFORT_LEVELS.map((level) => (
-                  <option key={level} value={level}>
-                    {level}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-        ))}
+          );
+        })}
         <div className="dialog-foot">
           <div className="row">
             <button className="btn ghost" onClick={onReset}>
-              {copy.settings.reset}
+              {c.settings.reset}
             </button>
             <button className="btn primary" onClick={onClose}>
-              {copy.settings.close}
+              {c.settings.close}
             </button>
           </div>
         </div>

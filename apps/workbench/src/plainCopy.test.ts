@@ -41,16 +41,20 @@ const REPO_ROOT = resolve(WORKBENCH_ROOT, '../..');
  * 限定扫描真实渲染路径，零盲扫假阳性。
  */
 const BANNED: readonly string[] = [
-  // 英文缩写与外来术语
+  // 英文缩写、底层系统词与商学院黑话
   'VoI', 'Base-0', 'Worktree', 'Scenario Diff', 'NPV', 'EV 决策树', 'BMC', 'Ansoff',
   '7 Powers', 'Kano', 'CCC', 'Slicing Pie', 'Pre-Mortem', 'BATNA', 'ShadowBox',
   'Brier', 'Kelly', 'Sharpe', 'ACT', 'Ego Depletion', 'orcad', 'Ollama', 'PII',
-  'Van Westendorp', 'Worker', 'Agent',
-  // 中文黑话
+  'Van Westendorp', 'Worker', 'Agent', 'Cassette', 'SSR', 'Needs you', 'Bots',
+  'Unit Economics', 'Sunk Cost', 'Liquidation Preference', 'Anti-Dilution',
+  'Value Proposition', 'Synergy', 'Paradigm', 'Echo Chamber', 'Hard Veto',
+  // 中文黑话与内部战略标签（严禁出现在界面文案中）
   '信息增益', '认知拓扑', '分诊', '机会成本基准', '反事实', '净现值', '单向门', '双向门',
   '思考帽', '平行思维', '非对称赔率', '认知解离', '斯多葛', '凯利', '夏普', '量化分',
   '一票否决', '回音室', '门禁', '清晰度', '席位', '推演', '编排底座', '脱敏', '赋能',
-  '抓手', '颗粒度', '闭环', '对齐', '链路', '透镜', '业态',
+  '抓手', '颗粒度', '闭环', '对齐', '链路', '透镜', '业态', '重推',
+  '沉没成本隔离法', '单位经济模型', '优先清算权', '反稀释',
+  'AI教育出海', 'OPC辅助', '跨境咨询', '远程教学',
 ];
 
 const VISIBLE_JSX_ATTRS = new Set(['aria-label', 'title', 'placeholder']);
@@ -329,7 +333,48 @@ test('M3.2 死代码清理：历史重度黑话源 uiCopy.ts 必须已彻底删�
   assert.equal(existsSync(join(WORKBENCH_SRC, 'uiCopy.ts')), false, 'apps/workbench/src/uiCopy.ts 应已被删除');
 });
 
-test('M3.2 限定真实渲染路径的反黑话门禁：所有默认可见界面与白话词典零禁词命中', () => {
+function scanNamedFunction(
+  absPath: string,
+  relFile: string,
+  fnName: string,
+  out: Violation[],
+) {
+  const src = readFileSync(absPath, 'utf8');
+  const sf = ts.createSourceFile(absPath, src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const visit = (node: ts.Node) => {
+    if (ts.isFunctionDeclaration(node) && node.name?.text === fnName && node.body) {
+      collectStringsInExpr(sf, relFile, node.body, out);
+      return;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+}
+
+function scanCallTargets(
+  absPath: string,
+  relFile: string,
+  calleeNames: ReadonlySet<string>,
+  out: Violation[],
+) {
+  const src = readFileSync(absPath, 'utf8');
+  const sf = ts.createSourceFile(absPath, src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const visit = (node: ts.Node) => {
+    if (ts.isCallExpression(node)) {
+      const callee = node.expression.getText(sf);
+      if (calleeNames.has(callee)) {
+        for (const arg of node.arguments) {
+          collectStringsInExpr(sf, relFile, arg, out);
+        }
+        return;
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+}
+
+test('M3.2 + M3.5 扩大真实渲染路径与中英文反黑话门禁：零禁词、零内部标签命中', () => {
   const violations: Violation[] = [];
 
   // 1. 扫描 apps/workbench/src/*.tsx 的真实 JSX 渲染文本与 aria-label/title/placeholder 属性（豁免 data-audit-detail 子树）
@@ -338,11 +383,18 @@ test('M3.2 限定真实渲染路径的反黑话门禁：所有默认可见界面
     scanTsxRenderedPaths(join(WORKBENCH_SRC, file), `apps/workbench/src/${file}`, violations);
   }
 
-  // 2. 扫描 shellCopy.ts 的 zhCN（豁免仅给导出 Markdown 用的夏普/凯利三项）
+  // 2. 扫描 shellCopy.ts 的 zhCN 与 enUS（豁免仅给导出 Markdown 用的夏普/凯利三项）
   scanNamedConst(
     join(WORKBENCH_SRC, 'shellCopy.ts'),
     'apps/workbench/src/shellCopy.ts',
     'zhCN',
+    SHELL_COPY_EXPORT_ONLY_KEYS,
+    violations,
+  );
+  scanNamedConst(
+    join(WORKBENCH_SRC, 'shellCopy.ts'),
+    'apps/workbench/src/shellCopy.ts',
+    'enUS',
     SHELL_COPY_EXPORT_ONLY_KEYS,
     violations,
   );
@@ -363,16 +415,38 @@ test('M3.2 限定真实渲染路径的反黑话门禁：所有默认可见界面
     violations,
   );
 
-  // 4. 扫描 orcaWorkbench.ts 的 SLASH_COMMANDS
-  scanNamedConst(
-    join(WORKBENCH_SRC, 'orcaWorkbench.ts'),
-    'apps/workbench/src/orcaWorkbench.ts',
-    'SLASH_COMMANDS',
-    new Set(['id', 'cmd', 'usage']),
+  // 4. 扫描 orcaWorkbench.ts 的中英文斜杠指令、头像徽标、待拍板与群聊拼接函数
+  const orcaPath = join(WORKBENCH_SRC, 'orcaWorkbench.ts');
+  scanNamedConst(orcaPath, 'apps/workbench/src/orcaWorkbench.ts', 'SLASH_COMMANDS', new Set(['id', 'cmd', 'usage']), violations);
+  scanNamedConst(orcaPath, 'apps/workbench/src/orcaWorkbench.ts', 'SLASH_COMMANDS_EN', new Set(['id', 'cmd', 'usage']), violations);
+  scanNamedFunction(orcaPath, 'apps/workbench/src/orcaWorkbench.ts', 'seatAvatarMeta', violations);
+  scanNamedFunction(orcaPath, 'apps/workbench/src/orcaWorkbench.ts', 'deriveNeedsYouItems', violations);
+  scanNamedFunction(orcaPath, 'apps/workbench/src/orcaWorkbench.ts', 'assembleOrcaGroupStream', violations);
+
+  // 5. 扫描 useWorkbench.ts 中的全部 Toast 与界面双语文案
+  scanCallTargets(
+    join(WORKBENCH_SRC, 'useWorkbench.ts'),
+    'apps/workbench/src/useWorkbench.ts',
+    new Set(['pushToast', 't']),
     violations,
   );
 
-  // 5. 扫描 thinkingTools.ts 的 THINKING_TOOLS（豁免仅在 data-audit-detail 折叠显示的 methodOrigin）
+  // 6. 扫描 JumpPalette.tsx 中的命令项数组文案与 SeatsConfigPanel.tsx 中的预设列表
+  scanCallTargets(
+    join(WORKBENCH_SRC, 'JumpPalette.tsx'),
+    'apps/workbench/src/JumpPalette.tsx',
+    new Set(['t']),
+    violations,
+  );
+  scanNamedConst(
+    join(WORKBENCH_SRC, 'SeatsConfigPanel.tsx'),
+    'apps/workbench/src/SeatsConfigPanel.tsx',
+    'SEAT_PRESETS',
+    new Set(['id', 'slug', 'coreFocus']),
+    violations,
+  );
+
+  // 7. 扫描 thinkingTools.ts 的 THINKING_TOOLS（豁免仅在 data-audit-detail 折叠显示的 methodOrigin）
   scanNamedConst(
     join(WORKBENCH_SRC, 'thinkingTools.ts'),
     'apps/workbench/src/thinkingTools.ts',
@@ -381,7 +455,28 @@ test('M3.2 限定真实渲染路径的反黑话门禁：所有默认可见界面
     violations,
   );
 
-  // 6. 扫描 packages/core-engine/src/openInquiry.ts 的 KIND_LABELS
+  // 8. 扫描 packages/i18n-locales/src/index.ts 的全站中英文白话词典（含 7 套模板、顾问白话名、切入胶囊与 12 小工具）
+  const i18nPath = join(REPO_ROOT, 'packages/i18n-locales/src/index.ts');
+  for (const constName of [
+    'ARKHE_LOCALES',
+    'BILINGUAL_BUSINESS_TEMPLATES',
+    'PLAIN_ADVISOR_NAMES',
+    'PLAIN_ADVISOR_TAGLINES',
+    'BILINGUAL_OPEN_STARTERS',
+    'BILINGUAL_SPARK_STARTERS',
+    'BILINGUAL_BASELINE_HOLD',
+    'BILINGUAL_THINKING_TOOLS',
+  ]) {
+    scanNamedConst(
+      i18nPath,
+      'packages/i18n-locales/src/index.ts',
+      constName,
+      new Set(['id', 'group', 'methodOrigin', 'prompt', 'promptPrefix', 'standalonePrompt']),
+      violations,
+    );
+  }
+
+  // 9. 扫描 packages/core-engine/src/openInquiry.ts 的 KIND_LABELS
   scanNamedConst(
     join(REPO_ROOT, 'packages/core-engine/src/openInquiry.ts'),
     'packages/core-engine/src/openInquiry.ts',

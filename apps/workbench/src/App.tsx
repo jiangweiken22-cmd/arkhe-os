@@ -1,13 +1,27 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { Edition } from '@arkhe/shared-contracts';
+import type { CurrencyCode, UiLocale } from '@arkhe/i18n-locales';
 import { GuestJoinCard } from './InvitePanel';
 import { MobileSurveyCard } from './PartnerDistillPanel';
+import { RedactedShareView } from './RedactedShareView';
 import { Shell } from './Shell';
+import { WorkspaceAuthGate } from './WorkspaceAuthGate';
 import { useWorkbench } from './useWorkbench';
+import {
+  AppPrefsContext,
+  initClientPrefs,
+  saveEdition,
+  saveLocale,
+  type AppPrefsValue,
+} from './i18n';
+import { saveCurrency } from './format';
 
 type PublicHashRoute =
   | { kind: 'shell' }
   | { kind: 'join'; inviteToken: string }
-  | { kind: 'survey'; surveyToken: string };
+  | { kind: 'survey'; surveyToken: string }
+  | { kind: 'brief'; encodedBrief: string }
+  | { kind: 'share'; shareToken: string };
 
 function parsePublicHashRoute(): PublicHashRoute {
   const params = new URLSearchParams(location.hash.slice(1));
@@ -19,21 +33,69 @@ function parsePublicHashRoute(): PublicHashRoute {
   if (surveyToken && surveyToken.trim()) {
     return { kind: 'survey', surveyToken: surveyToken.trim() };
   }
+  const brief = params.get('brief');
+  if (brief && brief.trim()) {
+    return { kind: 'brief', encodedBrief: brief.trim() };
+  }
+  const share = params.get('share');
+  if (share && share.trim()) {
+    return { kind: 'share', shareToken: share.trim() };
+  }
   return { kind: 'shell' };
 }
 
 function WorkbenchShell() {
-  return <Shell wb={useWorkbench()} />;
+  const wb = useWorkbench();
+  if (wb.authRequired) {
+    return <WorkspaceAuthGate onAuthenticated={() => void wb.retryAfterAuth()} />;
+  }
+  return <Shell wb={wb} />;
 }
 
-/**
- * 对话式外壳入口：
- * - 普通入口直接渲染主工作台 Shell；
- * - 局域网受邀短链（#join= / #j=）直接打开来宾入房卡片，核销后自动进入对应房间；
- * - 3 分钟手机二选一问卷短链（#survey=）直接打开合伙人问卷卡片。
- */
 export function App() {
+  const initial = useMemo(() => initClientPrefs(), []);
+  const [locale, setLocaleState] = useState<UiLocale>(initial.locale);
+  const [edition, setEditionState] = useState<Edition>(initial.edition);
+  const [currency, setCurrencyState] = useState<CurrencyCode>(initial.currency);
   const [route, setRoute] = useState<PublicHashRoute>(parsePublicHashRoute);
+
+  const setLocale = useCallback((next: UiLocale) => {
+    setLocaleState(next);
+    saveLocale(next);
+  }, []);
+
+  const toggleLocale = useCallback(() => {
+    setLocaleState((prev) => {
+      const next: UiLocale = prev === 'zh-CN' ? 'en-US' : 'zh-CN';
+      saveLocale(next);
+      return next;
+    });
+  }, []);
+
+  const setEdition = useCallback((next: Edition) => {
+    setEditionState(next);
+    saveEdition(next);
+  }, []);
+
+  const setCurrency = useCallback((next: CurrencyCode) => {
+    setCurrencyState(next);
+    saveCurrency(next);
+  }, []);
+
+  const prefsValue = useMemo<AppPrefsValue>(
+    () => ({
+      locale,
+      isEn: locale === 'en-US',
+      setLocale,
+      toggleLocale,
+      edition,
+      setEdition,
+      currency,
+      setCurrency,
+      t: (zh: string, en: string) => (locale === 'en-US' ? en : zh),
+    }),
+    [locale, setLocale, toggleLocale, edition, setEdition, currency, setCurrency],
+  );
 
   useEffect(() => {
     const onHash = () => setRoute(parsePublicHashRoute());
@@ -41,8 +103,9 @@ export function App() {
     return () => removeEventListener('hashchange', onHash);
   }, []);
 
+  let content: JSX.Element;
   if (route.kind === 'join') {
-    return (
+    content = (
       <GuestJoinCard
         inviteToken={route.inviteToken}
         onJoined={({ sessionId }) => {
@@ -53,11 +116,15 @@ export function App() {
         }}
       />
     );
+  } else if (route.kind === 'survey') {
+    content = <MobileSurveyCard surveyToken={route.surveyToken} />;
+  } else if (route.kind === 'brief') {
+    content = <RedactedShareView encodedBrief={route.encodedBrief} />;
+  } else if (route.kind === 'share') {
+    content = <RedactedShareView shareToken={route.shareToken} />;
+  } else {
+    content = <WorkbenchShell />;
   }
 
-  if (route.kind === 'survey') {
-    return <MobileSurveyCard surveyToken={route.surveyToken} />;
-  }
-
-  return <WorkbenchShell />;
+  return <AppPrefsContext.Provider value={prefsValue}>{content}</AppPrefsContext.Provider>;
 }

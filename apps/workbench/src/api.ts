@@ -23,6 +23,7 @@ import type {
   PersonaCard,
   PersonaSample,
   PrivacyMode,
+  RoomChatMessage,
   RuntimeInfo,
   SeatId,
   SeatRebuttalRecord,
@@ -33,6 +34,7 @@ import type {
   StoredPersona,
   Verdict,
 } from '@arkhe/shared-contracts';
+import { getActiveLocale, getClientHour, getClientPrefHeaders, type ExtendedBusinessTemplateId } from './i18n';
 import type {
   ChatRoomReplyRecord,
   DecisionDimensionId,
@@ -74,15 +76,34 @@ export class ApiError extends Error {
 
 function token(): string {
   const t = sessionStorage.getItem(TOKEN_KEY) ?? sessionStorage.getItem('arkhe.participant.token');
-  if (!t) throw new ApiError(401, '没有访问令牌：请通过服务端启动时打开的地址进入');
+  if (!t) {
+    throw new ApiError(
+      401,
+      getActiveLocale() === 'en-US'
+        ? 'Workspace access code required to continue.'
+        : '需要工作区访问口令或本机链接才能继续',
+    );
+  }
   return t;
+}
+
+export function hasStoredAuthToken(): boolean {
+  try {
+    return Boolean(sessionStorage.getItem(TOKEN_KEY) || sessionStorage.getItem('arkhe.participant.token'));
+  } catch {
+    return false;
+  }
 }
 
 async function request<T>(path: string, body?: unknown, methodOverride?: 'GET' | 'POST' | 'PUT'): Promise<T> {
   const method = methodOverride ?? (body === undefined ? 'GET' : 'POST');
   const res = await fetch(path, {
     method,
-    headers: { 'x-arkhe-token': token(), ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+    headers: {
+      'x-arkhe-token': token(),
+      ...getClientPrefHeaders(),
+      ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+    },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   const data = await res.json().catch(() => null);
@@ -91,6 +112,80 @@ async function request<T>(path: string, body?: unknown, methodOverride?: 'GET' |
     throw new ApiError(res.status, message, data);
   }
   return data as T;
+}
+
+/** 远程工作区口令登录（若服务端支持 /api/auth/login 则兑换令牌，否则直接验证口令是否为访问令牌）。 */
+export async function authenticateWorkspace(passphrase: string): Promise<{ token: string }> {
+  const clean = passphrase.trim();
+  if (!clean) {
+    throw new ApiError(400, getActiveLocale() === 'en-US' ? 'Please enter the workspace passphrase' : '请输入工作区口令');
+  }
+  const loginRes = await fetch('/api/auth/login', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...getClientPrefHeaders() },
+    body: JSON.stringify({ passphrase: clean, locale: getActiveLocale(), clientHour: getClientHour() }),
+  }).catch(() => null);
+
+  if (loginRes && loginRes.ok) {
+    const data = (await loginRes.json().catch(() => null)) as { token?: string; accessToken?: string } | null;
+    const issued = data?.token ?? data?.accessToken;
+    if (issued) {
+      sessionStorage.setItem(TOKEN_KEY, issued);
+      return { token: issued };
+    }
+  }
+  if (loginRes && loginRes.status === 401) {
+    const data = (await loginRes.json().catch(() => null)) as { error?: string } | null;
+    throw new ApiError(
+      401,
+      data?.error || (getActiveLocale() === 'en-US' ? 'Incorrect passphrase' : '口令不对，请重新输入'),
+    );
+  }
+
+  // 兼容旧版或仅使用直连访问令牌的服务端：用输入值试探 GET /api/sessions
+  const probe = await fetch('/api/sessions', {
+    method: 'GET',
+    headers: { 'x-arkhe-token': clean, ...getClientPrefHeaders() },
+  });
+  if (probe.ok) {
+    sessionStorage.setItem(TOKEN_KEY, clean);
+    return { token: clean };
+  }
+  throw new ApiError(
+    401,
+    getActiveLocale() === 'en-US' ? 'Invalid passphrase or access code' : '口令或访问凭证无效，请核对后重试',
+  );
+}
+
+export async function createServerRedactedShare(
+  sessionId: string,
+  body: { hideAmounts: boolean; locale: Locale; currency: string },
+): Promise<{ shareUrl?: string; token?: string } | null> {
+  try {
+    return await request<{ shareUrl?: string; token?: string }>(`${session(sessionId)}/share`, body);
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchServerRedactedShare(shareToken: string): Promise<unknown | null> {
+  try {
+    const res = await fetch(`/api/shares/${encodeURIComponent(shareToken)}`, {
+      headers: { ...getClientPrefHeaders() },
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+export async function saveServerLedger(sessionId: string, ledger: unknown): Promise<void> {
+  try {
+    await request(`${session(sessionId)}/ledger`, { ledger }, 'PUT');
+  } catch {
+    /* 后端尚未开启 /ledger 持久化时静默退回 localStorage */
+  }
 }
 
 const session = (id: string) => `/api/sessions/${encodeURIComponent(id)}`;
@@ -112,14 +207,15 @@ export function createSession(body: {
   seatModels: Partial<Record<SeatId, SeatModelChoice>>;
   mode?: SessionMode;
   asyncGuide?: boolean;
+  clientHour?: number;
 }): Promise<{ id: string; state: SessionState; mode?: SessionMode; guide?: GuideTurn[]; runtimeInfo?: RuntimeInfo }> {
-  return request('/api/sessions', body);
+  return request('/api/sessions', { ...body, clientHour: body.clientHour ?? getClientHour() });
 }
 
 /** M1.9 开放式动态专家引导：提交回答、快捷选项或“直接开始” */
 export function sendGuideMessage(
   id: string,
-  body: { message: string },
+  body: { message: string; locale?: Locale; clientHour?: number },
 ): Promise<{
   turn: GuideTurn;
   guide: GuideTurn[];
@@ -129,7 +225,11 @@ export function sendGuideMessage(
   decisionMap?: SharedDecisionMap;
   runtimeInfo: RuntimeInfo;
 }> {
-  return request(session(id) + '/guide', body);
+  return request(session(id) + '/guide', {
+    ...body,
+    locale: body.locale ?? getActiveLocale(),
+    clientHour: body.clientHour ?? getClientHour(),
+  });
 }
 
 /** M1.9 推演中途插话：持久化并让下一轮席位正面回应 */
@@ -217,12 +317,30 @@ export async function getOrcadStatus(fallbackRuntime?: RuntimeInfo | null): Prom
   }
 }
 
-/** M2.2 群聊 @专家 实时点名发言 */
+/** M2.2/M3.3 群聊 @真人 / @顾问 实时点名发言（纯 @真人 时传 targetSeats: [] + targetHumanIds，绝不触发 AI 抢答） */
 export function mentionSeats(
   id: string,
-  body: { message: string; targetSeats?: SeatId[]; newEvidence?: string; author?: string },
-): Promise<{ userNote?: MidRunNote; replies: ChatRoomReplyRecord[]; failedSeats?: Array<{ seat: string; error: string }> }> {
-  return request(session(id) + '/mention', body);
+  body: {
+    message: string;
+    targetSeats?: SeatId[];
+    targetHumanIds?: string[];
+    newEvidence?: string;
+    author?: string;
+    locale?: Locale;
+    clientHour?: number;
+  },
+): Promise<{
+  userNote?: MidRunNote;
+  roomMessage?: RoomChatMessage;
+  mentionedHumans?: Array<{ id: string; displayName: string }>;
+  replies: ChatRoomReplyRecord[];
+  failedSeats?: Array<{ seat: string; error: string }>;
+}> {
+  return request(session(id) + '/mention', {
+    ...body,
+    locale: body.locale ?? getActiveLocale(),
+    clientHour: body.clientHour ?? getClientHour(),
+  });
 }
 
 /** M2.2 同步当前会话与待拍板门禁至本机 orcad 编排底座 */
@@ -267,12 +385,12 @@ export function setPrivacyMode(
   return request('/api/privacy/mode', { mode, ...(ollamaModel ? { ollamaModel } : {}) });
 }
 
-/** M3.2 切换 6 套白话生意顾问班子 */
+/** M3.2/M3.5 切换 7 套白话生意顾问班子 */
 export function applyBusinessTemplate(
   id: string,
-  templateId: BusinessTemplateId,
-): Promise<{ businessTemplateId: BusinessTemplateId; seats: SeatSpec[] }> {
-  return request(session(id) + '/template', { templateId });
+  templateId: BusinessTemplateId | ExtendedBusinessTemplateId,
+): Promise<{ businessTemplateId: BusinessTemplateId | ExtendedBusinessTemplateId; seats: SeatSpec[] }> {
+  return request(session(id) + '/template', { templateId, locale: getActiveLocale() });
 }
 
 /** M3.2 关闭本会话私密定心锦囊 */
@@ -448,6 +566,7 @@ export async function streamEvents(id: string, opts: EventStreamOptions): Promis
   const res = await fetch(session(id) + '/events', {
     headers: {
       'x-arkhe-token': token(),
+      ...getClientPrefHeaders(),
       accept: 'text/event-stream',
       ...(opts.lastEventId ? { 'last-event-id': String(opts.lastEventId) } : {}),
     },

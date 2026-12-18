@@ -7,11 +7,14 @@ import type {
   SeatId,
 } from '@arkhe/shared-contracts';
 
+import { getActiveLocale, getClientPrefHeaders } from './i18n';
+
 const TOKEN_KEY = 'arkhe.server.token';
+const PARTICIPANT_TOKEN_KEY = 'arkhe.participant.token';
 
 function readToken(): string {
   try {
-    return sessionStorage.getItem(TOKEN_KEY) ?? '';
+    return sessionStorage.getItem(TOKEN_KEY) ?? sessionStorage.getItem(PARTICIPANT_TOKEN_KEY) ?? '';
   } catch {
     return '';
   }
@@ -23,6 +26,7 @@ async function m34Fetch<T>(path: string, body?: unknown): Promise<T> {
     method: body === undefined ? 'GET' : 'POST',
     headers: {
       ...(token ? { 'x-arkhe-token': token } : {}),
+      ...getClientPrefHeaders(),
       ...(body === undefined ? {} : { 'content-type': 'application/json' }),
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -32,7 +36,9 @@ async function m34Fetch<T>(path: string, body?: unknown): Promise<T> {
     const msg =
       data && typeof data === 'object' && typeof (data as { error?: unknown }).error === 'string'
         ? (data as { error: string }).error
-        : `请求失败（状态码 ${res.status}）`;
+        : getActiveLocale() === 'en-US'
+          ? `Request failed (HTTP ${res.status})`
+          : `请求失败（状态码 ${res.status}）`;
     throw new Error(msg);
   }
   return data as T;

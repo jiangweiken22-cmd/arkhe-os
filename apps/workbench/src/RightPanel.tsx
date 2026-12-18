@@ -4,9 +4,9 @@ import {
   isCoreSeat,
   isGuestSeat,
   type AudienceDraft,
-  type BusinessTemplateId,
   type CashflowProjection,
   type CoreSeat,
+  type DataFeedAttachment,
   type DecisionMap as SharedDecisionMap,
   type ForkPremise,
   type ModelChannelBinding,
@@ -16,7 +16,12 @@ import {
   type SeatSpec,
   type SeatUtterance,
 } from '@arkhe/shared-contracts';
-import { BUSINESS_TEMPLATES, getAdvisorTagline } from '@arkhe/core-engine';
+import {
+  BILINGUAL_BUSINESS_TEMPLATES,
+  CURRENCIES,
+  type CurrencyCode,
+  type ExtendedBusinessTemplateId,
+} from '@arkhe/i18n-locales';
 import type { NoteEntry, ProcessItem, SeatEntry, Thread, VerdictItem } from './thread';
 import type {
   CalibrationHistoryPoint,
@@ -31,7 +36,8 @@ import type {
   MatchedFramework,
   ReferenceCase,
 } from './m18Types';
-import { getRsiStatus, iterateRsi } from './api';
+import { getRsiStatus, iterateRsi, saveServerLedger } from './api';
+import { fetchM34Calibration } from './m34Client';
 import {
   buildBmcNineGrid,
   computeLocalRsiStatus,
@@ -40,10 +46,10 @@ import {
   type BmcNineGridDiagnosis,
   type NormalizedRsiStatus,
 } from './bmcCanvas';
-import { applyWhatIfCashflow, computeCashflowSummary, formatAxisCny } from './cashflow';
+import { computeCashflowSummary } from './cashflow';
 import { buildClientDecisionMap } from './decisionMap';
-import { copy, regimeName, seatName } from './shellCopy';
-import { formatCny, formatMonthDay, formatMonthDayOf, formatSeconds } from './format';
+import { getCopy, regimeName, seatName } from './shellCopy';
+import { formatAxisMoney, formatMoney, formatMonthDay, formatMonthDayOf, formatSeconds } from './format';
 import { formatModelBadge } from './m19Helpers';
 import { toServerSeatModels } from './seatModels';
 import { ChevronLeftIcon, CloseIcon } from './icons';
@@ -52,7 +58,14 @@ import { ChallengePanel } from './ChallengePanel';
 import { DecisionMapTab } from './DecisionMapTab';
 import { NotesTab } from './NotesTab';
 import { ThinkingToolsPanel } from './ThinkingToolsPanel';
-import { buildLinkedCashflow, createInitialLedgerState, type SingleLedgerState } from './thinkingTools';
+import {
+  buildLinkedCashflow,
+  createInitialLedgerState,
+  loadSessionLedger,
+  saveSessionLedger,
+  type SingleLedgerState,
+} from './thinkingTools';
+import { plainAdvisorTagline, useAppPrefs } from './i18n';
 
 export type RightPanelTab = 'tools' | 'seats' | 'map' | 'notes' | 'ledger' | 'audience' | 'audit';
 
@@ -62,7 +75,6 @@ export interface SeatDetailView {
   latencyMs: number | null;
   tokens: number | null;
   degradedFrom: string | null;
-  /** 这个席位被打回重写的各次原因原文（保留技术原文供审计），按先后顺序 */
   rejects: string[][];
 }
 
@@ -71,7 +83,7 @@ export interface RightPanelProps {
   overlay: boolean;
   activeTab: RightPanelTab;
   onTabChange(tab: RightPanelTab): void;
-  mapSubView?: 'mindmap' | 'canvas';
+  mapSubView?: 'mindmap' | 'canvas' | 'compare';
   mapSubViewTick?: number;
   onClose(): void;
   detail: SeatDetailView | null;
@@ -83,11 +95,13 @@ export interface RightPanelProps {
   bindings: readonly ModelChannelBinding[];
   thread: Thread | null;
   snapshot?: ExtendedSessionSnapshot | null;
+  sessionFiles?: readonly DataFeedAttachment[];
   idea?: string;
   thinkingNote?: string;
   onThinkingNoteChange?(next: string): void;
   onExcerpt?(label: string, text: string): void;
   onFork?(premise: ForkPremise): void;
+  onSelectBranch?(sessionId: string): void;
   onSupplement?(promptText: string): void;
   localKnowledge?: {
     frameworks?: MatchedFramework[];
@@ -108,16 +122,16 @@ export interface RightPanelProps {
   audienceDraft?: AudienceDraft | null;
   calibrationOverride?: { k: number; n: number } | null;
   calibrationHistory?: readonly CalibrationHistoryPoint[];
-  /** 开跑前班子配置或校准入口 */
   seatsConfigSlot?: ReactNode;
-  /** 合伙人分身三源提炼与 1v1 谈判练手入口 */
   partnerDistillSlot?: ReactNode;
+  partnerAutoOpenTick?: number;
+  onOpenNegotiationPractice?(): void;
   audienceFooterSlot?: ReactNode;
-  onApplyBusinessTemplate?(templateId: BusinessTemplateId): Promise<boolean>;
+  onApplyBusinessTemplate?(templateId: ExtendedBusinessTemplateId): Promise<boolean>;
   savingSeats?: boolean;
 }
 
-const TAB_LABELS: Record<RightPanelTab, string> = {
+const TAB_LABELS_ZH: Record<RightPanelTab, string> = {
   tools: '帮我想',
   seats: '在场班子',
   map: '脑图与九宫格',
@@ -127,7 +141,17 @@ const TAB_LABELS: Record<RightPanelTab, string> = {
   audit: '背后依据',
 };
 
-const INTENT_LABELS: Record<PurchaseIntent, string> = {
+const TAB_LABELS_EN: Record<RightPanelTab, string> = {
+  tools: 'Tools',
+  seats: 'Advisors',
+  map: 'Map & Grid',
+  notes: 'Notes',
+  ledger: 'Cashflow',
+  audience: 'Buyer Test',
+  audit: 'Details',
+};
+
+const INTENT_LABELS_ZH: Record<PurchaseIntent, string> = {
   certain: '肯定买',
   probable: '大概率买',
   maybe: '看情况',
@@ -135,16 +159,36 @@ const INTENT_LABELS: Record<PurchaseIntent, string> = {
   never: '不会买',
 };
 
-const DEEP_DIVE_GROUP_LABELS = {
+const INTENT_LABELS_EN: Record<PurchaseIntent, string> = {
+  certain: 'Will buy',
+  probable: 'Likely',
+  maybe: 'Maybe',
+  unlikely: 'Unlikely',
+  never: 'No',
+};
+
+const DEEP_DIVE_GROUP_LABELS_ZH = {
   oppose: '最反对',
   hesitant: '犹豫中',
   instant_buy: '秒买',
 } as const;
 
-const CREDIBILITY_LABELS = {
+const DEEP_DIVE_GROUP_LABELS_EN = {
+  oppose: 'Strongest pushback',
+  hesitant: 'On the fence',
+  instant_buy: 'Ready to buy',
+} as const;
+
+const CREDIBILITY_LABELS_ZH = {
   high: '高可信',
   medium: '中可信',
   low: '低可信',
+} as const;
+
+const CREDIBILITY_LABELS_EN = {
+  high: 'High trust',
+  medium: 'Medium',
+  low: 'Low',
 } as const;
 
 export function getAvailableTabs(
@@ -183,11 +227,13 @@ export function RightPanel({
   bindings,
   thread,
   snapshot = null,
+  sessionFiles = [],
   idea = '',
   thinkingNote = '',
   onThinkingNoteChange,
   onExcerpt,
   onFork,
+  onSelectBranch,
   onSupplement,
   localKnowledge = null,
   humanOpinions = [],
@@ -201,28 +247,97 @@ export function RightPanel({
   calibrationHistory = [],
   seatsConfigSlot,
   partnerDistillSlot,
+  partnerAutoOpenTick = 0,
+  onOpenNegotiationPractice,
   audienceFooterSlot,
   onApplyBusinessTemplate,
   savingSeats = false,
 }: RightPanelProps) {
+  const { locale, isEn, currency, setCurrency, t } = useAppPrefs();
+  const c = getCopy(locale);
+  const tabLabels = isEn ? TAB_LABELS_EN : TAB_LABELS_ZH;
+
   const verdict = thread?.items.find((i): i is VerdictItem => i.kind === 'verdict') ?? null;
   const process = thread?.items.find((i): i is ProcessItem => i.kind === 'process') ?? null;
-  const [ledgerState, setLedgerState] = useState<SingleLedgerState>(() =>
-    createInitialLedgerState({
+  const [crossProjectSafetyPct, setCrossProjectSafetyPct] = useState<number | null>(null);
+  const [localPartnerTick, setLocalPartnerTick] = useState(0);
+
+  useEffect(() => {
+    let alive = true;
+    void fetchM34Calibration()
+      .then((res) => {
+        if (!alive) return;
+        if (res && typeof res.recommendedSafetyMarginPct === 'number') {
+          setCrossProjectSafetyPct(res.recommendedSafetyMarginPct);
+        }
+      })
+      .catch(() => {
+        // Offline or server not ready; keep default
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const filePrefillKey = useMemo(
+    () => sessionFiles.map((f) => `${f.id}:${f.byteSize}`).join('|'),
+    [sessionFiles],
+  );
+
+  const [ledgerState, setLedgerState] = useState<SingleLedgerState>(() => {
+    const saved = snapshot?.id ? loadSessionLedger(snapshot.id) : null;
+    if (saved) return saved;
+    return createInitialLedgerState({
+      idea: idea || snapshot?.idea || '',
       stopLossCny: snapshot?.stopLossCny,
       cashflow: verdict?.order.cashflow ?? null,
       calibrationK: calibrationOverride?.k ?? null,
-    }),
-  );
+      calibrationSafetyMarginPct: crossProjectSafetyPct,
+      files: sessionFiles,
+      locale,
+    });
+  });
+
   useEffect(() => {
+    const saved = snapshot?.id ? loadSessionLedger(snapshot.id) : null;
+    if (saved) {
+      if (crossProjectSafetyPct != null && saved.optimismMarginPct === 15) {
+        setLedgerState({ ...saved, optimismMarginPct: crossProjectSafetyPct });
+      } else {
+        setLedgerState(saved);
+      }
+      return;
+    }
     setLedgerState(
       createInitialLedgerState({
+        idea: idea || snapshot?.idea || '',
         stopLossCny: snapshot?.stopLossCny,
         cashflow: verdict?.order.cashflow ?? null,
         calibrationK: calibrationOverride?.k ?? null,
+        calibrationSafetyMarginPct: crossProjectSafetyPct,
+        files: sessionFiles,
+        locale,
       }),
     );
-  }, [snapshot?.id, snapshot?.stopLossCny, calibrationOverride?.k]);
+  }, [snapshot?.id, snapshot?.stopLossCny, calibrationOverride?.k, crossProjectSafetyPct, filePrefillKey]);
+
+  const handleLedgerChange = (updater: (prev: SingleLedgerState) => SingleLedgerState) => {
+    setLedgerState((prev) => {
+      const next = updater(prev);
+      if (snapshot?.id) {
+        saveSessionLedger(snapshot.id, next);
+        void saveServerLedger(snapshot.id, next as unknown as Record<string, unknown>);
+      }
+      return next;
+    });
+  };
+
+  const handleOpenNegotiationPractice = () => {
+    onTabChange('seats');
+    setLocalPartnerTick((n) => n + 1);
+    onOpenNegotiationPractice?.();
+  };
+
   const rawAudience = (thread?.audience ?? verdict?.order.audience ?? null) as ExtendedAudiencePanelSummary | null;
   const audience: ExtendedAudiencePanelSummary | null =
     rawAudience && calibrationOverride
@@ -232,7 +347,10 @@ export function RightPanel({
             ...rawAudience.willingness,
             k: calibrationOverride.k,
             calibrationN: calibrationOverride.n,
-            calibratedLabel: `已用真实数据校准 ${calibrationOverride.n} 次`,
+            calibratedLabel: t(
+              `已用真实数据校准 ${calibrationOverride.n} 次`,
+              `Calibrated with real tests (${calibrationOverride.n}×)`,
+            ),
           },
         }
       : rawAudience;
@@ -272,7 +390,7 @@ export function RightPanel({
   };
 
   const seatSpec = detail ? seats.find((s) => s.id === detail.utterance.seat) : undefined;
-  const detailTitle = detail ? seatName(detail.utterance.seat, seats) : '';
+  const detailTitle = detail ? seatName(detail.utterance.seat, seats, locale) : '';
 
   const mapData =
     effectiveTab === 'map'
@@ -288,7 +406,7 @@ export function RightPanel({
   return (
     <aside
       className={`drawer right-panel${open ? '' : ' closed'}${overlay ? ' is-overlay' : ''}`}
-      aria-label="上下文面板"
+      aria-label={t('上下文面板', 'Side panel')}
       aria-hidden={!open}
     >
       <div className="d-grab" />
@@ -298,18 +416,18 @@ export function RightPanel({
             className="rp-back"
             type="button"
             onClick={onBackFromDetail}
-            aria-label="返回页签"
+            aria-label={t('返回页签', 'Back to tabs')}
           >
             <ChevronLeftIcon />
-            <span>返回</span>
+            <span>{t('返回', 'Back')}</span>
           </button>
           <span className="t">{detailTitle}</span>
-          <button className="icon-btn" type="button" aria-label={copy.drawer.close} onClick={onClose}>
+          <button className="icon-btn" type="button" aria-label={c.drawer.close} onClick={onClose}>
             <CloseIcon />
           </button>
         </div>
       ) : (
-        <div className="rp-tabs" role="tablist" aria-label="右侧面板页签">
+        <div className="rp-tabs" role="tablist" aria-label={t('右侧面板页签', 'Panel tabs')}>
           <div className="rp-tab-list">
             {tabs.map((tab) => {
               const selected = tab === effectiveTab;
@@ -324,13 +442,19 @@ export function RightPanel({
                   className={`rp-tab${selected ? ' on' : ''}`}
                   onClick={() => onTabChange(tab)}
                 >
-                  <span>{TAB_LABELS[tab]}</span>
+                  <span>{tabLabels[tab]}</span>
                   {badge !== null && badge > 0 && <span className="rp-tab-cnt num">{badge}</span>}
                 </button>
               );
             })}
           </div>
-          <button className="icon-btn" type="button" aria-label="收起右侧栏（⌘.）" title="收起右侧栏（⌘.）" onClick={onClose}>
+          <button
+            className="icon-btn"
+            type="button"
+            aria-label={t('收起右侧栏（⌘.）', 'Close panel (⌘.)')}
+            title={t('收起右侧栏（⌘.）', 'Close panel (⌘.)')}
+            onClick={onClose}
+          >
             <CloseIcon />
           </button>
         </div>
@@ -351,9 +475,10 @@ export function RightPanel({
             idea={idea || snapshot?.idea || ''}
             kind={snapshot?.guide?.at(-1)?.kind ?? null}
             ledger={ledgerState}
-            onLedgerChange={setLedgerState}
+            onLedgerChange={handleLedgerChange}
             baseCashflow={cashflow}
             onOpenBmcCanvas={() => onTabChange('map')}
+            onOpenNegotiationPractice={handleOpenNegotiationPractice}
           />
         ) : effectiveTab === 'seats' ? (
           <SeatsTab
@@ -363,13 +488,14 @@ export function RightPanel({
             bindings={bindings}
             isOfflineReplay={isOfflineReplay}
             isOpenInquiry={snapshot?.mode === 'open_inquiry'}
-            activeTemplateId={snapshot?.businessTemplateId}
+            activeTemplateId={snapshot?.businessTemplateId as ExtendedBusinessTemplateId | undefined}
             canSwitchTemplate={!process && Boolean(onApplyBusinessTemplate)}
             savingTemplate={savingSeats}
             onApplyBusinessTemplate={onApplyBusinessTemplate}
             onOpenSeat={onOpenSeat}
             configSlot={seatsConfigSlot}
             partnerDistillSlot={partnerDistillSlot}
+            partnerAutoOpenTick={partnerAutoOpenTick + localPartnerTick}
           />
         ) : effectiveTab === 'map' && mapData ? (
           <DecisionMapTab
@@ -382,6 +508,7 @@ export function RightPanel({
             humanOpinions={humanOpinions}
             onOpenSeat={onOpenSeat}
             onFork={onFork}
+            onSelectBranch={onSelectBranch}
             onSupplement={onSupplement}
             onExcerpt={onExcerpt}
             onAddHumanOpinion={onAddHumanOpinion ?? (async () => false)}
@@ -403,9 +530,11 @@ export function RightPanel({
             cashflow={buildLinkedCashflow(ledgerState, cashflow)}
             revDelta={ledgerState.revenueDeltaPct}
             costDelta={ledgerState.costDeltaPct}
-            onRevDeltaChange={(v) => setLedgerState((prev) => ({ ...prev, revenueDeltaPct: v }))}
-            onCostDeltaChange={(v) => setLedgerState((prev) => ({ ...prev, costDeltaPct: v }))}
-            onResetDeltas={() => setLedgerState((prev) => ({ ...prev, revenueDeltaPct: 0, costDeltaPct: 0 }))}
+            currency={currency}
+            onCurrencyChange={setCurrency}
+            onRevDeltaChange={(v) => handleLedgerChange((prev) => ({ ...prev, revenueDeltaPct: v }))}
+            onCostDeltaChange={(v) => handleLedgerChange((prev) => ({ ...prev, costDeltaPct: v }))}
+            onResetDeltas={() => handleLedgerChange((prev) => ({ ...prev, revenueDeltaPct: 0, costDeltaPct: 0 }))}
           />
         ) : effectiveTab === 'audience' && audience ? (
           <AudienceTab
@@ -429,9 +558,14 @@ export function RightPanel({
         ) : effectiveTab === 'audit' ? (
           <div className="rp-preverdict-audit" data-audit-detail="true">
             <div className="rp-notice">
-              <span className="rp-notice-strong">讨论前质量自检</span>
+              <span className="rp-notice-strong">{t('讨论前质量自检', 'Pre-discussion quality check')}</span>
               <span className="rp-notice-sep">·</span>
-              <span>顾问团正式出结论后，这里会自动补全每位顾问在什么情况下会改口，以及他们的依据</span>
+              <span>
+                {t(
+                  '顾问团正式出结论后，这里会自动补全每位顾问在什么情况下会改口，以及他们的依据',
+                  'Once advisors reach a verdict, flip conditions and full sources appear here.',
+                )}
+              </span>
             </div>
             <RsiAuditPanel snapshot={snapshot} thread={thread} bmc={bmc} />
           </div>
@@ -456,19 +590,21 @@ function SeatDetailContent({
   challenging: boolean;
   onChallenge?(utterance: SeatUtterance<SeatId>, question: string, newEvidence: string): Promise<ChallengeRecord | null>;
 }) {
+  const { locale, t } = useAppPrefs();
+  const c = getCopy(locale);
   const u = view.utterance;
   const extPersona = seatSpec?.persona as ExtendedPersonaCard | undefined;
   return (
     <>
       <div className="row">
         {u.veto ? (
-          <span className="stance s-veto">{copy.process.veto}</span>
+          <span className="stance s-veto">{c.process.veto}</span>
         ) : (
-          <span className={`stance s-${u.stance}`}>{copy.process.stance[u.stance]}</span>
+          <span className={`stance s-${u.stance}`}>{c.process.stance[u.stance]}</span>
         )}
-        <span className="meta">{copy.drawer.round(u.round, u.attempt + 1)}</span>
+        <span className="meta">{c.drawer.round(u.round, u.attempt + 1)}</span>
         {extPersona?.simulatedDisclaimer && (
-          <span className="rp-disclaimer-tag">风格模拟，非本人观点</span>
+          <span className="rp-disclaimer-tag">{t('风格模拟，非本人观点', 'Style simulation, not the real person')}</span>
         )}
         {extPersona?.fidelityPct !== undefined && (
           <span
@@ -476,14 +612,20 @@ function SeatDetailContent({
               extPersona.lowFidelityWarning || extPersona.fidelityPct < 70 ? ' low' : ''
             }`}
           >
-            与本人一致率 {extPersona.fidelityPct}%
-            {extPersona.lowFidelityWarning || extPersona.fidelityPct < 70 ? '（<70% 仅供参考）' : ''}
+            {t(`与本人一致率 ${extPersona.fidelityPct}%`, `Match rate ${extPersona.fidelityPct}%`)}
+            {extPersona.lowFidelityWarning || extPersona.fidelityPct < 70
+              ? t('（<70% 仅供参考）', ' (<70%, reference only)')
+              : ''}
           </span>
         )}
       </div>
       {(extPersona?.lowFidelityWarning || (extPersona?.fidelityPct !== undefined && extPersona.fidelityPct < 70)) && (
         <div className="rp-fidelity-warn">
-          {extPersona.disclaimer ?? `与本人一致率 ${extPersona.fidelityPct}%（<70%），仅供参考，仅限无否决权列席`}
+          {extPersona.disclaimer ??
+            t(
+              `与本人一致率 ${extPersona.fidelityPct}%（<70%），仅供参考，仅限无否决权列席`,
+              `Match rate ${extPersona.fidelityPct}% (<70%): advisory reference only, no block power.`,
+            )}
         </div>
       )}
       <p className="claimfull">
@@ -491,7 +633,7 @@ function SeatDetailContent({
       </p>
       {u.veto && (
         <>
-          <h3 className="h">{copy.drawer.vetoReason}</h3>
+          <h3 className="h">{c.drawer.vetoReason}</h3>
           <div className="flipbox">
             <RichText text={u.veto.reason} />
           </div>
@@ -499,7 +641,7 @@ function SeatDetailContent({
       )}
       {u.evidence.length > 0 && (
         <>
-          <h3 className="h">{copy.drawer.evidence}</h3>
+          <h3 className="h">{c.drawer.evidence}</h3>
           <ol>
             {u.evidence.map((e, i) => (
               <li key={i}>
@@ -511,7 +653,7 @@ function SeatDetailContent({
       )}
       {u.flipCondition && (
         <>
-          <h3 className="h">{copy.drawer.flip}</h3>
+          <h3 className="h">{c.drawer.flip}</h3>
           <div className="flipbox">
             <RichText text={u.flipCondition} />
           </div>
@@ -530,29 +672,32 @@ function SeatDetailContent({
         </div>
       )}
 
-      <dl className="kv">
-        <dt>{copy.drawer.model}</dt>
-        <dd>{u.model}</dd>
-        <dt>{copy.drawer.channel}</dt>
-        <dd>{u.channel}</dd>
-        <dt>{copy.drawer.latency}</dt>
-        <dd className="num">
-          {view.latencyMs !== null ? formatSeconds(view.latencyMs) : '—'}
-          {view.tokens !== null ? ` · ${copy.drawer.tokens(view.tokens)}` : ''}
-        </dd>
-        {view.degradedFrom && (
-          <>
-            <dt>{copy.drawer.degraded}</dt>
-            <dd>{copy.drawer.degradedNote(view.degradedFrom, u.channel)}</dd>
-          </>
-        )}
-        {view.rejects.map((reasons, i) => (
-          <Row key={i} label={copy.drawer.note}>
-            {copy.drawer.gateNote(i + 1, reasons.join('；'))}
-          </Row>
-        ))}
-        {u.veto && <Row label={copy.drawer.ruleIds}>{u.veto.ruleIds.join('、')}</Row>}
-      </dl>
+      <details className="rp-tech-details" data-audit-detail="true">
+        <summary>{t('查看背后依据', 'Technical details')}</summary>
+        <dl className="kv">
+          <dt>{c.drawer.model}</dt>
+          <dd>{u.model}</dd>
+          <dt>{c.drawer.channel}</dt>
+          <dd>{u.channel}</dd>
+          <dt>{c.drawer.latency}</dt>
+          <dd className="num">
+            {view.latencyMs !== null ? formatSeconds(view.latencyMs, locale) : '—'}
+            {view.tokens !== null ? ` · ${c.drawer.tokens(view.tokens)}` : ''}
+          </dd>
+          {view.degradedFrom && (
+            <>
+              <dt>{c.drawer.degraded}</dt>
+              <dd>{c.drawer.degradedNote(view.degradedFrom, u.channel)}</dd>
+            </>
+          )}
+          {view.rejects.map((reasons, i) => (
+            <Row key={i} label={c.drawer.note}>
+              {c.drawer.gateNote(i + 1, reasons.join('；'))}
+            </Row>
+          ))}
+          {u.veto && <Row label={c.drawer.ruleIds}>{u.veto.ruleIds.join('、')}</Row>}
+        </dl>
+      </details>
     </>
   );
 }
@@ -580,6 +725,7 @@ function SeatsTab({
   onOpenSeat,
   configSlot,
   partnerDistillSlot,
+  partnerAutoOpenTick = 0,
 }: {
   process: ProcessItem | null;
   verdict: VerdictItem | null;
@@ -587,16 +733,24 @@ function SeatsTab({
   bindings: readonly ModelChannelBinding[];
   isOfflineReplay?: boolean;
   isOpenInquiry?: boolean;
-  activeTemplateId?: BusinessTemplateId;
+  activeTemplateId?: ExtendedBusinessTemplateId;
   canSwitchTemplate?: boolean;
   savingTemplate?: boolean;
-  onApplyBusinessTemplate?(templateId: BusinessTemplateId): Promise<boolean>;
+  onApplyBusinessTemplate?(templateId: ExtendedBusinessTemplateId): Promise<boolean>;
   onOpenSeat(utteranceId: string): void;
   configSlot?: ReactNode;
   partnerDistillSlot?: ReactNode;
+  partnerAutoOpenTick?: number;
 }) {
+  const { locale, t } = useAppPrefs();
+  const c = getCopy(locale);
   const [tplOpen, setTplOpen] = useState(false);
   const [partnerOpen, setPartnerOpen] = useState(false);
+
+  useEffect(() => {
+    if (partnerAutoOpenTick > 0) setPartnerOpen(true);
+  }, [partnerAutoOpenTick]);
+
   const partnerSection = partnerDistillSlot ? (
     <div className="rp-partner-section">
       <button
@@ -605,11 +759,16 @@ function SeatsTab({
         aria-expanded={partnerOpen}
         onClick={() => setPartnerOpen((v) => !v)}
       >
-        <span>{partnerOpen ? '收起合伙人分身与谈判练手' : '建合伙人分身 / 提前练谈判 →'}</span>
+        <span>
+          {partnerOpen
+            ? t('收起合伙人分身与谈判练手', 'Hide partner twin & practice')
+            : t('建合伙人分身 / 提前练谈判 →', 'Build partner twin / practice negotiation →')}
+        </span>
       </button>
       {partnerOpen && <div className="rp-partner-body">{partnerDistillSlot}</div>}
     </div>
   ) : null;
+
   if (!process && configSlot && !isOpenInquiry) {
     return (
       <>
@@ -633,8 +792,8 @@ function SeatsTab({
 
   const channelModelBySeat = new Map<SeatId, string>();
   if (verdict) {
-    for (const c of verdict.audit.channels) {
-      channelModelBySeat.set(c.seat, c.model);
+    for (const ch of verdict.audit.channels) {
+      channelModelBySeat.set(ch.seat, ch.model);
     }
   }
   const serverModels = toServerSeatModels(bindings);
@@ -650,9 +809,10 @@ function SeatsTab({
     if (isGuestSeat(id) && !guestIds.includes(id)) guestIds.push(id);
   }
 
-  const activeCoreSeats: CoreSeat[] = isOpenInquiry && seats.length > 0
-    ? seats.filter((s): s is SeatSpec & { id: CoreSeat } => isCoreSeat(s.id)).map((s) => s.id)
-    : [...CORE_SEATS];
+  const activeCoreSeats: CoreSeat[] =
+    isOpenInquiry && seats.length > 0
+      ? seats.filter((s): s is SeatSpec & { id: CoreSeat } => isCoreSeat(s.id)).map((s) => s.id)
+      : [...CORE_SEATS];
 
   const resolveModel = (id: SeatId): string => {
     const row = latestRow.get(id);
@@ -679,20 +839,20 @@ function SeatsTab({
 
     const tag = u ? (
       u.veto ? (
-        <span className="stance s-veto">{copy.process.veto}</span>
+        <span className="stance s-veto">{c.process.veto}</span>
       ) : (
-        <span className={`stance s-${u.stance}`}>{copy.process.stance[u.stance]}</span>
+        <span className={`stance s-${u.stance}`}>{c.process.stance[u.stance]}</span>
       )
     ) : speaking ? (
-      <span className="dots" aria-label={copy.process.speaking}>
+      <span className="dots" aria-label={c.process.speaking}>
         <i />
         <i />
         <i />
       </span>
     ) : row?.status === 'waiting' ? (
-      <span className="stance s-none">{copy.process.waiting}</span>
+      <span className="stance s-none">{c.process.waiting}</span>
     ) : row?.status === 'absent' ? (
-      <span className="stance s-none">缺席</span>
+      <span className="stance s-none">{t('缺席', 'Away')}</span>
     ) : (
       <span className="stance s-none">—</span>
     );
@@ -700,10 +860,10 @@ function SeatsTab({
     const content = (
       <>
         <span className="rp-seat-name">
-          <span className="rp-seat-title">{seatName(id, seats)}</span>
+          <span className="rp-seat-title">{seatName(id, seats, locale)}</span>
           {rewrites > 0 && (
-            <span className="rp-rewrite-tag" title={`曾被要求重写 ${rewrites} 次`}>
-              重写×{rewrites}
+            <span className="rp-rewrite-tag" title={t(`曾被要求重写 ${rewrites} 次`, `Revised ${rewrites}×`)}>
+              {t(`重写×${rewrites}`, `Rev×${rewrites}`)}
             </span>
           )}
         </span>
@@ -714,7 +874,7 @@ function SeatsTab({
       </>
     );
 
-    const tagline = getAdvisorTagline(id);
+    const tagline = plainAdvisorTagline(id, locale);
     return (
       <div key={id} className="rp-seat-wrap" title={tagline}>
         {u ? (
@@ -722,54 +882,63 @@ function SeatsTab({
             {content}
           </button>
         ) : (
-          <div className="rp-seat-row" title={tagline}>{content}</div>
+          <div className="rp-seat-row" title={tagline}>
+            {content}
+          </div>
         )}
         <div className="rp-seat-sub">{tagline}</div>
         {(extPersona?.simulatedDisclaimer || extPersona?.fidelityPct !== undefined) && (
           <div className="rp-seat-sub">
-            {extPersona?.simulatedDisclaimer && <span>风格模拟，非本人观点</span>}
+            {extPersona?.simulatedDisclaimer && <span>{t('风格模拟，非本人观点', 'Style simulation, not real person')}</span>}
             {extPersona?.fidelityPct !== undefined && (
-              <span className="rp-fidelity-tag num">与本人一致率 {extPersona.fidelityPct}%</span>
+              <span className="rp-fidelity-tag num">
+                {t(`与本人一致率 ${extPersona.fidelityPct}%`, `Match ${extPersona.fidelityPct}%`)}
+              </span>
             )}
           </div>
         )}
-        {spec?.focus && <div className="rp-seat-sub">本场关注：{spec.focus}</div>}
+        {spec?.focus && (
+          <div className="rp-seat-sub">
+            {t('本场关注：', 'Focus: ')}
+            {spec.focus}
+          </div>
+        )}
       </div>
     );
   };
 
-  const activeTpl = BUSINESS_TEMPLATES.find((t) => t.id === activeTemplateId) ?? BUSINESS_TEMPLATES[0];
+  const activeTpl =
+    BILINGUAL_BUSINESS_TEMPLATES.find((tpl) => tpl.id === activeTemplateId) ?? BILINGUAL_BUSINESS_TEMPLATES[0];
 
   return (
     <div className="rp-seats">
       <div className="rp-tpl-bar">
         <div className="rp-tpl-head">
-          <span>当前配的班子：{activeTpl.label}</span>
+          <span>
+            {t('当前配的班子：', 'Advisor setup: ')}
+            {activeTpl.label[locale]}
+          </span>
           {canSwitchTemplate && (
-            <button
-              type="button"
-              className="rp-link-btn"
-              onClick={() => setTplOpen((v) => !v)}
-            >
-              {tplOpen ? '收起' : '班子不对口？换一套 →'}
+            <button type="button" className="rp-link-btn" onClick={() => setTplOpen((v) => !v)}>
+              {tplOpen ? t('收起', 'Hide') : t('班子不对口？换一套 →', 'Switch setup →')}
             </button>
           )}
         </div>
         {tplOpen && canSwitchTemplate && onApplyBusinessTemplate && (
           <div className="rp-tpl-grid">
-            {BUSINESS_TEMPLATES.map((tpl) => (
+            {BILINGUAL_BUSINESS_TEMPLATES.map((tpl) => (
               <button
                 key={tpl.id}
                 type="button"
                 className={`capsule-btn${tpl.id === activeTpl.id ? ' on' : ''}`}
                 disabled={savingTemplate}
-                title={tpl.summary}
+                title={tpl.summary[locale]}
                 onClick={() => {
                   void onApplyBusinessTemplate(tpl.id);
                   setTplOpen(false);
                 }}
               >
-                {tpl.label}
+                {tpl.label[locale]}
               </button>
             ))}
           </div>
@@ -778,17 +947,24 @@ function SeatsTab({
 
       {isOpenInquiry && (
         <div className="rp-notice">
-          <span className="rp-notice-strong">按你的事自动配的班子</span>
+          <span className="rp-notice-strong">{t('按你的事自动配的班子', 'Matched to your topic')}</span>
           <span className="rp-notice-sep">·</span>
-          <span>已挑出 {activeCoreSeats.length} 位主顾问 + {guestIds.length} 位特邀顾问</span>
+          <span>
+            {t(
+              `已挑出 ${activeCoreSeats.length} 位主顾问 + ${guestIds.length} 位特邀顾问`,
+              `${activeCoreSeats.length} core + ${guestIds.length} guest advisors`,
+            )}
+          </span>
         </div>
       )}
-      <div className="rp-group-title">在场顾问（{activeCoreSeats.length}）</div>
+      <div className="rp-group-title">{t(`在场顾问（${activeCoreSeats.length}）`, `Core advisors (${activeCoreSeats.length})`)}</div>
       <div className="rp-seat-list">{activeCoreSeats.map((id) => renderSeatRow(id))}</div>
 
       {guestIds.length > 0 && (
         <>
-          <div className="rp-group-title rp-group-guest">特邀顾问（{guestIds.length}）</div>
+          <div className="rp-group-title rp-group-guest">
+            {t(`特邀顾问（${guestIds.length}）`, `Guest advisors (${guestIds.length})`)}
+          </div>
           <div className="rp-seat-list">{guestIds.map((id) => renderSeatRow(id))}</div>
         </>
       )}
@@ -808,6 +984,8 @@ function LedgerTab({
   cashflow,
   revDelta,
   costDelta,
+  currency,
+  onCurrencyChange,
   onRevDeltaChange,
   onCostDeltaChange,
   onResetDeltas,
@@ -815,10 +993,14 @@ function LedgerTab({
   cashflow: CashflowProjection;
   revDelta: number;
   costDelta: number;
+  currency: CurrencyCode;
+  onCurrencyChange(c: CurrencyCode): void;
   onRevDeltaChange(v: number): void;
   onCostDeltaChange(v: number): void;
   onResetDeltas(): void;
 }) {
+  const { locale, t } = useAppPrefs();
+  const money = (v: number) => formatMoney(v, currency, locale);
   const isModified = revDelta !== 0 || costDelta !== 0;
   const s = computeCashflowSummary(cashflow);
 
@@ -862,23 +1044,33 @@ function LedgerTab({
 
   return (
     <div className="rp-ledger">
-      {/* M1.8 What-If 财务假设滑块沙盘 */}
+      <div className="tt-currency-bar">
+        <span className="meta">{t('显示币种', 'Currency')}</span>
+        <div className="tt-currency-pills" role="group" aria-label={t('切换账本币种', 'Switch currency')}>
+          {CURRENCIES.map((cur) => (
+            <button
+              key={cur.code}
+              type="button"
+              className={`tt-cur-pill${currency === cur.code ? ' on' : ''}`}
+              onClick={() => onCurrencyChange(cur.code)}
+            >
+              {cur.symbol} {cur.code}
+            </button>
+          ))}
+        </div>
+      </div>
+
       <div className="rp-sandbox">
         <div className="rp-sandbox-head">
-          <span className="h">假设沙盘 · 拨一拨看账本抗压度</span>
-          <button
-            type="button"
-            className="rp-link-btn"
-            disabled={!isModified}
-            onClick={onResetDeltas}
-          >
-            恢复默认
+          <span className="h">{t('假设沙盘 · 拨一拨看账本抗压度', 'Stress-test your numbers')}</span>
+          <button type="button" className="rp-link-btn" disabled={!isModified} onClick={onResetDeltas}>
+            {t('恢复默认', 'Reset')}
           </button>
         </div>
 
         <label className="rp-slider-row">
           <div className="rp-slider-top">
-            <span>如果实际收入变化</span>
+            <span>{t('如果实际收入变化', 'If actual revenue changes')}</span>
             <span className={`num rp-slider-val${revDelta < 0 ? ' neg' : revDelta > 0 ? ' pos' : ''}`}>
               {fmtSignedPct(revDelta)}
             </span>
@@ -886,7 +1078,7 @@ function LedgerTab({
           <input
             type="range"
             className="rp-range"
-            aria-label="如果实际收入变化"
+            aria-label={t('如果实际收入变化', 'Revenue change')}
             min={-40}
             max={40}
             step={5}
@@ -897,7 +1089,7 @@ function LedgerTab({
 
         <label className="rp-slider-row">
           <div className="rp-slider-top">
-            <span>如果成本超出/节约</span>
+            <span>{t('如果成本超出/节约', 'If costs go up or down')}</span>
             <span className={`num rp-slider-val${costDelta > 0 ? ' neg' : costDelta < 0 ? ' pos' : ''}`}>
               {fmtSignedPct(costDelta)}
             </span>
@@ -905,7 +1097,7 @@ function LedgerTab({
           <input
             type="range"
             className="rp-range"
-            aria-label="如果成本超出/节约"
+            aria-label={t('如果成本超出/节约', 'Cost change')}
             min={-30}
             max={30}
             step={5}
@@ -916,43 +1108,42 @@ function LedgerTab({
 
         <div className={`rp-sandbox-status num${s.pessimisticBreachMonth !== null ? ' breached' : ' safe'}`}>
           {s.pessimisticBreachMonth !== null
-            ? `按此假设，悲观情况将在第 ${s.pessimisticBreachMonth} 个月触及止损线`
-            : '按此假设，悲观情况全程未触及止损线'}
+            ? t(
+                `按此假设，悲观情况将在第 ${s.pessimisticBreachMonth} 个月触及止损线`,
+                `Under this stress test, worst case hits stop-loss in Month ${s.pessimisticBreachMonth}`,
+              )
+            : t('按此假设，悲观情况全程未触及止损线', 'Under this stress test, worst case stays above stop-loss all year')}
         </div>
       </div>
 
       <div className="rp-kpis">
         <div className="rp-kpi">
-          <div className="n-label">12 月累计（基准）</div>
-          <div className="rp-kpi-val num">{formatCny(s.baseTotal)}</div>
+          <div className="n-label">{t('12 月累计（基准）', '12-mo net (base)')}</div>
+          <div className="rp-kpi-val num">{money(s.baseTotal)}</div>
         </div>
         <div className="rp-kpi">
-          <div className="n-label">最差回撤点</div>
-          <div className={`rp-kpi-val num${s.worstDrawdown < 0 ? ' neg' : ''}`}>{formatCny(s.worstDrawdown)}</div>
+          <div className="n-label">{t('最差回撤点', 'Lowest dip')}</div>
+          <div className={`rp-kpi-val num${s.worstDrawdown < 0 ? ' neg' : ''}`}>{money(s.worstDrawdown)}</div>
         </div>
         <div className="rp-kpi">
-          <div className="n-label">止损上限</div>
-          <div className="rp-kpi-val num">{formatCny(s.stopLossCny)}</div>
+          <div className="n-label">{t('止损上限', 'Stop-loss cap')}</div>
+          <div className="rp-kpi-val num">{money(s.stopLossCny)}</div>
         </div>
       </div>
 
       <div className="rp-chart-box">
         <div className="rp-chart-head">
-          <span className="h">12 个月累计税后净现金</span>
+          <span className="h">{t('12 个月累计税后净现金', '12-month cumulative net cash')}</span>
           {primaryBreachMonth !== null && (
-            <span className="rp-breach-badge num">第 {primaryBreachMonth} 个月触及止损</span>
+            <span className="rp-breach-badge num">
+              {t(`第 ${primaryBreachMonth} 个月触及止损`, `Breach at Mo ${primaryBreachMonth}`)}
+            </span>
           )}
         </div>
-        <svg className="ledger-svg" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="12 个月累计税后净现金曲线图">
+        <svg className="ledger-svg" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={t('12 个月累计税后净现金曲线图', '12-month cashflow chart')}>
           {yTicks.map((val, idx) => (
-            <text
-              key={idx}
-              x={padL - 6}
-              y={yOf(val) + 3}
-              textAnchor="end"
-              className="ledger-axis num"
-            >
-              {formatAxisCny(val)}
+            <text key={idx} x={padL - 6} y={yOf(val) + 3} textAnchor="end" className="ledger-axis num">
+              {formatAxisMoney(val, currency, locale)}
             </text>
           ))}
 
@@ -976,23 +1167,12 @@ function LedgerTab({
           <path d={linePath(s.cumBase)} fill="none" stroke="var(--fg-1)" strokeWidth={1.5} />
 
           {primaryBreachMonth !== null && breachVal !== null && (
-            <circle
-              cx={xOf(primaryBreachMonth - 1)}
-              cy={yOf(breachVal)}
-              r={3.5}
-              fill="var(--v-veto)"
-            />
+            <circle cx={xOf(primaryBreachMonth - 1)} cy={yOf(breachVal)} r={3.5} fill="var(--v-veto)" />
           )}
 
           {xTicks.map((idx) => (
-            <text
-              key={idx}
-              x={xOf(idx)}
-              y={H - 6}
-              textAnchor="middle"
-              className="ledger-axis num"
-            >
-              {idx + 1}月
+            <text key={idx} x={xOf(idx)} y={H - 6} textAnchor="middle" className="ledger-axis num">
+              {t(`${idx + 1}月`, `M${idx + 1}`)}
             </text>
           ))}
         </svg>
@@ -1000,36 +1180,36 @@ function LedgerTab({
         <div className="rp-legend">
           <span>
             <i className="lg-band" />
-            乐观–悲观区间
+            {t('乐观–悲观区间', 'Best–worst range')}
           </span>
           <span>
             <i className="lg-base" />
-            基准累计
+            {t('基准累计', 'Base case')}
           </span>
           {s.stopLossCny > 0 && (
             <span>
               <i className="lg-stop" />
-              止损线（-{formatCny(s.stopLossCny)}）
+              {t(`止损线（-${money(s.stopLossCny)}）`, `Stop-loss (-${money(s.stopLossCny)})`)}
             </span>
           )}
         </div>
       </div>
 
-      <h3 className="h">季度累计节点（基准 / 悲观）</h3>
+      <h3 className="h">{t('季度累计节点（基准 / 悲观）', 'Quarterly checkpoints (base / downside)')}</h3>
       <table className="audit-table">
         <thead>
           <tr>
-            <th>月份</th>
-            <th>基准累计</th>
-            <th>悲观累计</th>
+            <th>{t('月份', 'Month')}</th>
+            <th>{t('基准累计', 'Base')}</th>
+            <th>{t('悲观累计', 'Downside')}</th>
           </tr>
         </thead>
         <tbody>
           {[2, 5, 8, 11].map((idx) => (
             <tr key={idx}>
-              <td className="num">第 {idx + 1} 个月</td>
-              <td className="num">{formatCny(s.cumBase[idx])}</td>
-              <td className="num">{formatCny(s.cumPessimistic[idx])}</td>
+              <td className="num">{t(`第 ${idx + 1} 个月`, `Month ${idx + 1}`)}</td>
+              <td className="num">{money(s.cumBase[idx])}</td>
+              <td className="num">{money(s.cumPessimistic[idx])}</td>
             </tr>
           ))}
         </tbody>
@@ -1049,28 +1229,32 @@ function AudienceTab({
   calibrationHistory: readonly CalibrationHistoryPoint[];
   footerSlot?: ReactNode;
 }) {
+  const { locale, isEn, currency, t } = useAppPrefs();
+  const money = (v: number) => formatMoney(v, currency, locale);
+  const intentLabels = isEn ? INTENT_LABELS_EN : INTENT_LABELS_ZH;
+  const groupLabels = isEn ? DEEP_DIVE_GROUP_LABELS_EN : DEEP_DIVE_GROUP_LABELS_ZH;
+  const credLabels = isEn ? CREDIBILITY_LABELS_EN : CREDIBILITY_LABELS_ZH;
+
   const lowPct = Math.round(panel.willingness.lower * 100);
   const highPct = Math.round(panel.willingness.upper * 100);
   const calLabel =
     panel.willingness.calibrationN > 0
-      ? `已用真实数据校准 ${panel.willingness.calibrationN} 次`
-      : panel.willingness.calibratedLabel || '经验初值（未校准）';
+      ? t(`已用真实数据校准 ${panel.willingness.calibrationN} 次`, `Calibrated ${panel.willingness.calibrationN}× with real tests`)
+      : panel.willingness.calibratedLabel || t('经验初值（未校准）', 'Initial estimate (uncalibrated)');
 
   const groups: Array<'oppose' | 'hesitant' | 'instant_buy'> = ['oppose', 'hesitant', 'instant_buy'];
   const mergedHistory = [...(panel.calibrationHistory ?? []), ...calibrationHistory];
   const scoringMethodLabel =
-    panel.scoringMethod === 'ssr-embedding'
-      ? 'SSR 语义向量评分'
-      : panel.scoringMethod === 'ssr-lexical'
-        ? 'SSR 语义锚点评分'
-        : panel.scoringMethod === 'direct-enum'
-          ? '直选意向评分'
-          : null;
+    panel.scoringMethod === 'ssr-embedding' || panel.scoringMethod === 'ssr-lexical'
+      ? t('语义贴合评分', 'Semantic Match Score')
+      : panel.scoringMethod === 'direct-enum'
+        ? t('直选意向评分', 'Direct Intent Score')
+        : null;
 
   return (
     <div className="rp-audience">
       <div className="rp-notice">
-        <span className="rp-notice-strong">{panel.label || '模拟，非实证'}</span>
+        <span className="rp-notice-strong">{panel.label || t('模拟，非实证', 'Simulation, not market proof')}</span>
         <span className="rp-notice-sep">·</span>
         <span className="num">{calLabel}</span>
         {scoringMethodLabel && (
@@ -1081,11 +1265,10 @@ function AudienceTab({
         )}
       </div>
 
-      {/* 模拟进行中进度提示（若后端下发 progress） */}
       {panel.progress && panel.progress.total > 0 && (panel.progress.done ?? panel.progress.completed ?? 0) < panel.progress.total && (
         <div className="rp-aud-card">
           <div className="rp-aud-row">
-            <span>{panel.progress.stage || '正在访谈模拟客户…'}</span>
+            <span>{panel.progress.stage || t('正在访谈模拟客户…', 'Interviewing simulated buyers…')}</span>
             <span className="num meta">
               {panel.progress.done ?? panel.progress.completed ?? 0} / {panel.progress.total}
             </span>
@@ -1104,12 +1287,12 @@ function AudienceTab({
 
       <div className="rp-aud-card">
         <div className="rp-aud-row">
-          <span className="n-label">折算购买意愿区间</span>
+          <span className="n-label">{t('折算购买意愿区间', 'Adjusted buying intent range')}</span>
           <span className="rp-aud-range num">
             {lowPct}% – {highPct}%
           </span>
         </div>
-        <div className="rp-bar-track" aria-label={`购买意愿区间 ${lowPct}% 到 ${highPct}%`}>
+        <div className="rp-bar-track" aria-label={t(`购买意愿区间 ${lowPct}% 到 ${highPct}%`, `Intent ${lowPct}% to ${highPct}%`)}>
           <div
             className="rp-bar-fill"
             style={{
@@ -1119,27 +1302,34 @@ function AudienceTab({
           />
         </div>
         <div className="meta num">
-          模拟样本 {panel.sampleSize} 位 · 匹配目标客户 {panel.inMarketCount} 位 · 已按真实转化折算
+          {t(
+            `模拟样本 ${panel.sampleSize} 位 · 匹配目标客户 ${panel.inMarketCount} 位 · 已按真实转化折算`,
+            `${panel.sampleSize} simulated · ${panel.inMarketCount} in-market · adjusted for real conversion`,
+          )}
         </div>
       </div>
 
-      {/* 双模型购买率分歧对照条 */}
       {panel.channelComparison && (
         <div className="rp-aud-card">
           <div className="rp-aud-row">
-            <span className="n-label">双模型购买意愿对照</span>
-            <span className="meta num">相差 {panel.channelComparison.diffPctPoints.toFixed(1)} 个百分点</span>
+            <span className="n-label">{t('双模型购买意愿对照', 'Two-model intent check')}</span>
+            <span className="meta num">
+              {t(
+                `相差 ${panel.channelComparison.diffPctPoints.toFixed(1)} 个百分点`,
+                `${panel.channelComparison.diffPctPoints.toFixed(1)} pts apart`,
+              )}
+            </span>
           </div>
           <div className="rp-dual-bars">
             <div className="rp-dual-row">
-              <span className="meta">模型通道 A</span>
+              <span className="meta">{t('模型通道 A', 'Model A')}</span>
               <div className="rp-bar-track sm">
                 <div className="rp-bar-fill solid" style={{ left: 0, width: `${Math.min(100, Math.round(panel.channelComparison.dshRate * 100))}%` }} />
               </div>
               <span className="num meta">{Math.round(panel.channelComparison.dshRate * 100)}%</span>
             </div>
             <div className="rp-dual-row">
-              <span className="meta">模型通道 B</span>
+              <span className="meta">{t('模型通道 B', 'Model B')}</span>
               <div className="rp-bar-track sm">
                 <div className="rp-bar-fill" style={{ left: 0, width: `${Math.min(100, Math.round(panel.channelComparison.claudeRate * 100))}%` }} />
               </div>
@@ -1149,11 +1339,10 @@ function AudienceTab({
         </div>
       )}
 
-      {/* 焦点小组二轮泼冷水劝退率卡片 */}
       {panel.focusGroup && (
         <div className="rp-aud-card">
           <div className="rp-aud-row">
-            <span className="n-label">焦点小组二轮泼冷水劝退率</span>
+            <span className="n-label">{t('焦点小组二轮泼冷水劝退率', 'Second-round pushback drop-off')}</span>
             <b className="num">
               {panel.focusGroup.persuasionDropPct !== undefined
                 ? `${Math.round(panel.focusGroup.persuasionDropPct)}%`
@@ -1166,20 +1355,30 @@ function AudienceTab({
           </div>
           {panel.focusGroup.preUpper !== undefined && panel.focusGroup.postUpper !== undefined && (
             <div className="meta num">
-              意愿上界变化：讨论前 {Math.round(panel.focusGroup.preUpper * 100)}% → 讨论后 {Math.round(panel.focusGroup.postUpper * 100)}%
+              {t(
+                `意愿上界变化：讨论前 ${Math.round(panel.focusGroup.preUpper * 100)}% → 讨论后 ${Math.round(panel.focusGroup.postUpper * 100)}%`,
+                `Upper intent: ${Math.round(panel.focusGroup.preUpper * 100)}% → ${Math.round(panel.focusGroup.postUpper * 100)}% after critique`,
+              )}
             </div>
           )}
           {(panel.focusGroup.topObjection || panel.focusGroup.summary) && (
             <div className="meta">
-              {panel.focusGroup.topObjection ? `最致命劝退点：${panel.focusGroup.topObjection}` : panel.focusGroup.summary}
+              {panel.focusGroup.topObjection
+                ? t(`最致命劝退点：${panel.focusGroup.topObjection}`, `Top dealbreaker: ${panel.focusGroup.topObjection}`)
+                : panel.focusGroup.summary}
             </div>
           )}
           {(() => {
             const items =
               panel.focusGroup.quotes ??
-              panel.focusGroup.transcript?.map((t) => ({
-                speaker: t.role === 'skeptic' ? '泼冷水代表' : t.role === 'buyer' ? '原本想买' : '犹豫代表',
-                quote: t.quote,
+              panel.focusGroup.transcript?.map((tr) => ({
+                speaker:
+                  tr.role === 'skeptic'
+                    ? t('泼冷水代表', 'Skeptic')
+                    : tr.role === 'buyer'
+                      ? t('原本想买', 'Early buyer')
+                      : t('犹豫代表', 'Undecided'),
+                quote: tr.quote,
               })) ??
               [];
             if (!items.length) return null;
@@ -1199,7 +1398,7 @@ function AudienceTab({
 
       {draft && draft.segments.length > 0 && (
         <>
-          <h3 className="h">人群分段占比</h3>
+          <h3 className="h">{t('人群分段占比', 'Buyer mix')}</h3>
           <div className="rp-seg-list">
             {draft.segments.map((seg) => {
               const pct = Math.round(seg.share * 100);
@@ -1208,7 +1407,7 @@ function AudienceTab({
                   <div className="rp-aud-row">
                     <span>
                       {seg.label}
-                      {seg.estimated && <span className="rp-est-tag">估算</span>}
+                      {seg.estimated && <span className="rp-est-tag">{t('估算', 'Est.')}</span>}
                     </span>
                     <span className="num meta">{pct}%</span>
                   </div>
@@ -1224,25 +1423,24 @@ function AudienceTab({
 
       {panel.priceRange && (
         <div className="rp-aud-card">
-          <div className="n-label">客户觉得划算的价格带</div>
+          <div className="n-label">{t('客户觉得划算的价格带', 'Price band buyers find fair')}</div>
           <div className="rp-price-grid num">
             <div>
-              <span className="meta">偏便宜下限</span>
-              <b>{formatCny(panel.priceRange.pmc)}</b>
+              <span className="meta">{t('偏便宜下限', 'Too cheap below')}</span>
+              <b>{money(panel.priceRange.pmc)}</b>
             </div>
             <div>
-              <span className="meta">最优价格点</span>
-              <b>{formatCny(panel.priceRange.opp)}</b>
+              <span className="meta">{t('最优价格点', 'Sweet spot')}</span>
+              <b>{money(panel.priceRange.opp)}</b>
             </div>
             <div>
-              <span className="meta">偏贵上限</span>
-              <b>{formatCny(panel.priceRange.pme)}</b>
+              <span className="meta">{t('偏贵上限', 'Too pricey above')}</span>
+              <b>{money(panel.priceRange.pme)}</b>
             </div>
           </div>
         </div>
       )}
 
-      {/* 价格—营收双曲线峰值提示 */}
       {panel.priceCurve && panel.priceCurve.points.length >= 2 && (
         <PriceCurveMiniCard
           points={panel.priceCurve.points}
@@ -1253,7 +1451,7 @@ function AudienceTab({
 
       {panel.warnings.length > 0 && (
         <div className="rp-warnings">
-          <div className="h">样本一致性提醒</div>
+          <div className="h">{t('样本一致性提醒', 'Sample consistency notes')}</div>
           {panel.warnings.map((w, i) => (
             <div className="rp-warning-item" key={`${w.code}:${i}`}>
               {w.message}
@@ -1265,30 +1463,35 @@ function AudienceTab({
       {(panel.topTrustBlockers.length > 0 || panel.topAlternatives.length > 0) && (
         <dl className="kv">
           {panel.topTrustBlockers.length > 0 && (
-            <Row label="主要顾虑">{panel.topTrustBlockers.slice(0, 3).join('、')}</Row>
+            <Row label={t('主要顾虑', 'Top worries')}>{panel.topTrustBlockers.slice(0, 3).join(' / ')}</Row>
           )}
           {panel.topAlternatives.length > 0 && (
-            <Row label="现有替代">{panel.topAlternatives.slice(0, 3).join('、')}</Row>
+            <Row label={t('现有替代', 'Current alternatives')}>{panel.topAlternatives.slice(0, 3).join(' / ')}</Row>
           )}
         </dl>
       )}
 
       {panel.deepDives.length > 0 && (
         <>
-          <h3 className="h">受访者深访引语（{panel.deepDives.length} 条）</h3>
+          <h3 className="h">{t(`受访者深访引语（${panel.deepDives.length} 条）`, `Buyer quotes (${panel.deepDives.length})`)}</h3>
           {groups.map((g) => {
             const list = panel.deepDives.filter((d) => d.group === g);
             if (!list.length) return null;
             return (
               <div className="rp-dd-group" key={g}>
-                <div className="rp-group-title">{DEEP_DIVE_GROUP_LABELS[g]}</div>
+                <div className="rp-group-title">{groupLabels[g]}</div>
                 {list.map((d) => (
                   <div className="flipbox rp-quote" key={d.sampleId}>
                     <div className="meta">
-                      {d.profile} · {INTENT_LABELS[d.intent]}
+                      {d.profile} · {intentLabels[d.intent]}
                     </div>
                     <div>“{d.reason}”</div>
-                    {d.trustBlocker && <div className="meta">顾虑：{d.trustBlocker}</div>}
+                    {d.trustBlocker && (
+                      <div className="meta">
+                        {t('顾虑：', 'Concern: ')}
+                        {d.trustBlocker}
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
@@ -1299,13 +1502,13 @@ function AudienceTab({
 
       {panel.sources.length > 0 && (
         <>
-          <h3 className="h">公开检索来源</h3>
+          <h3 className="h">{t('公开检索来源', 'Public references')}</h3>
           <ul className="rp-sources">
             {panel.sources.map((src, i) => {
               const safeHref = /^https?:\/\//i.test(src.url) ? src.url : undefined;
               return (
                 <li key={i}>
-                  <span className="rp-cred-tag">{CREDIBILITY_LABELS[src.credibility]}</span>
+                  <span className="rp-cred-tag">{credLabels[src.credibility]}</span>
                   {safeHref ? (
                     <a href={safeHref} target="_blank" rel="noreferrer">
                       {src.title}
@@ -1322,21 +1525,23 @@ function AudienceTab({
 
       {panel.test48h && (
         <div className="flipbox">
-          <div className="meta">48 小时最小验证建议</div>
+          <div className="meta">{t('48 小时最小验证建议', '48-hour quick test')}</div>
           <div>{panel.test48h.action}</div>
-          <div className="meta">观测指标：{panel.test48h.metric}</div>
+          <div className="meta">
+            {t('观测指标：', 'Watch for: ')}
+            {panel.test48h.metric}
+          </div>
         </div>
       )}
 
-      {/* 校准轨迹 */}
       {mergedHistory.length > 0 && (
         <div className="rp-aud-card">
-          <div className="n-label">真实数据校准变化轨迹</div>
+          <div className="n-label">{t('真实数据校准变化轨迹', 'Calibration history')}</div>
           <div className="rp-cal-history num">
             {mergedHistory.slice(-5).map((pt, idx) => (
               <div className="rp-aud-row" key={`${pt.at}:${idx}`}>
-                <span className="meta">第 {pt.n} 次实测</span>
-                <span>折算系数 {pt.k.toFixed(2)}</span>
+                <span className="meta">{t(`第 ${pt.n} 次实测`, `Test #${pt.n}`)}</span>
+                <span>{t(`折算系数 ${pt.k.toFixed(2)}`, `Factor ${pt.k.toFixed(2)}`)}</span>
               </div>
             ))}
           </div>
@@ -1357,6 +1562,8 @@ function PriceCurveMiniCard({
   peakPrice?: number;
   maxTrialPrice?: number;
 }) {
+  const { locale, currency, t } = useAppPrefs();
+  const money = (v: number) => formatMoney(v, currency, locale);
   const W = 340;
   const H = 104;
   const padX = 20;
@@ -1371,26 +1578,33 @@ function PriceCurveMiniCard({
     .join(' ');
   const revPath = points.map((p, i) => `${i === 0 ? 'M' : 'L'}${xOf(i).toFixed(1)},${yRev(p.revenueIndex).toFixed(1)}`).join(' ');
 
-  const peakPoint =
-    points.reduce((best, cur) => (cur.revenueIndex > best.revenueIndex ? cur : best), points[0]);
+  const peakPoint = points.reduce((best, cur) => (cur.revenueIndex > best.revenueIndex ? cur : best), points[0]);
   const peakLabel = peakPrice ?? peakPoint?.price;
 
   return (
     <div className="rp-aud-card">
       <div className="rp-aud-row">
-        <span className="n-label">价格与模拟营收曲线</span>
-        {peakLabel !== undefined && <b className="num">预期营收峰值 {formatCny(peakLabel)}</b>}
+        <span className="n-label">{t('价格与模拟营收曲线', 'Price vs. revenue curve')}</span>
+        {peakLabel !== undefined && (
+          <b className="num">{t(`预期营收峰值 ${money(peakLabel)}`, `Peak revenue at ${money(peakLabel)}`)}</b>
+        )}
       </div>
       {maxTrialPrice !== undefined && (
-        <div className="meta num">最高试用率价位约 {formatCny(maxTrialPrice)}</div>
+        <div className="meta num">{t(`最高试用率价位约 ${money(maxTrialPrice)}`, `Highest trial rate near ${money(maxTrialPrice)}`)}</div>
       )}
-      <svg className="ledger-svg" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="价格与营收双曲线">
+      <svg className="ledger-svg" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={t('价格与营收双曲线', 'Price and revenue chart')}>
         <path d={buyPath} fill="none" stroke="var(--line-strong)" strokeWidth={1.3} strokeDasharray="3 2" />
         <path d={revPath} fill="none" stroke="var(--accent)" strokeWidth={1.8} />
       </svg>
       <div className="rp-legend">
-        <span><i className="lg-base" />预期营收指数</span>
-        <span><i className="lg-band" />试用率曲线</span>
+        <span>
+          <i className="lg-base" />
+          {t('预期营收指数', 'Revenue index')}
+        </span>
+        <span>
+          <i className="lg-band" />
+          {t('试用率曲线', 'Trial curve')}
+        </span>
       </div>
     </div>
   );
@@ -1417,10 +1631,13 @@ function AuditTab({
   onExport(): void;
   exporting: boolean;
 }) {
+  const { locale, currency, t } = useAppPrefs();
+  const c = getCopy(locale);
+  const money = (v: number) => formatMoney(v, currency, locale);
   const { order, audit } = item;
   const q = order.quant;
   const earliest = order.predictions.length ? Math.min(...order.predictions.map((p) => p.dueAt)) : null;
-  const rewriteNotes = (process?.entries.filter((e): e is NoteEntry => e.type === 'note' && e.code === 'rewrite') ?? []);
+  const rewriteNotes = process?.entries.filter((e): e is NoteEntry => e.type === 'note' && e.code === 'rewrite') ?? [];
   const rebuttalBlocks = Math.max(
     audit.rebuttalBlocks ?? 0,
     rebuttals.filter((r) => r.blockedSycophancy || r.lockedToOriginal).length,
@@ -1429,121 +1646,133 @@ function AuditTab({
 
   return (
     <div data-audit-detail="true">
-      <div className="meta">下面是给较真的人看的原始数据和方法出处</div>
+      <div className="meta">
+        {t('下面是给较真的人看的原始数据和方法出处', 'Raw data and method origins for readers who want full traceability')}
+      </div>
       <div className="rp-audit-actions">
         <span className="meta">
-          复盘日：{formatMonthDay(order.reviewDates.t30)}、{formatMonthDay(order.reviewDates.t90)}
+          {t('复盘日：', 'Review dates: ')}
+          {formatMonthDay(order.reviewDates.t30)} / {formatMonthDay(order.reviewDates.t90)}
         </span>
         <button type="button" className="btn ghost" onClick={onExport} disabled={exporting}>
-          {exporting ? copy.verdict.exporting : '导出 Markdown'}
+          {exporting ? c.verdict.exporting : t('导出 Markdown', 'Export Markdown')}
         </button>
       </div>
 
-      {/* 审计页只留止损与投入上限，界面不再出现任何评分数字 */}
       <div className="rp-kpis">
         <div className="rp-kpi">
-          <div className="n-label">{copy.verdict.stopLoss}</div>
-          <div className="rp-kpi-val num">{formatCny(item.stopLossCny)}</div>
+          <div className="n-label">{c.verdict.stopLoss}</div>
+          <div className="rp-kpi-val num">{money(item.stopLossCny)}</div>
         </div>
         <div className="rp-kpi">
-          <div className="n-label">{copy.verdict.allocation}</div>
+          <div className="n-label">{c.verdict.allocation}</div>
           <div className="rp-kpi-val num">
             {item.verdict === 'blocked' || item.investPct === null ? '—' : `${item.investPct}%`}
           </div>
         </div>
       </div>
 
-      <h3 className="h">什么情况下结论会变（{audit.flipThresholds.length} 条）</h3>
+      <h3 className="h">
+        {t(`什么情况下结论会变（${audit.flipThresholds.length} 条）`, `What would change this call (${audit.flipThresholds.length})`)}
+      </h3>
       {audit.flipThresholds.map((f, i) => (
         <div className="flipbox" key={`${f.utteranceId}:${i}`}>
-          <b>{seatName(f.seat, seats)}</b>：<RichText text={f.condition} />
+          <b>{seatName(f.seat, seats, locale)}</b>：<RichText text={f.condition} />
         </div>
       ))}
 
-      <h3 className="h">讨论质量把关记录</h3>
-      <p className="audit-path">{audit.path.map((s) => copy.process.phases[s]).join(' → ')}</p>
+      <h3 className="h">{t('讨论质量把关记录', 'Quality checks')}</h3>
+      <p className="audit-path">{audit.path.map((s) => c.process.phases[s]).join(' → ')}</p>
       <dl className="kv audit-kv">
-        <Row label={copy.drawer.labelRounds}>{copy.drawer.rounds(audit.rounds)}</Row>
-        <Row label={copy.drawer.labelRewrites}>{copy.drawer.rewrites(audit.rewrites)}</Row>
-        <Row label="观点雷同重审">{audit.echoBlocks > 0 ? `顾问观点高度雷同已重审 ${audit.echoBlocks} 次` : '0 次'}</Row>
-        <Row label="反滑跪证据锁">
-          {rebuttalBlocks > 0
-            ? `已拦截 ${rebuttalBlocks} 次无证据改口（共追问 ${totalRebuttals} 次）`
-            : totalRebuttals > 0
-              ? `0 次拦截（共追问 ${totalRebuttals} 次）`
-              : '0 次'}
+        <Row label={c.drawer.labelRounds}>{c.drawer.rounds(audit.rounds)}</Row>
+        <Row label={c.drawer.labelRewrites}>{c.drawer.rewrites(audit.rewrites)}</Row>
+        <Row label={t('观点雷同重审', 'Duplicate-view checks')}>
+          {audit.echoBlocks > 0
+            ? t(`顾问观点高度雷同已重审 ${audit.echoBlocks} 次`, `Re-checked ${audit.echoBlocks}× for echoing`)
+            : t('0 次', '0')}
         </Row>
-        <Row label={copy.drawer.labelVetoes}>{copy.drawer.vetoes(audit.vetoes.length)}</Row>
-        <Row label={copy.drawer.labelPredictions}>
-          {earliest === null ? copy.drawer.predictions(0, '—') : copy.drawer.predictions(order.predictions.length, formatMonthDayOf(earliest))}
+        <Row label={t('无证据不改口校验', 'Evidence-required flips')}>
+          {rebuttalBlocks > 0
+            ? t(`已拦截 ${rebuttalBlocks} 次无证据改口（共追问 ${totalRebuttals} 次）`, `Held stance ${rebuttalBlocks}× out of ${totalRebuttals} pushbacks`)
+            : totalRebuttals > 0
+              ? t(`0 次拦截（共追问 ${totalRebuttals} 次）`, `0 held (${totalRebuttals} pushbacks)`)
+              : t('0 次', '0')}
+        </Row>
+        <Row label={c.drawer.labelVetoes}>{c.drawer.vetoes(audit.vetoes.length)}</Row>
+        <Row label={c.drawer.labelPredictions}>
+          {earliest === null
+            ? c.drawer.predictions(0, '—')
+            : c.drawer.predictions(order.predictions.length, formatMonthDayOf(earliest))}
         </Row>
       </dl>
 
-      {/* M2.1 RSI 自迭代与 5 维质量体检面板 */}
       <RsiAuditPanel snapshot={snapshot} thread={thread} bmc={bmc} />
 
-      <h3 className="h">{copy.drawer.seatTable}</h3>
+      <h3 className="h">{c.drawer.seatTable}</h3>
       <table className="audit-table">
         <thead>
           <tr>
-            {copy.drawer.seatTableHead.map((h) => (
+            {c.drawer.seatTableHead.map((h: string) => (
               <th key={h}>{h}</th>
             ))}
           </tr>
         </thead>
         <tbody>
-          {audit.channels.map((c, i) => (
+          {audit.channels.map((ch, i) => (
             <tr key={i}>
-              <td>{seatName(c.seat, seats)}</td>
+              <td>{seatName(ch.seat, seats, locale)}</td>
               <td>
-                {c.model} · {c.channel}
-                {c.degradedFrom ? `（${copy.drawer.degradedNote(String(c.degradedFrom), c.channel)}）` : ''}
+                {ch.model} · {ch.channel}
+                {ch.degradedFrom ? ` (${c.drawer.degradedNote(String(ch.degradedFrom), ch.channel)})` : ''}
               </td>
-              <td className="num">{formatSeconds(c.latencyMs)}</td>
+              <td className="num">{formatSeconds(ch.latencyMs, locale)}</td>
             </tr>
           ))}
         </tbody>
       </table>
 
-      <h3 className="h">{copy.drawer.allConclusion}</h3>
-      {audit.conclusion.map((c, i) => (
+      <h3 className="h">{c.drawer.allConclusion}</h3>
+      {audit.conclusion.map((line, i) => (
         <div className="flipbox" key={i}>
-          <RichText text={c.sentence} />
+          <RichText text={line.sentence} />
           <span className="meta block">
-            {copy.verdict.refFrom([...new Set(c.utteranceIds.map((id) => seatName(id.split('@')[0] as SeatId, seats)))].join('、'))}
+            {c.verdict.refFrom(
+              [...new Set(line.utteranceIds.map((id) => seatName(id.split('@')[0] as SeatId, seats, locale)))].join(
+                locale === 'en-US' ? ', ' : '、',
+              ),
+            )}
           </span>
         </div>
       ))}
 
-      <h3 className="h">{copy.drawer.allPredictions}</h3>
+      <h3 className="h">{c.drawer.allPredictions}</h3>
       {order.predictions.map((p) => (
         <div className="flipbox" key={p.id}>
           <RichText text={p.statement} />
           <span className="meta block num">
-            {copy.drawer.predictionMeta(p.seat ? seatName(p.seat, seats) : '—', p.prob, formatMonthDayOf(p.dueAt))}
+            {c.drawer.predictionMeta(p.seat ? seatName(p.seat, seats, locale) : '—', p.prob, formatMonthDayOf(p.dueAt))}
           </span>
         </div>
       ))}
 
-      {/* 专业/学术术语与原始底层明细：严格收在背后依据折叠区 */}
       <details className="rp-tech-details" data-audit-detail="true">
-        <summary>查看背后依据</summary>
-        <p className="meta">下面是给较真的人看的原始数据和方法出处</p>
+        <summary>{t('查看背后依据', 'Technical details')}</summary>
+        <p className="meta">{t('下面是给较真的人看的原始数据和方法出处', 'Raw diagnostics and system snapshot')}</p>
         <dl className="kv audit-kv">
-          <Row label="观点太雷同、打回重说">{audit.echoBlocks} 次</Row>
-          {q && <Row label={copy.drawer.regime}>{regimeName(q.regime)}</Row>}
+          <Row label={t('观点太雷同、打回重说', 'Echo rewrites')}>{t(`${audit.echoBlocks} 次`, `${audit.echoBlocks}×`)}</Row>
+          {q && <Row label={c.drawer.regime}>{regimeName(q.regime, locale)}</Row>}
         </dl>
         {rewriteNotes.length > 0 && (
           <>
-            <h3 className="h">打回重说的原话</h3>
+            <h3 className="h">{t('打回重说的原话', 'Revision notes')}</h3>
             {rewriteNotes.map((n) => (
               <div className="flipbox" key={n.id}>
-                <b>{n.seat ? seatName(n.seat, seats) : '顾问'}</b>：{(n.reasons ?? []).join('；')}
+                <b>{n.seat ? seatName(n.seat, seats, locale) : t('顾问', 'Advisor')}</b>：{(n.reasons ?? []).join('；')}
               </div>
             ))}
           </>
         )}
-        <p className="snap">{copy.drawer.snapshot(order.snapshotHash.slice(0, 12))}</p>
+        <p className="snap">{c.drawer.snapshot(order.snapshotHash.slice(0, 12))}</p>
       </details>
     </div>
   );
@@ -1558,10 +1787,8 @@ function RsiAuditPanel({
   thread: Thread | null;
   bmc: BmcNineGridDiagnosis;
 }) {
-  const localBaseline = useMemo(
-    () => computeLocalRsiStatus({ snapshot, thread, bmc }),
-    [snapshot, thread, bmc],
-  );
+  const { t } = useAppPrefs();
+  const localBaseline = useMemo(() => computeLocalRsiStatus({ snapshot, thread, bmc }), [snapshot, thread, bmc]);
   const localBaselineRef = useRef(localBaseline);
   localBaselineRef.current = localBaseline;
   const [serverStatus, setServerStatus] = useState<NormalizedRsiStatus | null>(null);
@@ -1576,7 +1803,6 @@ function RsiAuditPanel({
         setServerStatus(normalizeRsiStatus(res, localBaselineRef.current));
       })
       .catch(() => {
-        // 离线或后端 /api/rsi/status 尚未挂载（404）时优雅使用本地实时 5 维质量体检
         if (alive) setServerStatus(null);
       });
     return () => {
@@ -1595,64 +1821,66 @@ function RsiAuditPanel({
       const normalized = normalizeRsiStatus(res, localBaseline);
       setServerStatus(normalized);
       setFeedback(
-        res.message
-          || (res.promotedCount && res.promotedCount > 0
-            ? `留出集校验通过，已晋升 ${res.promotedCount} 条演进规则`
-            : 'RSI 自迭代校验完成，状态已刷新'),
+        res.message ||
+          (res.promotedCount && res.promotedCount > 0
+            ? t(`历史案例校验通过，已启用 ${res.promotedCount} 条改进规则`, `Checks passed — enabled ${res.promotedCount} improvements`)
+            : t('质量自检完成，状态已刷新', 'Quality check complete — status refreshed')),
       );
     } catch {
       const recomputed = computeLocalRsiStatus({ snapshot, thread, bmc, now: Date.now() });
       setServerStatus(recomputed);
-      setFeedback('已完成本机会话 5 维质量复检（后端自迭代接口暂未挂载）');
+      setFeedback(t('已完成本机会话 5 项质量复检', 'Completed local 5-point quality check'));
     } finally {
       setRunning(false);
     }
   };
 
   return (
-    <section className="rsi-panel" aria-label="决策质量自检与系统演进">
+    <section className="rsi-panel" aria-label={t('决策质量自检', 'Quality self-check')}>
       <div className="rsi-head">
         <div>
-          <h3 className="h" style={{ margin: 0 }}>决策质量自检与系统演进</h3>
+          <h3 className="h" style={{ margin: 0 }}>
+            {t('决策质量自检', 'Quality self-check')}
+          </h3>
           <span className="meta">
-            {active.source === 'server' ? '已连接本机自检引擎' : '本机会话实时核算'}
+            {active.source === 'server' ? t('已连接本机自检', 'Connected to local check') : t('本机会话实时核算', 'Computed locally')}
           </span>
         </div>
-        <button
-          type="button"
-          className="btn ghost rp-btn-sm"
-          disabled={running}
-          onClick={() => void handleRunIterate()}
-        >
+        <button type="button" className="btn ghost rp-btn-sm" disabled={running} onClick={() => void handleRunIterate()}>
           {running && <span className="spin" />}
-          {running ? '复检中…' : '立即运行质量复检'}
+          {running ? t('复检中…', 'Checking…') : t('立即运行质量复检', 'Run quality check')}
         </button>
       </div>
 
-      {/* 历史盲测门禁状态（主审计区不裸露打分条，只给清晰结论与通过用例数） */}
       <div className={`rsi-holdout ${active.holdoutGate.passed ? 'pass' : 'warn'}`}>
         <div className="rsi-holdout-top">
-          <b>拿过去的真实案例考过它：{active.holdoutGate.passed ? '通过' : '还不够稳'}</b>
+          <b>
+            {t('拿过去的真实案例考过它：', 'Tested against past real cases: ')}
+            {active.holdoutGate.passed ? t('通过', 'Passed') : t('还不够稳', 'Needs work')}
+          </b>
           {active.holdoutGate.passedCases !== undefined && active.holdoutGate.totalCases !== undefined && (
             <span className="num">
-              {active.holdoutGate.passedCases}/{active.holdoutGate.totalCases} 项通过
+              {active.holdoutGate.passedCases}/{active.holdoutGate.totalCases} {t('项通过', 'passed')}
             </span>
           )}
         </div>
         {active.holdoutGate.summary && <div className="rsi-holdout-desc">{active.holdoutGate.summary}</div>}
       </div>
 
-      {feedback && <div className="rsi-msg" role="status">{feedback}</div>}
+      {feedback && (
+        <div className="rsi-msg" role="status">
+          {feedback}
+        </div>
+      )}
 
-      {/* 最近晋升的知识与规则演进条目 */}
       {active.evolutions.length > 0 && (
         <div className="rsi-evo-sec">
-          <div className="rsi-evo-head">已生效的规则演进</div>
+          <div className="rsi-evo-head">{t('已生效的改进项', 'Active improvements')}</div>
           <div className="rsi-evo-list">
             {active.evolutions.slice(0, 4).map((evo, idx) => (
               <div className="rsi-evo-item" key={evo.id ?? idx}>
                 <div className="rsi-evo-top">
-                  <b>{evo.title ?? `演进规则 ${idx + 1}`}</b>
+                  <b>{evo.title ?? t(`改进规则 ${idx + 1}`, `Rule ${idx + 1}`)}</b>
                   {evo.targetModule && <span className="guide-k-tag">{evo.targetModule}</span>}
                 </div>
                 <div className="rsi-evo-summary">{evo.summary}</div>
@@ -1662,9 +1890,8 @@ function RsiAuditPanel({
         </div>
       )}
 
-      {/* 5 维详细指标收进默认折叠区，遵守主审计区零打分数字条审美红线 */}
       <details className="rp-tech-details rsi-dim-details">
-        <summary>底层质量自检明细与 5 维指标（默认折叠）</summary>
+        <summary>{t('底层质量自检明细与 5 维指标（默认折叠）', '5-dimension diagnostics (collapsed)')}</summary>
         <div className="rsi-dim-list">
           {active.dimensions.map((dim) => (
             <div className="rsi-dim-row" key={dim.id}>

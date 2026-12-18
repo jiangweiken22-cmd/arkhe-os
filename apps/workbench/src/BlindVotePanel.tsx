@@ -1,35 +1,31 @@
 /**
- * M3.3 开聊前 30 秒互不可见盲投面板（BlindVotePanel）。
- *
- * 合流挂载点与 Props 契约：
- * - 挂在讨论流顶部（开辩前 30 秒窗口）或右侧协作面板；
- * - 传入 sessionId、isHost、defaultQuestion 及可选 onRevealed 回调即可工作；
- * - 截止前绝不展示他人投票，仅展示服务端返回的已锁票人数；倒计时到 0 自动向服务端拉取揭晓结果。
+ * M3.3/M3.5 底牌盲投面板（支持 30 秒倒计时 & 跨时区异步手动开票两种模式 + 完整中英双语）。
  */
 import { useCallback, useEffect, useState } from 'react';
 import type { BlindVoteRoundView, BlindVoteStance } from '@arkhe/shared-contracts';
 import { castBlindVote, getBlindVoteState, revealBlindVote, startBlindVote } from './collabApi';
+import { useAppPrefs } from './i18n';
 
 export interface BlindVotePanelProps {
   sessionId: string;
   isHost?: boolean;
   defaultQuestion?: string;
   voterName?: string;
-  /** 可选：收到 SSE blind_vote.update 时直接注入最新状态 */
+  /** 收到 SSE blind_vote.update 时直接注入最新状态 */
   liveRound?: BlindVoteRoundView | null;
   /** 开票揭晓后通知宿主刷新脑图与意见列表 */
   onRevealed?(round: BlindVoteRoundView): void;
-  /** 可选：一键把最大分歧点带入输入框发起讨论 */
+  /** 同步最新盲投状态回宿主（用于顶部横幅即时更新） */
+  onRoundChange?(round: BlindVoteRoundView | null): void;
+  /** 一键把最大分歧点带入输入框发起讨论 */
   onDiscussDivergence?(prompt: string): void;
 }
 
-const VOTE_STANCE_LABELS: Record<BlindVoteStance, string> = {
-  support: '支持做',
-  conditional: '有条件再做',
-  oppose: '先别做',
-};
-
 const VOTE_STANCES: readonly BlindVoteStance[] = ['support', 'conditional', 'oppose'];
+
+export function isAsyncManualVote(round: BlindVoteRoundView | null): boolean {
+  return Boolean(round && round.durationSec >= 180);
+}
 
 export function BlindVotePanel({
   sessionId,
@@ -38,10 +34,13 @@ export function BlindVotePanel({
   voterName,
   liveRound = null,
   onRevealed,
+  onRoundChange,
   onDiscussDivergence,
 }: BlindVotePanelProps) {
+  const { isEn, t } = useAppPrefs();
   const [round, setRound] = useState<BlindVoteRoundView | null>(liveRound);
   const [questionDraft, setQuestionDraft] = useState(defaultQuestion);
+  const [voteMode, setVoteMode] = useState<'countdown_30s' | 'async_manual'>('countdown_30s');
   const [anonymous, setAnonymous] = useState(true);
   const [stance, setStance] = useState<BlindVoteStance>('conditional');
   const [reason, setReason] = useState('');
@@ -49,33 +48,46 @@ export function BlindVotePanel({
   const [error, setError] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
+  const stanceLabels: Record<BlindVoteStance, string> = {
+    support: t('支持做', 'Go for it'),
+    conditional: t('有条件再做', 'Only if...'),
+    oppose: t('先别做', 'Hold off'),
+  };
+
   useEffect(() => {
     if (liveRound) setRound(liveRound);
   }, [liveRound]);
 
+  const updateRound = useCallback(
+    (next: BlindVoteRoundView | null) => {
+      setRound(next);
+      onRoundChange?.(next);
+    },
+    [onRoundChange],
+  );
+
   const refresh = useCallback(async () => {
     try {
       const res = await getBlindVoteState(sessionId);
-      setRound(res.active);
+      updateRound(res.active);
       if (res.active?.status === 'revealed') {
         onRevealed?.(res.active);
       }
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
     }
-  }, [sessionId, onRevealed]);
+  }, [sessionId, onRevealed, updateRound]);
 
   useEffect(() => {
     void refresh();
   }, [refresh]);
 
-  // 开票前每秒刷新倒计时，并在截止时间到达后立刻向服务端拉取统一揭晓结果
   useEffect(() => {
-    if (!round || round.status !== 'open') return;
+    if (!round || round.status !== 'open' || isAsyncManualVote(round)) return;
     const timer = setInterval(() => {
-      const t = Date.now();
-      setNowMs(t);
-      if (t >= round.endsAt) {
+      const now = Date.now();
+      setNowMs(now);
+      if (now >= round.endsAt) {
         clearInterval(timer);
         void refresh();
       }
@@ -88,11 +100,16 @@ export function BlindVotePanel({
     setError(null);
     try {
       const res = await startBlindVote(sessionId, {
-        question: questionDraft.trim() || defaultQuestion || '这件事你现在最真实的直觉判断是什么？',
-        durationSec: 30,
+        question:
+          questionDraft.trim()
+          || defaultQuestion
+          || t('这件事你现在最真实的直觉判断是什么？', 'What is your honest gut call on this right now?'),
+        durationSec: voteMode === 'async_manual' ? 86400 : 30,
         anonymous,
+        mode: voteMode,
+        manualReveal: voteMode === 'async_manual',
       });
-      setRound(res.round);
+      updateRound(res.round);
       setReason('');
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
@@ -111,7 +128,7 @@ export function BlindVotePanel({
         reason: reason.trim(),
         ...(voterName ? { voterName } : {}),
       });
-      setRound(res.round);
+      updateRound(res.round);
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -125,7 +142,7 @@ export function BlindVotePanel({
     setError(null);
     try {
       const res = await revealBlindVote(sessionId, round.id);
-      setRound(res.round);
+      updateRound(res.round);
       onRevealed?.(res.round);
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
@@ -134,25 +151,33 @@ export function BlindVotePanel({
     }
   };
 
-  const remainSec = round && round.status === 'open'
+  const asyncMode = isAsyncManualVote(round);
+  const remainSec = round && round.status === 'open' && !asyncMode
     ? Math.max(0, Math.ceil((round.endsAt - nowMs) / 1000))
     : 0;
-  const pctLeft = round && round.status === 'open'
+  const pctLeft = round && round.status === 'open' && !asyncMode
     ? Math.max(0, Math.min(100, (remainSec / Math.max(1, round.durationSec)) * 100))
-    : 0;
+    : 100;
 
   return (
-    <section className="m33-panel m33-vote-panel" aria-label="30 秒互不可见盲投">
+    <section className="m33-panel m33-vote-panel" aria-label={t('互不可见盲投', 'Blind Team Vote')}>
       <header className="m33-panel-head">
         <div>
-          <h3 className="m33-panel-title">开聊前 30 秒底牌盲投</h3>
+          <h3 className="m33-panel-title">{t('开聊前底牌盲投', 'Blind Vote Before Talking')}</h3>
           <p className="m33-panel-sub">
-            先各自把真实想法锁下来，截止前谁也看不到别人的选择，避免先说话的人带偏全场
+            {t(
+              '先各自把真实想法锁下来，开票前谁也看不到别人的选择，避免先说话的人带偏全场',
+              'Lock in honest views privately first — nobody sees anyone else until reveal, so the loudest voice cannot steer the room',
+            )}
           </p>
         </div>
         {round && (
           <span className={`m33-pill ${round.status === 'open' ? 'is-live' : 'is-done'} num`}>
-            {round.status === 'open' ? `还剩 ${remainSec} 秒` : '已开票'}
+            {round.status === 'open'
+              ? asyncMode
+                ? t('异步收集 · 手动开票', 'Async · Manual reveal')
+                : (isEn ? `${remainSec}s left` : `还剩 ${remainSec} 秒`)
+              : t('已开票', 'Revealed')}
           </span>
         )}
       </header>
@@ -166,11 +191,31 @@ export function BlindVotePanel({
               type="text"
               className="rp-input"
               maxLength={160}
-              placeholder="输入本次要大家先匿名表态的一句话问题…"
-              aria-label="盲投问题"
+              placeholder={t('输入本次要大家先匿名表态的一句话问题…', 'One short question for everyone to vote on privately...')}
+              aria-label={t('盲投问题', 'Vote question')}
               value={questionDraft}
               onChange={(e) => setQuestionDraft(e.target.value)}
             />
+            <div className="m33-stance-row" role="radiogroup" aria-label={t('盲投节奏模式', 'Vote timing mode')}>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={voteMode === 'countdown_30s'}
+                className={`capsule-btn${voteMode === 'countdown_30s' ? ' on' : ''}`}
+                onClick={() => setVoteMode('countdown_30s')}
+              >
+                {t('30 秒现场倒计时', '30s live countdown')}
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={voteMode === 'async_manual'}
+                className={`capsule-btn${voteMode === 'async_manual' ? ' on' : ''}`}
+                onClick={() => setVoteMode('async_manual')}
+              >
+                {t('跨时区异步（房主手动开票）', 'Cross-timezone async (manual reveal)')}
+              </button>
+            </div>
             <div className="m33-row between">
               <label className="rp-check-row">
                 <input
@@ -178,7 +223,7 @@ export function BlindVotePanel({
                   checked={anonymous}
                   onChange={(e) => setAnonymous(e.target.checked)}
                 />
-                <span>开票时隐去投票人名字</span>
+                <span>{t('开票时隐去投票人名字', 'Hide voter names on reveal')}</span>
               </label>
               <button
                 type="button"
@@ -186,7 +231,9 @@ export function BlindVotePanel({
                 disabled={busy}
                 onClick={() => void handleStart()}
               >
-                {round ? '再发起一轮 30 秒盲投' : '发起 30 秒盲投'}
+                {round
+                  ? (voteMode === 'async_manual' ? t('再发起一轮异步盲投', 'Start new async vote') : t('再发起一轮 30 秒盲投', 'Start new 30s vote'))
+                  : (voteMode === 'async_manual' ? t('发起异步盲投', 'Start async vote') : t('发起 30 秒盲投', 'Start 30s vote'))}
               </button>
             </div>
           </div>
@@ -196,12 +243,16 @@ export function BlindVotePanel({
       {round && round.status === 'open' && (
         <div className="m33-card m33-vote-live">
           <div className="m33-vote-question">{round.question}</div>
-          <div className="m33-progress-track" aria-hidden="true">
-            <div className="m33-progress-fill" style={{ width: `${pctLeft}%` }} />
-          </div>
+          {!asyncMode && (
+            <div className="m33-progress-track" aria-hidden="true">
+              <div className="m33-progress-fill" style={{ width: `${pctLeft}%` }} />
+            </div>
+          )}
           <div className="m33-row between">
             <span className="meta num">
-              已有 {round.submittedCount} 人锁好底牌 · 截止前服务端严格互不可见
+              {isEn
+                ? `${round.submittedCount} locked in · Hidden until reveal`
+                : `已有 ${round.submittedCount} 人锁好底牌 · 开票前严格互不可见`}
             </span>
             {isHost && (
               <button
@@ -210,12 +261,12 @@ export function BlindVotePanel({
                 disabled={busy}
                 onClick={() => void handleReveal()}
               >
-                提前开票
+                {asyncMode ? t('立即手动开票', 'Reveal votes now') : t('提前开票', 'Reveal early')}
               </button>
             )}
           </div>
 
-          <div className="m33-stance-row" role="radiogroup" aria-label="你的真实立场">
+          <div className="m33-stance-row" role="radiogroup" aria-label={t('你的真实立场', 'Your honest call')}>
             {VOTE_STANCES.map((s) => (
               <button
                 key={s}
@@ -225,7 +276,7 @@ export function BlindVotePanel({
                 className={`capsule-btn${stance === s ? ' on' : ''}`}
                 onClick={() => setStance(s)}
               >
-                {VOTE_STANCE_LABELS[s]}
+                {stanceLabels[s]}
               </button>
             ))}
           </div>
@@ -235,8 +286,8 @@ export function BlindVotePanel({
               type="text"
               className="rp-input"
               maxLength={200}
-              placeholder="一句话写下你最看重或最担心的理由…"
-              aria-label="你的投票理由"
+              placeholder={t('一句话写下你最看重或最担心的理由…', 'One line on what matters most or worries you most...')}
+              aria-label={t('你的投票理由', 'Your reason')}
               value={reason}
               onChange={(e) => setReason(e.target.value)}
             />
@@ -246,13 +297,15 @@ export function BlindVotePanel({
               disabled={!reason.trim() || busy}
               onClick={() => void handleCast()}
             >
-              {round.myBallot ? '更新我的底牌' : '锁住我的底牌'}
+              {round.myBallot ? t('更新我的底牌', 'Update my vote') : t('锁住我的底牌', 'Lock my vote')}
             </button>
           </div>
 
           {round.myBallot && (
             <div className="meta">
-              你已锁好：{VOTE_STANCE_LABELS[round.myBallot.stance]} — “{round.myBallot.reason}”（仅你自己可见，倒计时结束统一揭晓）
+              {isEn
+                ? `Locked in: ${stanceLabels[round.myBallot.stance]} — "${round.myBallot.reason}" (private until reveal)`
+                : `你已锁好：${stanceLabels[round.myBallot.stance]} — “${round.myBallot.reason}”（仅你自己可见，开票时统一揭晓）`}
             </div>
           )}
         </div>
@@ -271,9 +324,15 @@ export function BlindVotePanel({
                 <button
                   type="button"
                   className="rp-link-btn"
-                  onClick={() => onDiscussDivergence(`@所有人 刚开票出现分歧：${round.summary!.divergences[0]}，请大家和顾问一起拆解这个分歧点`)}
+                  onClick={() =>
+                    onDiscussDivergence(
+                      isEn
+                        ? `@Everyone Our blind vote split here: ${round.summary!.divergences[0]} — let's unpack this together`
+                        : `@所有人 刚开票出现分歧：${round.summary!.divergences[0]}，请大家和顾问一起拆解这个分歧点`,
+                    )
+                  }
                 >
-                  把这条分歧直接 @所有人 讨论 →
+                  {t('把这条分歧直接 @所有人 讨论 →', 'Discuss this split with @Everyone →')}
                 </button>
               )}
             </div>
@@ -281,7 +340,7 @@ export function BlindVotePanel({
           <div className="m33-list">
             {(round.ballots ?? []).map((b, idx) => (
               <div className="m33-ballot-row" key={`${b.voterId}:${idx}`}>
-                <span className={`stance s-${b.stance}`}>{VOTE_STANCE_LABELS[b.stance]}</span>
+                <span className={`stance s-${b.stance}`}>{stanceLabels[b.stance]}</span>
                 <span className="m33-ballot-body">
                   <b>{b.voterName}</b>：{b.reason}
                 </span>

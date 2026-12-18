@@ -1,12 +1,13 @@
 import { useMemo, useState } from 'react';
 import type { CashflowProjection, InquiryKind } from '@arkhe/shared-contracts';
-import { formatCny } from './format';
+import { CURRENCIES, type CurrencyCode } from '@arkhe/i18n-locales';
+import { formatMoney } from './format';
+import { useAppPrefs } from './i18n';
 import {
   computeAllThinkingTools,
-  MOAT_PLAIN_LABELS,
+  getMoatPlainLabels,
+  getThinkingTools,
   pickPrimaryToolId,
-  simulateNegotiationReply,
-  THINKING_TOOLS,
   type FeatureBucket,
   type SingleLedgerState,
   type ThinkingToolId,
@@ -19,21 +20,23 @@ export interface ThinkingToolsPanelProps {
   onLedgerChange(updater: (prev: SingleLedgerState) => SingleLedgerState): void;
   baseCashflow?: CashflowProjection | null;
   onOpenBmcCanvas?(): void;
+  onOpenNegotiationPractice?(): void;
 }
 
-const FEATURE_BUCKET_LABELS: Record<FeatureBucket, string> = {
+const FEATURE_BUCKET_LABELS_ZH: Record<FeatureBucket, string> = {
   must_have: '没有会骂人',
   better_more: '越多越好',
   delighter: '有了才惊喜',
   cut_now: '现在先砍掉',
 };
 
-/**
- * M3.2 12 个跨工具实时联动小工具（Opus §2.3 & §三 渐进披露）：
- * - 默认只亮 1 个当前最合用的工具，其余 11 个收在「还有 11 个小工具 ›」按钮后
- * - 改一处价格/账期/概率/功能，全部工具与 12 个月现金流同步重算
- * - 学术方法出处一律折叠在「查看背后依据」（data-audit-detail）
- */
+const FEATURE_BUCKET_LABELS_EN: Record<FeatureBucket, string> = {
+  must_have: 'Must-have',
+  better_more: 'More is better',
+  delighter: 'Nice surprise',
+  cut_now: 'Cut for now',
+};
+
 export function ThinkingToolsPanel({
   idea,
   kind = null,
@@ -41,68 +44,54 @@ export function ThinkingToolsPanel({
   onLedgerChange,
   baseCashflow = null,
   onOpenBmcCanvas,
+  onOpenNegotiationPractice,
 }: ThinkingToolsPanelProps) {
+  const { locale, isEn, currency, setCurrency, t } = useAppPrefs();
+  const tools = useMemo(() => getThinkingTools(locale), [locale]);
+  const moatLabels = useMemo(() => getMoatPlainLabels(locale), [locale]);
+  const bucketLabels = isEn ? FEATURE_BUCKET_LABELS_EN : FEATURE_BUCKET_LABELS_ZH;
+
   const recommendedId = useMemo(
     () => pickPrimaryToolId(idea, kind, Boolean(baseCashflow)),
     [idea, kind, baseCashflow],
   );
   const [selectedId, setSelectedId] = useState<ThinkingToolId | null>(null);
   const [showAllTools, setShowAllTools] = useState(false);
-  const [negDraft, setNegDraft] = useState('');
 
   const activeId = selectedId ?? recommendedId;
-  const activeMeta = THINKING_TOOLS.find((t) => t.id === activeId) ?? THINKING_TOOLS[0];
+  const activeMeta = tools.find((item) => item.id === activeId) ?? tools[0];
   const computed = useMemo(
-    () => computeAllThinkingTools(ledger, baseCashflow),
-    [ledger, baseCashflow],
+    () => computeAllThinkingTools(ledger, baseCashflow, locale),
+    [ledger, baseCashflow, locale],
   );
 
+  const money = (v: number) => formatMoney(v, currency, locale);
   const patchLedger = (patch: Partial<SingleLedgerState>) => {
     onLedgerChange((prev) => ({ ...prev, ...patch }));
   };
 
-  const handleSendNegotiation = () => {
-    const line = negDraft.trim();
-    if (!line) return;
-    const reply = simulateNegotiationReply(line, ledger);
-    onLedgerChange((prev) => ({
-      ...prev,
-      negotiationHistory: [
-        ...prev.negotiationHistory,
-        {
-          id: `neg-${Date.now()}`,
-          userLine: line,
-          counterLine: reply.counterLine,
-          riskHint: reply.riskHint,
-        },
-      ],
-    }));
-    setNegDraft('');
-  };
-
-  const handleUndoNegotiation = () => {
-    onLedgerChange((prev) => ({
-      ...prev,
-      negotiationHistory: prev.negotiationHistory.slice(0, -1),
-    }));
-  };
-
   const renderToolBody = () => {
     switch (activeId) {
-      case 'ev_tree':
+      case 'ev_tree': {
+        const isOneWay =
+          computed.evTree.decisionKindLabel === '退不回来的大决定' ||
+          computed.evTree.decisionKindLabel === 'Hard-to-reverse decision';
         return (
           <div className="tt-body">
             <div className="tt-pill-row">
-              <span className={`tt-tag ${computed.evTree.decisionKindLabel === '退不回来的大决定' ? 'warn' : 'ok'}`}>
+              <span className={`tt-tag ${isOneWay ? 'warn' : 'ok'}`}>
                 {computed.evTree.decisionKindLabel}
               </span>
               <span className="tt-meta num">
-                留出安全余量后成算约 {computed.evTree.adjustedProbPct}%
+                {t(
+                  `留出安全余量后成算约 ${computed.evTree.adjustedProbPct}%`,
+                  `After safety margin: ~${computed.evTree.adjustedProbPct}% odds`,
+                )}
               </span>
             </div>
             <label className="tt-slider">
               <div className="tt-slider-head">
-                <span>你觉得做成的把握</span>
+                <span>{t('你觉得做成的把握', 'Your estimated chance of success')}</span>
                 <b className="num">{ledger.successProbPct}%</b>
               </div>
               <input
@@ -116,8 +105,8 @@ export function ThinkingToolsPanel({
             </label>
             <label className="tt-slider">
               <div className="tt-slider-head">
-                <span>单客价格</span>
-                <b className="num">{formatCny(ledger.unitPriceCny)}</b>
+                <span>{t('单客价格', 'Price per order')}</span>
+                <b className="num">{money(ledger.unitPriceCny)}</b>
               </div>
               <input
                 type="range"
@@ -130,21 +119,22 @@ export function ThinkingToolsPanel({
             </label>
             <div className="tt-kpi-grid">
               <div className="tt-kpi">
-                <span>平均能赚</span>
-                <strong className="num">{formatCny(computed.evTree.expectedValueCny)}</strong>
+                <span>{t('平均能赚', 'Expected net')}</span>
+                <strong className="num">{money(computed.evTree.expectedValueCny)}</strong>
               </div>
               <div className="tt-kpi">
-                <span>做顺一年赚</span>
-                <strong className="num">{formatCny(computed.evTree.upsideAnnualNetCny)}</strong>
+                <span>{t('做顺一年赚', 'Good-year upside')}</span>
+                <strong className="num">{money(computed.evTree.upsideAnnualNetCny)}</strong>
               </div>
               <div className="tt-kpi">
-                <span>做砸最多亏</span>
-                <strong className="num">{formatCny(computed.evTree.downsideLossCny)}</strong>
+                <span>{t('做砸最多亏', 'Worst-case loss')}</span>
+                <strong className="num">{money(computed.evTree.downsideLossCny)}</strong>
               </div>
             </div>
             <p className="tt-hint">{computed.evTree.verdictHint}</p>
           </div>
         );
+      }
 
       case 'seven_hats': {
         const cur = computed.sevenSteps[ledger.sevenStepIndex] ?? computed.sevenSteps[0];
@@ -163,7 +153,9 @@ export function ThinkingToolsPanel({
               ))}
             </div>
             <div className="tt-focus-card">
-              <div className="tt-focus-title">第 {cur.step} 步：{cur.label}</div>
+              <div className="tt-focus-title">
+                {t(`第 ${cur.step} 步：${cur.label}`, `Step ${cur.step}: ${cur.label}`)}
+              </div>
               <p className="tt-meta">{cur.prompt}</p>
               <p className="tt-live-text">{cur.livePoint}</p>
               <div className="tt-row-end">
@@ -173,15 +165,17 @@ export function ThinkingToolsPanel({
                   disabled={ledger.sevenStepIndex <= 0}
                   onClick={() => patchLedger({ sevenStepIndex: Math.max(0, ledger.sevenStepIndex - 1) })}
                 >
-                  上一步
+                  {t('上一步', 'Previous')}
                 </button>
                 <button
                   type="button"
                   className="btn primary"
                   disabled={ledger.sevenStepIndex >= computed.sevenSteps.length - 1}
-                  onClick={() => patchLedger({ sevenStepIndex: Math.min(computed.sevenSteps.length - 1, ledger.sevenStepIndex + 1) })}
+                  onClick={() =>
+                    patchLedger({ sevenStepIndex: Math.min(computed.sevenSteps.length - 1, ledger.sevenStepIndex + 1) })
+                  }
                 >
-                  下一个角度
+                  {t('下一个角度', 'Next angle')}
                 </button>
               </div>
             </div>
@@ -194,8 +188,8 @@ export function ThinkingToolsPanel({
           <div className="tt-body">
             <label className="tt-slider">
               <div className="tt-slider-head">
-                <span>客户多久给你回款</span>
-                <b className="num">{ledger.receivableDays} 天</b>
+                <span>{t('客户多久给你回款', 'Days until customers pay you')}</span>
+                <b className="num">{t(`${ledger.receivableDays} 天`, `${ledger.receivableDays} days`)}</b>
               </div>
               <input
                 type="range"
@@ -208,8 +202,8 @@ export function ThinkingToolsPanel({
             </label>
             <label className="tt-slider">
               <div className="tt-slider-head">
-                <span>货压在手里的天数</span>
-                <b className="num">{ledger.inventoryDays} 天</b>
+                <span>{t('货压在手里的天数', 'Days inventory sits on hand')}</span>
+                <b className="num">{t(`${ledger.inventoryDays} 天`, `${ledger.inventoryDays} days`)}</b>
               </div>
               <input
                 type="range"
@@ -222,8 +216,8 @@ export function ThinkingToolsPanel({
             </label>
             <label className="tt-slider">
               <div className="tt-slider-head">
-                <span>供应商给你的账期</span>
-                <b className="num">{ledger.payableDays} 天</b>
+                <span>{t('供应商给你的账期', 'Days suppliers let you wait')}</span>
+                <b className="num">{t(`${ledger.payableDays} 天`, `${ledger.payableDays} days`)}</b>
               </div>
               <input
                 type="range"
@@ -236,17 +230,19 @@ export function ThinkingToolsPanel({
             </label>
             <div className="tt-kpi-grid">
               <div className="tt-kpi">
-                <span>需要垫钱周期</span>
-                <strong className="num">{computed.cashCycle.cycleDays} 天</strong>
+                <span>{t('需要垫钱周期', 'Cash wait cycle')}</span>
+                <strong className="num">{t(`${computed.cashCycle.cycleDays} 天`, `${computed.cashCycle.cycleDays}d`)}</strong>
               </div>
               <div className="tt-kpi">
-                <span>大约要准备周转金</span>
-                <strong className="num">{formatCny(computed.cashCycle.workingCapitalGapCny)}</strong>
+                <span>{t('大约要准备周转金', 'Working cash needed')}</span>
+                <strong className="num">{money(computed.cashCycle.workingCapitalGapCny)}</strong>
               </div>
               <div className="tt-kpi">
-                <span>现金最低点</span>
+                <span>{t('现金最低点', 'Lowest cash month')}</span>
                 <strong className="num">
-                  {computed.cashCycle.worstCashMonth ? `第 ${computed.cashCycle.worstCashMonth} 月` : '—'}
+                  {computed.cashCycle.worstCashMonth
+                    ? t(`第 ${computed.cashCycle.worstCashMonth} 月`, `Month ${computed.cashCycle.worstCashMonth}`)
+                    : '—'}
                 </strong>
               </div>
             </div>
@@ -268,7 +264,7 @@ export function ThinkingToolsPanel({
                     </div>
                     <div className="tt-inline-inputs">
                       <label>
-                        <span>出钱（元）</span>
+                        <span>{t(`出钱（${currency}）`, `Cash put in (${currency})`)}</span>
                         <input
                           type="number"
                           min={0}
@@ -284,7 +280,7 @@ export function ThinkingToolsPanel({
                         />
                       </label>
                       <label>
-                        <span>每月出力（小时）</span>
+                        <span>{t('每月出力（小时）', 'Monthly hours')}</span>
                         <input
                           type="number"
                           min={0}
@@ -305,7 +301,12 @@ export function ThinkingToolsPanel({
                 );
               })}
             </div>
-            <p className="tt-hint">真金白银按 2 倍风险折算，出力按市场时薪折算，谁中途退出也算得清清楚楚。</p>
+            <p className="tt-hint">
+              {t(
+                '真金白银按 2 倍风险折算，出力按市场时薪折算，谁中途退出也算得清清楚楚。',
+                'Cash counts at 2× risk weight and hours at market rate, so any split or exit stays fair and transparent.',
+              )}
+            </p>
           </div>
         );
 
@@ -331,10 +332,10 @@ export function ThinkingToolsPanel({
                 <div className="tt-feature-row" key={f.id}>
                   <div className="tt-feature-main">
                     <span>{f.name}</span>
-                    <span className="tt-meta num">{formatCny(f.devCostCny)}</span>
+                    <span className="tt-meta num">{money(f.devCostCny)}</span>
                   </div>
                   <select
-                    aria-label={`${f.name} 分类`}
+                    aria-label={t(`${f.name} 分类`, `${f.name} priority`)}
                     value={f.bucket}
                     onChange={(e) => {
                       const bucket = e.target.value as FeatureBucket;
@@ -344,9 +345,9 @@ export function ThinkingToolsPanel({
                       }));
                     }}
                   >
-                    {(Object.keys(FEATURE_BUCKET_LABELS) as FeatureBucket[]).map((b) => (
+                    {(Object.keys(bucketLabels) as FeatureBucket[]).map((b) => (
                       <option key={b} value={b}>
-                        {FEATURE_BUCKET_LABELS[b]}
+                        {bucketLabels[b]}
                       </option>
                     ))}
                   </select>
@@ -354,8 +355,10 @@ export function ThinkingToolsPanel({
               ))}
             </div>
             <p className="tt-hint num">
-              先砍掉 {computed.kanoSummary.cutCount} 项，能省下 {formatCny(computed.kanoSummary.savedCostCny)}，启动投入降到{' '}
-              {formatCny(computed.kanoSummary.effectiveInvestCny)}（已同步到全部算账工具）。
+              {t(
+                `先砍掉 ${computed.kanoSummary.cutCount} 项，能省下 ${money(computed.kanoSummary.savedCostCny)}，启动投入降到 ${money(computed.kanoSummary.effectiveInvestCny)}（已同步到全部算账工具）。`,
+                `Cutting ${computed.kanoSummary.cutCount} item(s) saves ${money(computed.kanoSummary.savedCostCny)}, bringing upfront spend down to ${money(computed.kanoSummary.effectiveInvestCny)} (synced everywhere).`,
+              )}
             </p>
           </div>
         );
@@ -364,7 +367,7 @@ export function ThinkingToolsPanel({
         return (
           <div className="tt-body">
             <div className="tt-check-list">
-              {MOAT_PLAIN_LABELS.map((label, idx) => (
+              {moatLabels.map((label, idx) => (
                 <label className="tt-check-row" key={label}>
                   <input
                     type="checkbox"
@@ -383,7 +386,15 @@ export function ThinkingToolsPanel({
               ))}
             </div>
             <p className="tt-hint">
-              占了 <b className="num">{computed.moatSummary.checkedCount}/7</b> 条：{computed.moatSummary.verdict}
+              {isEn ? (
+                <>
+                  Checked <b className="num">{computed.moatSummary.checkedCount}/7</b>: {computed.moatSummary.verdict}
+                </>
+              ) : (
+                <>
+                  占了 <b className="num">{computed.moatSummary.checkedCount}/7</b> 条：{computed.moatSummary.verdict}
+                </>
+              )}
             </p>
           </div>
         );
@@ -400,7 +411,7 @@ export function ThinkingToolsPanel({
                     patchLedger({ jumpFlags: { ...ledger.jumpFlags, newCustomer: e.target.checked } })
                   }
                 />
-                <span>换了一批全新的客户（之前没打过交道）</span>
+                <span>{t('换了一批全新的客户（之前没打过交道）', 'Brand-new customer group (never served before)')}</span>
               </label>
               <label className="tt-check-row">
                 <input
@@ -410,7 +421,7 @@ export function ThinkingToolsPanel({
                     patchLedger({ jumpFlags: { ...ledger.jumpFlags, newProduct: e.target.checked } })
                   }
                 />
-                <span>换了一套全新的产品或服务（之前没做过）</span>
+                <span>{t('换了一套全新的产品或服务（之前没做过）', 'Brand-new product or service (never built before)')}</span>
               </label>
               <label className="tt-check-row">
                 <input
@@ -420,7 +431,7 @@ export function ThinkingToolsPanel({
                     patchLedger({ jumpFlags: { ...ledger.jumpFlags, newRegion: e.target.checked } })
                   }
                 />
-                <span>换了一个全新的地方或渠道（比如跨城或卖到国外）</span>
+                <span>{t('换了一个全新的地方或渠道（比如跨城或卖到国外）', 'Brand-new region or channel (e.g. new city or country)')}</span>
               </label>
             </div>
             <div className="tt-focus-card">
@@ -435,22 +446,27 @@ export function ThinkingToolsPanel({
           <div className="tt-body">
             <div className="tt-kpi-grid">
               <div className="tt-kpi">
-                <span>每单毛利</span>
-                <strong className="num">{formatCny(ledger.unitPriceCny - ledger.unitCostCny)}</strong>
+                <span>{t('每单毛利', 'Margin / order')}</span>
+                <strong className="num">{money(ledger.unitPriceCny - ledger.unitCostCny)}</strong>
               </div>
               <div className="tt-kpi">
-                <span>月固定开销</span>
-                <strong className="num">{formatCny(ledger.monthlyFixedCostCny)}</strong>
+                <span>{t('月固定开销', 'Monthly fixed cost')}</span>
+                <strong className="num">{money(ledger.monthlyFixedCostCny)}</strong>
               </div>
               <div className="tt-kpi">
-                <span>停手底线</span>
-                <strong className="num">{formatCny(ledger.stopLossCny)}</strong>
+                <span>{t('停手底线', 'Stop-loss limit')}</span>
+                <strong className="num">{money(ledger.stopLossCny)}</strong>
               </div>
             </div>
-            <p className="tt-hint">九个格子有任何一格说不清楚，就先别急着砸钱。</p>
+            <p className="tt-hint">
+              {t(
+                '九个格子有任何一格说不清楚，就先别急着砸钱。',
+                'If any of the 9 boxes is still fuzzy, hold off on spending big money.',
+              )}
+            </p>
             {onOpenBmcCanvas && (
               <button type="button" className="btn ghost" onClick={onOpenBmcCanvas}>
-                打开完整生意九宫格 →
+                {t('打开完整生意九宫格 →', 'Open full 9-box business grid →')}
               </button>
             )}
           </div>
@@ -459,42 +475,25 @@ export function ThinkingToolsPanel({
       case 'negotiation':
         return (
           <div className="tt-body">
-            <div className="tt-neg-log">
-              {ledger.negotiationHistory.length === 0 ? (
-                <p className="tt-meta">
-                  还没有练习记录。先在下面写一句你准备跟客户、房东或合伙人说的话，练到不心虚为止。
-                </p>
-              ) : (
-                ledger.negotiationHistory.map((turn) => (
-                  <div className="tt-neg-turn" key={turn.id}>
-                    <div className="tt-neg-you">你说：{turn.userLine}</div>
-                    <div className="tt-neg-them">对方分身：{turn.counterLine}</div>
-                    <div className="tt-neg-tip">提醒：{turn.riskHint}</div>
-                  </div>
-                ))
-              )}
-            </div>
-            <div className="tt-neg-input">
-              <input
-                type="text"
-                value={negDraft}
-                placeholder="试着先开一句条件，比如：首单先付 50% 定金…"
-                onChange={(e) => setNegDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    handleSendNegotiation();
-                  }
-                }}
-              />
-              <button type="button" className="btn primary" onClick={handleSendNegotiation}>
-                说这句
-              </button>
-              {ledger.negotiationHistory.length > 0 && (
-                <button type="button" className="btn ghost" onClick={handleUndoNegotiation}>
-                  退回重说
+            <div className="tt-focus-card">
+              <div className="tt-focus-title">
+                {t('直接用真实的对方分身 1v1 练谈判', 'Practice 1-on-1 with a real counterpart twin')}
+              </div>
+              <p className="tt-hint">
+                {t(
+                  '我们已经把谈判练手统一升级为真实对话引擎：先导入聊天记录、文档或发 3 分钟手机问卷建成对方分身，再由他用真实脾气和底线跟你来回过招，随时能退回重说。',
+                  'Negotiation practice now runs on our real counterpart engine: build a twin from chat logs, notes, or a 3-minute mobile survey, then rehearse back-and-forth with undo support.',
+                )}
+              </p>
+              <div className="tt-row-end">
+                <button
+                  type="button"
+                  className="btn primary"
+                  onClick={() => onOpenNegotiationPractice?.()}
+                >
+                  {t('打开真实谈判练手室 →', 'Open real negotiation practice →')}
                 </button>
-              )}
+              </div>
             </div>
           </div>
         );
@@ -504,8 +503,8 @@ export function ThinkingToolsPanel({
           <div className="tt-body">
             <label className="tt-slider">
               <div className="tt-slider-head">
-                <span>守好老本行，一年大概能赚</span>
-                <b className="num">{formatCny(ledger.keepCurrentAnnualProfitCny)}</b>
+                <span>{t('守好老本行，一年大概能赚', 'Expected yearly net if you stay put')}</span>
+                <b className="num">{money(ledger.keepCurrentAnnualProfitCny)}</b>
               </div>
               <input
                 type="range"
@@ -518,22 +517,28 @@ export function ThinkingToolsPanel({
             </label>
             <div className="tt-kpi-grid">
               <div className="tt-kpi">
-                <span>做这件新事</span>
-                <strong className="num">{formatCny(computed.keepCurrentCompare.doNewAnnualCny)}</strong>
+                <span>{t('做这件新事', 'Do the new move')}</span>
+                <strong className="num">{money(computed.keepCurrentCompare.doNewAnnualCny)}</strong>
               </div>
               <div className="tt-kpi">
-                <span>守好老本行</span>
-                <strong className="num">{formatCny(computed.keepCurrentCompare.keepOldAnnualCny)}</strong>
+                <span>{t('守好老本行', 'Keep current path')}</span>
+                <strong className="num">{money(computed.keepCurrentCompare.keepOldAnnualCny)}</strong>
               </div>
               <div className="tt-kpi">
-                <span>里外里差额</span>
-                <strong className="num">{formatCny(computed.keepCurrentCompare.incrementalDiffCny)}</strong>
+                <span>{t('里外里差额', 'Net difference')}</span>
+                <strong className="num">{money(computed.keepCurrentCompare.incrementalDiffCny)}</strong>
               </div>
             </div>
             <p className="tt-hint">
               {computed.keepCurrentCompare.worthSwitching
-                ? '账面上比守老本行多赚，值得拿小钱试水验证。'
-                : '账面上还不如把精力放在老本行里，除非你能把新事的毛利或单量再拉高一档。'}
+                ? t(
+                    '账面上比守老本行多赚，值得拿小钱试水验证。',
+                    'On paper this beats staying put — worth a small paid pilot to verify.',
+                  )
+                : t(
+                    '账面上还不如把精力放在老本行里，除非你能把新事的毛利或单量再拉高一档。',
+                    'On paper your current work pays better unless you raise margin or order volume.',
+                  )}
             </p>
           </div>
         );
@@ -543,7 +548,7 @@ export function ThinkingToolsPanel({
           <div className="tt-body">
             <label className="tt-slider">
               <div className="tt-slider-head">
-                <span>自动安全余量（防自己太乐观）</span>
+                <span>{t('自动安全余量（防自己太乐观）', 'Safety buffer against over-optimism')}</span>
                 <b className="num">{ledger.optimismMarginPct}%</b>
               </div>
               <input
@@ -557,7 +562,10 @@ export function ThinkingToolsPanel({
             </label>
             <div className="tt-focus-card">
               <div className="tt-focus-title num">
-                你估 {computed.calibrationNote.rawProbPct}% → 留余量后按 {computed.calibrationNote.adjustedProbPct}% 算账
+                {t(
+                  `你估 ${computed.calibrationNote.rawProbPct}% → 留余量后按 ${computed.calibrationNote.adjustedProbPct}% 算账`,
+                  `Your ${computed.calibrationNote.rawProbPct}% → buffered to ${computed.calibrationNote.adjustedProbPct}%`,
+                )}
               </div>
               <p className="tt-hint">{computed.calibrationNote.plainHint}</p>
             </div>
@@ -567,21 +575,48 @@ export function ThinkingToolsPanel({
   };
 
   return (
-    <section className="tt-panel" aria-label="思考小工具">
+    <section className="tt-panel" aria-label={t('思考小工具', 'Thinking tools')}>
+      <div className="tt-currency-bar">
+        <span className="meta">{t('算账币种', 'Currency')}</span>
+        <div className="tt-currency-pills" role="group" aria-label={t('切换算账币种', 'Switch currency')}>
+          {CURRENCIES.map((c) => (
+            <button
+              key={c.code}
+              type="button"
+              className={`tt-cur-pill${currency === c.code ? ' on' : ''}`}
+              onClick={() => setCurrency(c.code as CurrencyCode)}
+            >
+              {c.symbol} {c.code}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {ledger.prefillNotes && ledger.prefillNotes.length > 0 && (
+        <div className="tt-prefill-banner">
+          {t('已自动预填：', 'Auto-prefilled: ')}
+          {ledger.prefillNotes.join(' · ')}
+        </div>
+      )}
+
       <div className="tt-card">
         <div className="tt-card-head">
           <div>
             <h3 className="tt-title">{activeMeta.title}</h3>
             <p className="tt-sub">{activeMeta.subtitle}</p>
           </div>
-          {activeId === recommendedId && <span className="tt-rec-badge">此刻最合用</span>}
+          {activeId === recommendedId && (
+            <span className="tt-rec-badge">{t('此刻最合用', 'Best fit now')}</span>
+          )}
         </div>
 
         {renderToolBody()}
 
         <details className="tt-origin" data-audit-detail="true">
-          <summary>查看背后依据</summary>
-          <p className="tt-origin-note">下面是给较真的人看的原始数据和方法出处</p>
+          <summary>{t('查看背后依据', 'View method source')}</summary>
+          <p className="tt-origin-note">
+            {t('下面是给较真的人看的原始数据和方法出处', 'Raw data and method origins for readers who want details')}
+          </p>
           <p className="tt-origin-method">（{activeMeta.methodOrigin}）</p>
         </details>
       </div>
@@ -593,12 +628,14 @@ export function ThinkingToolsPanel({
           aria-expanded={showAllTools}
           onClick={() => setShowAllTools((v) => !v)}
         >
-          {showAllTools ? '收起其余小工具' : '还有 11 个小工具 ›'}
+          {showAllTools
+            ? t('收起其余小工具', 'Hide other tools')
+            : t('还有 11 个小工具 ›', '11 more thinking tools ›')}
         </button>
 
         {showAllTools && (
-          <div className="tt-grid" role="list" aria-label="全部思考小工具">
-            {THINKING_TOOLS.map((tool) => (
+          <div className="tt-grid" role="list" aria-label={t('全部思考小工具', 'All thinking tools')}>
+            {tools.map((tool) => (
               <button
                 key={tool.id}
                 type="button"

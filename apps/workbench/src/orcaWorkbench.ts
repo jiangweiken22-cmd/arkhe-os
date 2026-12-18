@@ -10,9 +10,11 @@ import {
   type SessionState,
   type Verdict,
 } from '@arkhe/shared-contracts';
+import type { UiLocale } from '@arkhe/i18n-locales';
 import type { ChatRoomReplyRecord, ExtendedSessionSnapshot, OrcadRuntimeStatus } from './m18Types.js';
 import type { ProcessItem, SeatEntry } from './thread.js';
 import { distillShortTitle } from './m19Helpers.js';
+import { plainSeatName } from './i18n.js';
 
 export interface SessionSummaryLike {
   id: string;
@@ -40,12 +42,14 @@ const SEVERITY_RANK: Record<NeedsYouItem['severity'], number> = {
   review: 2,
 };
 
-/** 从会话列表与当前快照推导左栏「待你拍板 · Needs you」事项。 */
+/** 从会话列表与当前快照推导左栏「待你拍板」事项。 */
 export function deriveNeedsYouItems(
   sessions: readonly SessionSummaryLike[],
   currentSnapshot?: ExtendedSessionSnapshot | null,
   acknowledgedIds?: ReadonlySet<string>,
+  locale: UiLocale = 'zh-CN',
 ): NeedsYouItem[] {
+  const isEn = locale === 'en-US';
   const byId = new Map<string, SessionSummaryLike>();
   for (const s of sessions) {
     byId.set(s.id, s);
@@ -69,7 +73,7 @@ export function deriveNeedsYouItems(
       out.push({
         sessionId: s.id,
         title,
-        reason: '通道挂起 · 待恢复',
+        reason: isEn ? 'Paused · Ready to resume' : '通道挂起 · 待恢复',
         severity: 'urgent',
         state: s.state,
         verdict: s.verdict,
@@ -79,7 +83,9 @@ export function deriveNeedsYouItems(
       out.push({
         sessionId: s.id,
         title,
-        reason: s.mode === 'open_inquiry' ? '待答追问 / 待开辩' : '待确认止损与负责人',
+        reason: isEn
+          ? (s.mode === 'open_inquiry' ? 'Waiting on your reply' : 'Set stop-loss & owner')
+          : (s.mode === 'open_inquiry' ? '待答追问 / 待开辩' : '待确认止损与负责人'),
         severity: 'action',
         state: s.state,
         verdict: s.verdict,
@@ -93,7 +99,9 @@ export function deriveNeedsYouItems(
       out.push({
         sessionId: s.id,
         title,
-        reason: s.verdict === 'blocked' ? '红线叫停 · 待复核' : '小步试单 · 待拍板',
+        reason: isEn
+          ? (s.verdict === 'blocked' ? 'Red flag · Needs review' : 'Small test · Your call')
+          : (s.verdict === 'blocked' ? '红线叫停 · 待复核' : '小步试单 · 待拍板'),
         severity: s.verdict === 'blocked' ? 'urgent' : 'review',
         state: s.state,
         verdict: s.verdict,
@@ -147,7 +155,9 @@ export function shortModelName(model: string): string {
 export function buildMentionCandidates(
   seats?: readonly SeatSpec[],
   bindings?: readonly ModelChannelBinding[],
+  locale: UiLocale = 'zh-CN',
 ): MentionCandidate[] {
+  const isEn = locale === 'en-US';
   const modelBySeat = new Map<string, string>();
   for (const b of bindings ?? []) {
     modelBySeat.set(b.seatId, shortModelName(b.primaryModel));
@@ -155,18 +165,22 @@ export function buildMentionCandidates(
 
   const activeSpecs: Array<{ id: SeatId; name: string; focus?: string }> =
     seats && seats.length > 0
-      ? seats.map((s) => ({ id: s.id, name: seatDisplayName(s.id, 'zh-CN', 'executive', seats), focus: s.focus }))
+      ? seats.map((s) => ({
+          id: s.id,
+          name: isEn ? plainSeatName(s.id, seats, 'en-US') : seatDisplayName(s.id, 'zh-CN', 'executive', seats),
+          focus: s.focus,
+        }))
       : (['steward', ...CORE_SEATS] as SeatId[]).map((id) => ({
           id,
-          name: seatDisplayName(id, 'zh-CN', 'executive'),
+          name: isEn ? plainSeatName(id, undefined, 'en-US') : seatDisplayName(id, 'zh-CN', 'executive'),
         }));
 
   const out: MentionCandidate[] = [
     {
       id: 'all',
-      label: '全体专家',
-      aliases: ['全体', '全体专家', '所有人', '大家', 'all', 'everyone'],
-      badge: '召集多席回应',
+      label: isEn ? 'All Advisors' : '全体顾问',
+      aliases: ['全体', '全体专家', '全体顾问', '所有人', '大家', 'all', 'everyone', 'advisors'],
+      badge: isEn ? 'Ask multiple advisors' : '召集多位顾问回应',
       isAll: true,
     },
   ];
@@ -176,7 +190,9 @@ export function buildMentionCandidates(
     if (seen.has(spec.id)) continue;
     seen.add(spec.id);
     const baseAliases = CORE_ALIASES[spec.id] ?? [];
-    const guestTag = isGuestSeat(spec.id) ? '列席顾问' : (modelBySeat.get(spec.id) ?? '在席');
+    const guestTag = isGuestSeat(spec.id)
+      ? (isEn ? 'Guest advisor' : '特邀顾问')
+      : (isEn ? 'Advisor' : '顾问');
     out.push({
       id: spec.id,
       label: spec.name,
@@ -321,7 +337,7 @@ export function parseMentionCommand(
   };
 }
 
-export type SlashCommandId = 'start' | 'ground' | 'fork' | 'canvas' | 'ledger' | 'invite' | 'orcad' | 'export';
+export type SlashCommandId = 'start' | 'ground' | 'fork' | 'canvas' | 'ledger' | 'invite' | 'todo' | 'export';
 
 export interface SlashCommandDef {
   id: SlashCommandId;
@@ -334,13 +350,28 @@ export interface SlashCommandDef {
 export const SLASH_COMMANDS: readonly SlashCommandDef[] = [
   { id: 'start', cmd: '/start', usage: '/start', description: '立即结束追问，让顾问团开聊' },
   { id: 'ground', cmd: '/ground', usage: '/ground [关键词]', description: '全网找资料和真实商业案例' },
-  { id: 'fork', cmd: '/fork', usage: '/fork <新假设>', description: '换个设想试试', requiresArg: true },
+  { id: 'fork', cmd: '/fork', usage: '/fork <新设想>', description: '换个设想试试', requiresArg: true },
   { id: 'canvas', cmd: '/canvas', usage: '/canvas', description: '展开右侧白话生意九宫格体检' },
   { id: 'ledger', cmd: '/ledger', usage: '/ledger', description: '展开右侧 12 个月现金流细账' },
   { id: 'invite', cmd: '/invite', usage: '/invite', description: '打开右侧「在场班子 / 邀请顾问」面板' },
-  { id: 'orcad', cmd: '/orcad', usage: '/orcad', description: '挂进待办清单' },
+  { id: 'todo', cmd: '/todo', usage: '/todo', description: '挂进待办清单' },
   { id: 'export', cmd: '/export', usage: '/export', description: '导出这次讨论' },
 ];
+
+export const SLASH_COMMANDS_EN: readonly SlashCommandDef[] = [
+  { id: 'start', cmd: '/start', usage: '/start', description: 'Skip more questions and start the debate now' },
+  { id: 'ground', cmd: '/ground', usage: '/ground [topic]', description: 'Search public data and real business cases' },
+  { id: 'fork', cmd: '/fork', usage: '/fork <new assumption>', description: 'Try a different assumption side by side', requiresArg: true },
+  { id: 'canvas', cmd: '/canvas', usage: '/canvas', description: 'Open the 9-box business health check' },
+  { id: 'ledger', cmd: '/ledger', usage: '/ledger', description: 'Open the 12-month cash-flow sandbox' },
+  { id: 'invite', cmd: '/invite', usage: '/invite', description: 'Open the advisors & partner twin panel' },
+  { id: 'todo', cmd: '/todo', usage: '/todo', description: 'Pin this decision to your to-do list' },
+  { id: 'export', cmd: '/export', usage: '/export', description: 'Export this brief as Markdown' },
+];
+
+export function getSlashCommands(locale: UiLocale = 'zh-CN'): readonly SlashCommandDef[] {
+  return locale === 'en-US' ? SLASH_COMMANDS_EN : SLASH_COMMANDS;
+}
 
 /** 检测输入框是否正在键入 `/` 斜杠指令（第一个词内尚未含空格）。 */
 export function detectActiveSlash(value: string, cursorPos: number): ActiveTokenMatch | null {
@@ -353,10 +384,11 @@ export function detectActiveSlash(value: string, cursorPos: number): ActiveToken
   return { start: leadSpaces, end: pos, query: fragment };
 }
 
-export function filterSlashCommands(query: string): SlashCommandDef[] {
+export function filterSlashCommands(query: string, locale: UiLocale = 'zh-CN'): SlashCommandDef[] {
+  const list = getSlashCommands(locale);
   const q = query.trim().toLowerCase();
-  if (!q) return [...SLASH_COMMANDS];
-  return SLASH_COMMANDS.filter(
+  if (!q) return [...list];
+  return list.filter(
     (c) =>
       c.id.includes(q) ||
       c.cmd.includes(q) ||
@@ -431,10 +463,10 @@ export function assembleOrcaGroupStream(
 
   const rounds: OrcaGroupRoundSection[] = [];
   if (round1.length > 0) {
-    rounds.push({ round: 1, title: '第 1 轮 · 各席独立初判', entries: round1 });
+    rounds.push({ round: 1, title: '第 1 轮 · 各位顾问独立给看法', entries: round1 });
   }
   if (round2.length > 0) {
-    rounds.push({ round: 2, title: '第 2 轮 · 跨席交锋与反驳', entries: round2 });
+    rounds.push({ round: 2, title: '第 2 轮 · 互相挑刺与反驳', entries: round2 });
   }
 
   const chatTurns: OrcaChatTurnGroup[] = [];
@@ -470,30 +502,32 @@ export function assembleOrcaGroupStream(
 export function seatAvatarMeta(
   seat: SeatId,
   seats?: readonly SeatSpec[],
+  locale: UiLocale = 'zh-CN',
 ): { initials: string; tone: string } {
+  const isEn = locale === 'en-US';
   switch (seat) {
     case 'steward':
-      return { initials: '总', tone: 'steward' };
+      return { initials: isEn ? 'G' : '总', tone: 'steward' };
     case 'ceo':
-      return { initials: 'CEO', tone: 'ceo' };
+      return { initials: isEn ? 'D' : '舵', tone: 'ceo' };
     case 'hrd':
-      return { initials: '组织', tone: 'ops' };
+      return { initials: isEn ? 'P' : '人', tone: 'ops' };
     case 'cost_analyst':
-      return { initials: '成本', tone: 'growth' };
+      return { initials: isEn ? 'C' : '钱', tone: 'growth' };
     case 'cpa':
-      return { initials: '财税', tone: 'cpa' };
+      return { initials: isEn ? 'T' : '税', tone: 'cpa' };
     case 'legal_ip':
-      return { initials: '法务', tone: 'legal' };
+      return { initials: isEn ? 'L' : '法', tone: 'legal' };
     case 'industry_compliance':
-      return { initials: '合规', tone: 'product' };
+      return { initials: isEn ? 'R' : '规', tone: 'product' };
     case 'intl_trade_legal':
-      return { initials: '跨境', tone: 'psych' };
+      return { initials: isEn ? 'W' : '海', tone: 'psych' };
     case 'cto':
-      return { initials: 'CTO', tone: 'cto' };
+      return { initials: isEn ? 'B' : '技', tone: 'cto' };
     default: {
-      const name = seatDisplayName(seat, 'zh-CN', 'executive', seats);
+      const name = plainSeatName(seat, seats, locale);
       const chars = [...name.replace(/\s+/g, '')];
-      return { initials: chars.slice(0, 2).join('') || '顾', tone: 'guest' };
+      return { initials: chars.slice(0, 1).join('').toUpperCase() || (isEn ? 'A' : '顾'), tone: 'guest' };
     }
   }
 }
