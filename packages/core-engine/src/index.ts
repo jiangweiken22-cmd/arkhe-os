@@ -23,3 +23,8 @@ export * from './partnerTwin.js';
 export * from './blindVote.js';
 export * from './qrCode.js';
 /* ==== /M3.3 ==== */
+
+/* ==== M3.4 ==== */
+export * from './m34Compare.js';
+export * from './m34Calibration.js';
+/* ==== /M3.4 ==== */
