@@ -430,11 +430,15 @@ export function createCollabHub(opts: CollabHubOptions): CollabHub {
     const byId = new Map<string, CollabPresenceMember>();
     for (const c of room.clients) {
       const prev = byId.get(c.member.participantId);
+      const inVoice = Boolean(c.inRtc || c.member.inVoice);
+      const onWhiteboard = Boolean(c.member.onWhiteboard || c.member.drawing);
       if (!prev) {
-        byId.set(c.member.participantId, { ...c.member });
+        byId.set(c.member.participantId, { ...c.member, inVoice, onWhiteboard });
       } else {
         byId.set(c.member.participantId, {
           ...prev,
+          inVoice: Boolean(prev.inVoice || inVoice),
+          onWhiteboard: Boolean(prev.onWhiteboard || onWhiteboard),
           speaking: Boolean(prev.speaking || c.member.speaking),
           drawing: Boolean(prev.drawing || c.member.drawing),
           screenSharing: Boolean(prev.screenSharing || c.member.screenSharing),
@@ -535,7 +539,57 @@ export function createCollabHub(opts: CollabHubOptions): CollabHub {
       return;
     }
 
-    if (type === 'yjs.sync_request') {
+    if (type === 'presence.update') {
+      let changed = false;
+      if (typeof msg.onWhiteboard === 'boolean' && client.member.onWhiteboard !== msg.onWhiteboard) {
+        client.member.onWhiteboard = msg.onWhiteboard;
+        changed = true;
+      }
+      if (typeof msg.drawing === 'boolean') {
+        const nextDrawing = client.member.permission === 'read_only' ? false : msg.drawing;
+        if (client.member.drawing !== nextDrawing) {
+          client.member.drawing = nextDrawing;
+          changed = true;
+        }
+      }
+      if (typeof msg.inVoice === 'boolean' && client.member.inVoice !== msg.inVoice) {
+        client.inRtc = msg.inVoice;
+        client.member.inVoice = msg.inVoice;
+        changed = true;
+      }
+      if (typeof msg.muted === 'boolean' && client.member.muted !== msg.muted) {
+        client.member.muted = msg.muted;
+        changed = true;
+      }
+      if (typeof msg.speaking === 'boolean' && client.member.speaking !== msg.speaking) {
+        client.member.speaking = msg.speaking;
+        changed = true;
+      }
+      const nextScreen =
+        typeof msg.screenSharing === 'boolean'
+          ? msg.screenSharing
+          : typeof msg.sharingScreen === 'boolean'
+            ? msg.sharingScreen
+            : undefined;
+      if (nextScreen !== undefined) {
+        const allowed = client.member.permission === 'read_only' ? false : nextScreen;
+        if (client.member.screenSharing !== allowed) {
+          client.member.screenSharing = allowed;
+          changed = true;
+        }
+      }
+      if (!client.isGuest && typeof msg.displayName === 'string' && msg.displayName.trim()) {
+        const nextName = msg.displayName.trim().slice(0, 40);
+        if (client.member.displayName !== nextName) {
+          client.member.displayName = nextName;
+          changed = true;
+        }
+      }
+      if (changed) broadcastPresence(room);
+      return;
+    }
+
+    if (type === 'yjs.sync_request' || type === 'yjs.sync.request') {
       sendJson(client.ws, {
         type: 'yjs.sync',
         sessionId: room.sessionId,
@@ -566,6 +620,10 @@ export function createCollabHub(opts: CollabHubOptions): CollabHub {
         const buf = Buffer.from(msg.updateBase64, 'base64');
         updateBytes = new Uint8Array(buf);
         updateBase64 = msg.updateBase64;
+      } else if (typeof msg.update === 'string' && msg.update.length > 0) {
+        const buf = Buffer.from(msg.update, 'base64');
+        updateBytes = new Uint8Array(buf);
+        updateBase64 = msg.update;
       } else if (Array.isArray(msg.update) && msg.update.length > 0) {
         updateBytes = Uint8Array.from(msg.update.map((n: unknown) => Number(n) & 0xff));
         updateBase64 = Buffer.from(updateBytes).toString('base64');
@@ -596,6 +654,7 @@ export function createCollabHub(opts: CollabHubOptions): CollabHub {
         ...(hasScene ? { sceneJson: room.sceneJson } : {}),
         senderId: client.member.participantId,
         senderName: client.member.displayName,
+        ...(typeof msg.clientId === 'string' && msg.clientId ? { clientId: msg.clientId } : {}),
       };
       for (const peer of room.clients) {
         if (peer === client) continue;
@@ -605,17 +664,21 @@ export function createCollabHub(opts: CollabHubOptions): CollabHub {
     }
 
     if (type === 'awareness.update') {
-      if (msg.cursor === null) {
+      const userObj = msg.user && typeof msg.user === 'object' && !Array.isArray(msg.user)
+        ? (msg.user as Record<string, any>)
+        : null;
+      const rawCursor = msg.cursor !== undefined ? msg.cursor : userObj?.cursor;
+      if (rawCursor === null) {
         client.member.cursor = null;
       } else if (
-        msg.cursor &&
-        typeof msg.cursor === 'object' &&
-        typeof msg.cursor.x === 'number' &&
-        typeof msg.cursor.y === 'number' &&
-        Number.isFinite(msg.cursor.x) &&
-        Number.isFinite(msg.cursor.y)
+        rawCursor &&
+        typeof rawCursor === 'object' &&
+        typeof rawCursor.x === 'number' &&
+        typeof rawCursor.y === 'number' &&
+        Number.isFinite(rawCursor.x) &&
+        Number.isFinite(rawCursor.y)
       ) {
-        client.member.cursor = { x: msg.cursor.x, y: msg.cursor.y };
+        client.member.cursor = { x: rawCursor.x, y: rawCursor.y };
       }
       if (typeof msg.drawing === 'boolean') {
         client.member.drawing = client.member.permission === 'read_only' ? false : msg.drawing;
@@ -623,18 +686,23 @@ export function createCollabHub(opts: CollabHubOptions): CollabHub {
       if (typeof msg.speaking === 'boolean') {
         client.member.speaking = msg.speaking;
       }
+      const payloadObj: Record<string, unknown> | undefined =
+        msg.payload && typeof msg.payload === 'object' && !Array.isArray(msg.payload)
+          ? { ...(msg.payload as Record<string, unknown>) }
+          : Array.isArray(userObj?.selectedIds)
+            ? { selectedIds: userObj.selectedIds }
+            : undefined;
       const outbound: CollabWsEvent = {
         type: 'awareness.update',
         sessionId: room.sessionId,
         participantId: client.member.participantId,
         displayName: client.member.displayName,
         color: client.member.color,
+        ...(typeof msg.clientId === 'string' && msg.clientId ? { clientId: msg.clientId } : {}),
         cursor: client.member.cursor ?? null,
         drawing: Boolean(client.member.drawing),
         speaking: Boolean(client.member.speaking),
-        ...(msg.payload && typeof msg.payload === 'object' && !Array.isArray(msg.payload)
-          ? { payload: msg.payload as Record<string, unknown> }
-          : {}),
+        ...(payloadObj ? { payload: payloadObj } : {}),
       };
       for (const peer of room.clients) {
         if (peer === client) continue;
@@ -692,6 +760,7 @@ export function createCollabHub(opts: CollabHubOptions): CollabHub {
         ledgerState: saved,
         version: room.ledgerVersion,
         updatedAt: saved.updatedAt,
+        ...(typeof msg.clientId === 'string' && msg.clientId ? { clientId: msg.clientId } : {}),
       };
       for (const peer of room.clients) sendJson(peer.ws, syncEv);
       return;
@@ -712,13 +781,16 @@ export function createCollabHub(opts: CollabHubOptions): CollabHub {
         return;
       }
       client.inRtc = true;
+      client.member.inVoice = true;
       client.member.muted = typeof msg.muted === 'boolean' ? msg.muted : (client.member.permission === 'read_only');
-      client.member.screenSharing = client.member.permission === 'read_only' ? false : Boolean(msg.screenSharing);
+      const wantsScreen = typeof msg.screenSharing === 'boolean' ? msg.screenSharing : Boolean(msg.sharingScreen);
+      client.member.screenSharing = client.member.permission === 'read_only' ? false : wantsScreen;
       const outbound: CollabWsEvent = {
         type: 'rtc.join',
         sessionId: room.sessionId,
         fromId: client.member.participantId,
         displayName: client.member.displayName,
+        color: client.member.color,
         muted: client.member.muted,
         screenSharing: client.member.screenSharing,
       };
@@ -732,6 +804,7 @@ export function createCollabHub(opts: CollabHubOptions): CollabHub {
 
     if (type === 'rtc.leave') {
       client.inRtc = false;
+      client.member.inVoice = false;
       client.member.speaking = false;
       client.member.screenSharing = false;
       const outbound: CollabWsEvent = {
@@ -748,7 +821,8 @@ export function createCollabHub(opts: CollabHubOptions): CollabHub {
     }
 
     if (type === 'rtc.offer' || type === 'rtc.answer' || type === 'rtc.ice') {
-      const targetId = typeof msg.targetId === 'string' ? msg.targetId.trim() : '';
+      const rawTarget = typeof msg.targetId === 'string' ? msg.targetId : typeof msg.to === 'string' ? msg.to : '';
+      const targetId = rawTarget.trim();
       if (!targetId) {
         sendJson(client.ws, { type: 'error', code: 'bad_payload', message: `${type} requires targetId` });
         return;
@@ -766,6 +840,7 @@ export function createCollabHub(opts: CollabHubOptions): CollabHub {
               type,
               sessionId: room.sessionId,
               fromId: client.member.participantId,
+              fromName: client.member.displayName,
               targetId,
               sdp: msg.sdp,
             };
@@ -779,15 +854,42 @@ export function createCollabHub(opts: CollabHubOptions): CollabHub {
     }
 
     if (type === 'rtc.state') {
+      if (typeof msg.joined === 'boolean') {
+        if (msg.joined && !client.inRtc) {
+          const activeRtcIds = new Set<string>();
+          for (const c of room.clients) {
+            if (c.inRtc) activeRtcIds.add(c.member.participantId);
+          }
+          if (!activeRtcIds.has(client.member.participantId) && activeRtcIds.size >= MAX_RTC_PEERS) {
+            sendJson(client.ws, {
+              type: 'error',
+              code: 'room_full',
+              message: `语音会议人数已达上限（${MAX_RTC_PEERS} 人）`,
+            });
+            return;
+          }
+        }
+        client.inRtc = msg.joined;
+        client.member.inVoice = msg.joined;
+      }
       if (typeof msg.muted === 'boolean') client.member.muted = msg.muted;
       if (typeof msg.speaking === 'boolean') client.member.speaking = msg.speaking;
-      if (typeof msg.screenSharing === 'boolean') {
-        client.member.screenSharing = client.member.permission === 'read_only' ? false : msg.screenSharing;
+      const rawScreen =
+        typeof msg.screenSharing === 'boolean'
+          ? msg.screenSharing
+          : typeof msg.sharingScreen === 'boolean'
+            ? msg.sharingScreen
+            : undefined;
+      if (rawScreen !== undefined) {
+        client.member.screenSharing = client.member.permission === 'read_only' ? false : rawScreen;
       }
       const outbound: CollabWsEvent = {
         type: 'rtc.state',
         sessionId: room.sessionId,
         fromId: client.member.participantId,
+        displayName: client.member.displayName,
+        color: client.member.color,
+        joined: client.inRtc,
         muted: client.member.muted,
         speaking: client.member.speaking,
         screenSharing: client.member.screenSharing,

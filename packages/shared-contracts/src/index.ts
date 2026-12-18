@@ -762,6 +762,8 @@ export interface CollabPresenceMember {
   permission: CollabPermission;
   color: string;
   joinedAt: number;
+  inVoice?: boolean;
+  onWhiteboard?: boolean;
   speaking?: boolean;
   drawing?: boolean;
   screenSharing?: boolean;
@@ -817,6 +819,7 @@ export type CollabWsEvent =
       sceneJson?: string | null;
       senderId?: string;
       senderName?: string;
+      clientId?: string;
     }
   | {
       type: 'awareness.update';
@@ -824,6 +827,7 @@ export type CollabWsEvent =
       participantId?: string;
       displayName?: string;
       color?: string;
+      clientId?: string;
       cursor?: { x: number; y: number } | null;
       speaking?: boolean;
       drawing?: boolean;
@@ -833,6 +837,7 @@ export type CollabWsEvent =
       type: 'ledger.patch';
       patch: Partial<SessionLedgerState>;
       clientVersion?: number;
+      clientId?: string;
     }
   | {
       type: 'ledger.sync';
@@ -843,12 +848,14 @@ export type CollabWsEvent =
       ledgerState: SessionLedgerState;
       version: number;
       updatedAt: number;
+      clientId?: string;
     }
   | {
       type: 'rtc.join';
       sessionId?: string;
       fromId?: string;
       displayName?: string;
+      color?: string;
       muted?: boolean;
       screenSharing?: boolean;
     }
@@ -861,6 +868,7 @@ export type CollabWsEvent =
       type: 'rtc.offer';
       sessionId?: string;
       fromId?: string;
+      fromName?: string;
       targetId: string;
       sdp: unknown;
     }
@@ -868,6 +876,7 @@ export type CollabWsEvent =
       type: 'rtc.answer';
       sessionId?: string;
       fromId?: string;
+      fromName?: string;
       targetId: string;
       sdp: unknown;
     }
@@ -882,6 +891,9 @@ export type CollabWsEvent =
       type: 'rtc.state';
       sessionId?: string;
       fromId?: string;
+      displayName?: string;
+      color?: string;
+      joined?: boolean;
       muted?: boolean;
       speaking?: boolean;
       screenSharing?: boolean;

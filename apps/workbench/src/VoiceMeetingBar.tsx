@@ -4,6 +4,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BILINGUAL_COLLAB_M40 } from '@arkhe/i18n-locales';
+import { getRtcConfig } from './collabApi';
 import {
   pickPeerColor,
   type CollabPeerPresence,
@@ -96,6 +97,25 @@ export function VoiceMeetingBar({
   const screenSendersRef = useRef<Map<string, RTCRtpSender>>(new Map());
   const audioCtxRef = useRef<AudioContext | null>(null);
   const meterTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const rtcConfigRef = useRef<RTCConfiguration>(RTC_CONFIG);
+
+  // 拉取服务端 ICE / 语音房间配置（含可选自定义 TURN/STUN，离线时自动回退默认 STUN）
+  useEffect(() => {
+    let alive = true;
+    void getRtcConfig(sessionId)
+      .then((cfg) => {
+        if (!alive) return;
+        if (Array.isArray(cfg.iceServers) && cfg.iceServers.length > 0) {
+          rtcConfigRef.current = { iceServers: cfg.iceServers as RTCIceServer[] };
+        }
+      })
+      .catch(() => {
+        rtcConfigRef.current = RTC_CONFIG;
+      });
+    return () => {
+      alive = false;
+    };
+  }, [sessionId]);
 
   const joinedRef = useRef(joined);
   const mutedRef = useRef(muted);
@@ -212,7 +232,7 @@ export function VoiceMeetingBar({
 
       let pc: RTCPeerConnection;
       try {
-        pc = new RTCPeerConnection(RTC_CONFIG);
+        pc = new RTCPeerConnection(rtcConfigRef.current);
       } catch {
         return null;
       }
@@ -366,8 +386,9 @@ export function VoiceMeetingBar({
     setJoined(false);
     setMuted(false);
     setSpeaking(false);
+    collabClient?.sendRtcLeave();
     broadcastState({ joined: false, muted: false, sharingScreen: false, speaking: false });
-  }, [broadcastState, closePeerConnection, stopAudioMeter, stopScreenShare]);
+  }, [broadcastState, closePeerConnection, collabClient, stopAudioMeter, stopScreenShare]);
 
   // 会话切换或卸载时彻底清理媒体轨道与连接
   useEffect(() => {
@@ -502,6 +523,7 @@ export function VoiceMeetingBar({
       setJoined(true);
       setMuted(false);
       startAudioMeter(stream);
+      collabClient?.sendRtcJoin({ muted: false, screenSharing: sharingRef.current });
       broadcastState({ joined: true, muted: false, sharingScreen: sharingRef.current, speaking: false });
 
       // 向已在麦的同房成员建立连接

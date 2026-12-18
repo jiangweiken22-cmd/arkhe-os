@@ -203,7 +203,7 @@ test('M4.0 CollabWsClient：三类令牌兼容、WS URL 构造、指数退避、
   sock.emitOpen();
   assert.equal(client.getStatus(), 'connected');
   assert.ok(sock.sent.some((s) => s.includes('"presence.update"')));
-  assert.ok(sock.sent.some((s) => s.includes('"yjs.sync.request"')));
+  assert.ok(sock.sent.some((s) => s.includes('"yjs.sync_request"')));
 
   // read_only 客户端被拦截，不得发白板或账本写包
   const sentBefore = sock.sent.length;
@@ -211,54 +211,150 @@ test('M4.0 CollabWsClient：三类令牌兼容、WS URL 构造、指数退避、
   assert.equal(client.sendLedgerPatch({ unitPriceCny: 680 }), false);
   assert.equal(sock.sent.length, sentBefore);
 
-  // 房主放行后可正常发送写包
-  client.updateIdentity({ permission: 'speak' });
-  assert.equal(client.sendYjsUpdate(new Uint8Array([9, 8, 7])), true);
-  assert.equal(client.sendLedgerPatch({ unitPriceCny: 680 }), true);
+  // 服务端 welcome + presence.update(members) 同步成员列表与权限切换
+  sock.emitJson({
+    type: 'welcome',
+    sessionId: 'sess-m40',
+    self: {
+      participantId: 'guest-1',
+      displayName: '旁听同学',
+      role: 'guest',
+      permission: 'read_only',
+      color: '#1d8049',
+      joinedAt: 1700000000000,
+    },
+    members: [
+      {
+        participantId: 'host-1',
+        displayName: '房主',
+        role: 'host',
+        permission: 'can_speak',
+        color: '#2563EB',
+        joinedAt: 1700000000000,
+        onWhiteboard: true,
+      },
+      {
+        participantId: 'guest-1',
+        displayName: '旁听同学',
+        role: 'guest',
+        permission: 'read_only',
+        color: '#1d8049',
+        joinedAt: 1700000000000,
+      },
+    ],
+    ledgerState: null,
+    ledgerVersion: 0,
+    yjsStateBase64: encodeUint8ToBase64(new Uint8Array([0, 0])),
+  });
+  assert.equal(presenceEvents.at(-1)?.length, 2);
+  assert.equal(presenceEvents.at(-1)?.find((p) => p.peerId === 'host-1')?.onWhiteboard, true);
 
-  // 接收三路远端事件
-  sock.emitJson({ type: 'yjs.update', clientId: 'host-c', update: encodeUint8ToBase64(new Uint8Array([4, 5])) });
+  // 房主通过服务端放行发言，presence.update(members) 自动解锁本地写权限
+  sock.emitJson({
+    type: 'presence.update',
+    sessionId: 'sess-m40',
+    members: [
+      {
+        participantId: 'host-1',
+        displayName: '房主',
+        role: 'host',
+        permission: 'can_speak',
+        color: '#2563EB',
+        joinedAt: 1700000000000,
+      },
+      {
+        participantId: 'guest-1',
+        displayName: '旁听同学',
+        role: 'guest',
+        permission: 'can_speak',
+        color: '#1d8049',
+        joinedAt: 1700000000000,
+      },
+    ],
+  });
+  assert.equal(client.isReadOnly(), false);
+  assert.equal(client.sendYjsUpdate(new Uint8Array([9, 8, 7])), true);
+  assert.ok(sock.sent.at(-1)?.includes('"updateBase64"'));
+  assert.equal(client.sendLedgerPatch({ unitPriceCny: 680, receivableDays: 45 }), true);
+  const sentLedger = JSON.parse(sock.sent.at(-1)!);
+  assert.equal(sentLedger.type, 'ledger.patch');
+  assert.equal(sentLedger.patch.unitPrice, 680);
+  assert.equal(sentLedger.patch.customTools.workbenchLedger.receivableDays, 45);
+
+  // WebRTC 信令发送使用规范 targetId / fromId
+  assert.equal(client.sendRtcJoin({ muted: false, screenSharing: false }), true);
+  assert.equal(JSON.parse(sock.sent.at(-1)!).type, 'rtc.join');
+  assert.equal(client.sendRtcOffer('host-1', { type: 'offer', sdp: 'v=0' }), true);
+  assert.equal(JSON.parse(sock.sent.at(-1)!).targetId, 'host-1');
+
+  // 接收服务端规范字段格式的三路远端事件
+  sock.emitJson({
+    type: 'yjs.update',
+    clientId: 'host-c',
+    senderId: 'host-1',
+    updateBase64: encodeUint8ToBase64(new Uint8Array([4, 5])),
+  });
   sock.emitJson({
     type: 'awareness.update',
-    clientId: 'host-c',
-    peerId: 'host-1',
-    user: { id: 'host-1', name: '房主', color: '#3355e0', permission: 'host', cursor: { x: 120, y: 240 } },
+    sessionId: 'sess-m40',
+    participantId: 'host-1',
+    displayName: '房主',
+    color: '#2563EB',
+    cursor: { x: 120, y: 240 },
+    drawing: true,
   });
   sock.emitJson({
     type: 'ledger.sync',
+    sessionId: 'sess-m40',
     clientId: 'host-c',
-    senderId: 'host-1',
-    senderName: '房主',
-    patch: { unitPriceCny: 520, receivableDays: 60 },
+    actorId: 'host-1',
+    actorName: '房主',
+    changedFields: ['unitPrice', 'customTools.workbenchLedger'],
+    ledgerState: {
+      currency: 'CNY',
+      fxRate: 1,
+      unitPrice: 520,
+      customTools: { workbenchLedger: { unitPriceCny: 520, receivableDays: 60 } },
+      updatedAt: 1700000100000,
+    },
+    version: 2,
     updatedAt: 1700000100000,
   });
   sock.emitJson({
     type: 'rtc.state',
     sessionId: 'sess-m40',
-    from: 'host-1',
+    fromId: 'host-1',
     displayName: '房主',
     joined: true,
     muted: false,
-    sharingScreen: false,
+    screenSharing: false,
     speaking: true,
   });
   // 自发回声自动忽略
   sock.emitJson({
     type: 'ledger.sync',
     clientId: client.clientId,
-    senderId: 'guest-1',
-    senderName: '旁听同学',
-    patch: { unitPriceCny: 999 },
+    actorId: 'guest-1',
+    actorName: '旁听同学',
+    ledgerState: { currency: 'CNY', fxRate: 1, unitPrice: 999, updatedAt: 1700000100001 },
+    version: 3,
+    updatedAt: 1700000100001,
   });
 
   assert.equal(yjsEvents.length, 1);
   assert.deepEqual(yjsEvents[0], new Uint8Array([4, 5]));
   assert.equal(awarenessEvents.at(-1)?.[0]?.displayName, '房主');
+  assert.deepEqual(awarenessEvents.at(-1)?.[0]?.cursor, { x: 120, y: 240 });
   assert.equal(ledgerEvents.length, 1);
   assert.equal(ledgerEvents[0].senderName, '房主');
   assert.equal(ledgerEvents[0].patch.unitPriceCny, 520);
+  assert.equal(ledgerEvents[0].patch.receivableDays, 60);
   assert.equal(rtcEvents.length, 1);
   assert.equal(presenceEvents.at(-1)?.some((p) => p.peerId === 'host-1' && p.inVoice && p.speaking), true);
+
+  // 4401 鉴权失败关闭码应立即进入 offline，不无限重连
+  sock.close(4401, 'unauthorized');
+  assert.equal(client.getStatus(), 'offline');
 
   client.disconnect();
   assert.equal(client.getStatus(), 'idle');

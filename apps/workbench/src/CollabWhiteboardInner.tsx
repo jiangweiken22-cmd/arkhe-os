@@ -202,6 +202,15 @@ export default function CollabWhiteboardInner({
     if (!collabClient) return;
     collabClient.sendPresence({ onWhiteboard: true });
 
+    const cachedRemote = collabClient.getLatestYjsSync();
+    if (cachedRemote && cachedRemote.byteLength > 2 && docRef.current) {
+      try {
+        Y.applyUpdate(docRef.current, cachedRemote, 'remote');
+      } catch {
+        /* ignore malformed initial state */
+      }
+    }
+
     const unsubYjs = collabClient.onYjsUpdate((ev) => {
       const doc = docRef.current;
       if (!doc) return;
@@ -361,11 +370,21 @@ export default function CollabWhiteboardInner({
         snapshotPngBase64 = null;
       }
 
+      const imageDataUrl = snapshotPngBase64 ? `data:image/png;base64,${snapshotPngBase64}` : undefined;
+      const noteSummary = lastTemplate
+        ? isEn
+          ? `Shared whiteboard (${rawElements.length} items, template: ${lastTemplate})`
+          : `协同白板（共 ${rawElements.length} 个图形/便签，含模板）`
+        : isEn
+          ? `Shared whiteboard (${rawElements.length} items)`
+          : `协同白板（共 ${rawElements.length} 个图形/便签）`;
+
       await analyzeWhiteboard(sessionId, {
-        textNotes,
-        snapshotPngBase64,
-        elementCount: rawElements.length,
-        templateUsed: lastTemplate,
+        textElements: textNotes,
+        noteSummary,
+        ...(imageDataUrl ? { imageDataUrl } : {}),
+        triggerAdvisors: true,
+        locale,
       });
       onNotify?.(copy.analyzedToast);
       onAnalyzed?.();
@@ -388,6 +407,7 @@ export default function CollabWhiteboardInner({
     copy.emptyBoardHint,
     isEn,
     lastTemplate,
+    locale,
     onAnalyzed,
     onFallbackDiscuss,
     onNotify,
@@ -442,7 +462,7 @@ export default function CollabWhiteboardInner({
           <button
             type="button"
             className="btn primary rp-btn-sm wb-ask-btn"
-            disabled={analyzing}
+            disabled={analyzing || readOnly}
             onClick={() => void handleAskAdvisors()}
           >
             {analyzing ? copy.askingAdvisors : copy.askAdvisors}

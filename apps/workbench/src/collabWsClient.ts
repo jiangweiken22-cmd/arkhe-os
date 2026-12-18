@@ -5,6 +5,7 @@
  *  2. 12 个算账小工具滑块多人联动（ledger.patch / ledger.sync）
  *  3. 在线成员状态（presence.update）与房间语音/屏幕共享信令（rtc.offer / rtc.answer / rtc.ice / rtc.state）
  */
+import type { SessionLedgerState } from '@arkhe/shared-contracts';
 import type { SingleLedgerState } from './thinkingTools.js';
 
 export const COLLAB_SERVER_TOKEN_KEY = 'arkhe.server.token';
@@ -122,7 +123,85 @@ export interface WebSocketLike {
 export type WebSocketFactory = (url: string) => WebSocketLike;
 
 const WS_OPEN = 1;
-const FATAL_CLOSE_CODES = new Set([1008, 4001, 4003, 4004]);
+const FATAL_CLOSE_CODES = new Set([1008, 4001, 4003, 4004, 4401, 4403, 4404]);
+
+export interface CollabSelfIdentity {
+  peerId: string;
+  displayName: string;
+  role: 'host' | 'guest_human';
+  permission: CollabPermission;
+  color: string;
+}
+
+export interface CollabWsErrorEvent {
+  code: string;
+  message: string;
+}
+
+function normalizeServerPermission(raw: unknown, role: unknown): CollabPermission {
+  if (raw === 'read_only') return 'read_only';
+  if (raw === 'host') return 'host';
+  if (raw === 'speak') return role === 'host' ? 'host' : 'speak';
+  if (raw === 'can_speak') return role === 'host' ? 'host' : 'speak';
+  return role === 'host' ? 'host' : 'speak';
+}
+
+export function singleLedgerPatchToServerPatch(patch: Partial<SingleLedgerState>): Partial<SessionLedgerState> {
+  const out: Partial<SessionLedgerState> = {
+    customTools: {
+      workbenchLedger: { ...patch } as Record<string, unknown>,
+    },
+  };
+  if (typeof patch.initialInvestCny === 'number' && Number.isFinite(patch.initialInvestCny)) {
+    out.initialInvest = patch.initialInvestCny;
+  }
+  if (typeof patch.monthlyFixedCostCny === 'number' && Number.isFinite(patch.monthlyFixedCostCny)) {
+    out.monthlyCost = patch.monthlyFixedCostCny;
+  }
+  if (typeof patch.unitPriceCny === 'number' && Number.isFinite(patch.unitPriceCny)) {
+    out.unitPrice = patch.unitPriceCny;
+  }
+  if (typeof patch.unitCostCny === 'number' && Number.isFinite(patch.unitCostCny)) {
+    out.unitCost = patch.unitCostCny;
+  }
+  if (typeof patch.stopLossCny === 'number' && Number.isFinite(patch.stopLossCny)) {
+    out.stopLossAmount = patch.stopLossCny;
+  }
+  if (typeof patch.optimismMarginPct === 'number' && Number.isFinite(patch.optimismMarginPct)) {
+    out.safetyMarginPct = patch.optimismMarginPct;
+  }
+  return out;
+}
+
+export function serverLedgerStateToSinglePatch(
+  serverLedger: Partial<SessionLedgerState> | null | undefined,
+): Partial<SingleLedgerState> | null {
+  if (!serverLedger || typeof serverLedger !== 'object') return null;
+  const out: Record<string, unknown> = {};
+  const wb = serverLedger.customTools?.workbenchLedger;
+  if (wb && typeof wb === 'object' && !Array.isArray(wb)) {
+    Object.assign(out, wb);
+  }
+  if (typeof serverLedger.initialInvest === 'number' && Number.isFinite(serverLedger.initialInvest)) {
+    out.initialInvestCny = serverLedger.initialInvest;
+  }
+  if (typeof serverLedger.monthlyCost === 'number' && Number.isFinite(serverLedger.monthlyCost)) {
+    out.monthlyFixedCostCny = serverLedger.monthlyCost;
+  }
+  if (typeof serverLedger.unitPrice === 'number' && Number.isFinite(serverLedger.unitPrice)) {
+    out.unitPriceCny = serverLedger.unitPrice;
+  }
+  if (typeof serverLedger.unitCost === 'number' && Number.isFinite(serverLedger.unitCost)) {
+    out.unitCostCny = serverLedger.unitCost;
+  }
+  if (typeof serverLedger.stopLossAmount === 'number' && Number.isFinite(serverLedger.stopLossAmount)) {
+    out.stopLossCny = serverLedger.stopLossAmount;
+  }
+  if (typeof serverLedger.safetyMarginPct === 'number' && Number.isFinite(serverLedger.safetyMarginPct)) {
+    out.optimismMarginPct = serverLedger.safetyMarginPct;
+  }
+  return Object.keys(out).length > 0 ? (out as Partial<SingleLedgerState>) : null;
+}
 
 const PEER_COLORS = [
   '#3355e0',
@@ -344,6 +423,7 @@ export class CollabWsClient {
   private peersMap = new Map<string, CollabPeerPresence>();
   private awarenessMap = new Map<string, CollabAwarenessCursor>();
   private selfPresenceExtra: Partial<CollabPeerPresence> = {};
+  private latestYjsSync: Uint8Array | null = null;
 
   private statusListeners = new Set<(status: CollabConnectionStatus) => void>();
   private yjsListeners = new Set<(ev: CollabYjsUpdateEvent) => void>();
@@ -351,6 +431,8 @@ export class CollabWsClient {
   private ledgerListeners = new Set<(ev: CollabLedgerSyncEvent) => void>();
   private presenceListeners = new Set<(peers: CollabPeerPresence[]) => void>();
   private rtcListeners = new Set<(msg: RtcSignalMessage) => void>();
+  private selfIdentityListeners = new Set<(self: CollabSelfIdentity) => void>();
+  private errorListeners = new Set<(err: CollabWsErrorEvent) => void>();
 
   constructor(opts: CollabWsClientOptions) {
     this.sessionId = opts.sessionId;
@@ -393,6 +475,10 @@ export class CollabWsClient {
 
   getAwareness(): CollabAwarenessCursor[] {
     return [...this.awarenessMap.values()];
+  }
+
+  getLatestYjsSync(): Uint8Array | null {
+    return this.latestYjsSync;
   }
 
   updateIdentity(patch: {
@@ -497,6 +583,7 @@ export class CollabWsClient {
     }
     this.peersMap.clear();
     this.awarenessMap.clear();
+    this.latestYjsSync = null;
     this.setStatus('idle');
   }
 
@@ -532,24 +619,35 @@ export class CollabWsClient {
     return () => this.rtcListeners.delete(fn);
   }
 
+  onSelfIdentity(fn: (self: CollabSelfIdentity) => void): Unsubscribe {
+    this.selfIdentityListeners.add(fn);
+    return () => this.selfIdentityListeners.delete(fn);
+  }
+
+  onError(fn: (err: CollabWsErrorEvent) => void): Unsubscribe {
+    this.errorListeners.add(fn);
+    return () => this.errorListeners.delete(fn);
+  }
+
   /* ---------- 发送 API ---------- */
 
   sendYjsUpdate(update: Uint8Array): boolean {
     if (this.isReadOnly() || update.byteLength === 0) return false;
+    const b64 = encodeUint8ToBase64(update);
     return this.sendJson({
       type: 'yjs.update',
       sessionId: this.sessionId,
       clientId: this.clientId,
       senderId: this.peerId,
       senderName: this.displayName,
-      update: encodeUint8ToBase64(update),
+      updateBase64: b64,
       ts: Date.now(),
     });
   }
 
   requestYjsSync(stateVector?: Uint8Array): boolean {
     return this.sendJson({
-      type: 'yjs.sync.request',
+      type: 'yjs.sync_request',
       sessionId: this.sessionId,
       clientId: this.clientId,
       senderId: this.peerId,
@@ -563,15 +661,10 @@ export class CollabWsClient {
       type: 'awareness.update',
       sessionId: this.sessionId,
       clientId: this.clientId,
-      peerId: this.peerId,
-      user: {
-        id: this.peerId,
-        name: this.displayName,
-        color: this.color,
-        permission: this.permission,
-        cursor,
-        ...(selectedIds ? { selectedIds } : {}),
-      },
+      participantId: this.peerId,
+      cursor,
+      drawing: cursor !== null && !this.isReadOnly(),
+      ...(selectedIds ? { payload: { selectedIds } } : {}),
       ts: Date.now(),
     });
   }
@@ -584,7 +677,7 @@ export class CollabWsClient {
       clientId: this.clientId,
       senderId: this.peerId,
       senderName: senderName ?? this.displayName,
-      patch,
+      patch: singleLedgerPatchToServerPatch(patch),
       updatedAt: Date.now(),
     });
   }
@@ -609,47 +702,76 @@ export class CollabWsClient {
       type: 'presence.update',
       sessionId: this.sessionId,
       clientId: this.clientId,
-      peerId: this.peerId,
       displayName: this.displayName,
-      role: this.role,
-      permission: this.permission,
-      color: this.color,
-      online: true,
-      ...this.selfPresenceExtra,
+      onWhiteboard: this.selfPresenceExtra.onWhiteboard,
+      inVoice: this.selfPresenceExtra.inVoice,
+      muted: this.selfPresenceExtra.muted,
+      screenSharing: this.selfPresenceExtra.sharingScreen,
+      speaking: this.selfPresenceExtra.speaking,
       updatedAt: Date.now(),
     });
   }
 
-  sendRtcOffer(to: string, sdp: RtcSdpPayload): boolean {
+  sendRtcJoin(opts: { muted?: boolean; screenSharing?: boolean } = {}): boolean {
+    this.selfPresenceExtra = {
+      ...this.selfPresenceExtra,
+      inVoice: true,
+      muted: Boolean(opts.muted),
+      sharingScreen: Boolean(opts.screenSharing),
+    };
+    return this.sendJson({
+      type: 'rtc.join',
+      sessionId: this.sessionId,
+      muted: Boolean(opts.muted),
+      screenSharing: Boolean(opts.screenSharing),
+      ts: Date.now(),
+    });
+  }
+
+  sendRtcLeave(): boolean {
+    this.selfPresenceExtra = {
+      ...this.selfPresenceExtra,
+      inVoice: false,
+      speaking: false,
+      sharingScreen: false,
+    };
+    return this.sendJson({
+      type: 'rtc.leave',
+      sessionId: this.sessionId,
+      ts: Date.now(),
+    });
+  }
+
+  sendRtcOffer(targetId: string, sdp: RtcSdpPayload): boolean {
     return this.sendJson({
       type: 'rtc.offer',
       sessionId: this.sessionId,
-      from: this.peerId,
+      fromId: this.peerId,
       fromName: this.displayName,
-      to,
+      targetId,
       sdp,
       ts: Date.now(),
     });
   }
 
-  sendRtcAnswer(to: string, sdp: RtcSdpPayload): boolean {
+  sendRtcAnswer(targetId: string, sdp: RtcSdpPayload): boolean {
     return this.sendJson({
       type: 'rtc.answer',
       sessionId: this.sessionId,
-      from: this.peerId,
+      fromId: this.peerId,
       fromName: this.displayName,
-      to,
+      targetId,
       sdp,
       ts: Date.now(),
     });
   }
 
-  sendRtcIce(to: string, candidate: RtcIceCandidatePayload): boolean {
+  sendRtcIce(targetId: string, candidate: RtcIceCandidatePayload): boolean {
     return this.sendJson({
       type: 'rtc.ice',
       sessionId: this.sessionId,
-      from: this.peerId,
-      to,
+      fromId: this.peerId,
+      targetId,
       candidate,
       ts: Date.now(),
     });
@@ -666,10 +788,13 @@ export class CollabWsClient {
     return this.sendJson({
       type: 'rtc.state',
       sessionId: this.sessionId,
-      from: this.peerId,
+      fromId: this.peerId,
       displayName: this.displayName,
       color: this.color,
-      ...state,
+      joined: state.joined,
+      muted: state.muted,
+      screenSharing: state.sharingScreen,
+      speaking: state.speaking,
       ts: Date.now(),
     });
   }
@@ -726,7 +851,7 @@ export class CollabWsClient {
     this.stopHeartbeat();
     this.heartbeatTimer = setInterval(() => {
       if (this.ws && this.ws.readyState === WS_OPEN) {
-        this.sendPresence({});
+        this.sendJson({ type: 'ping', ts: Date.now() });
       }
     }, 20_000);
   }
@@ -765,11 +890,67 @@ export class CollabWsClient {
     }
 
     switch (type) {
+      case 'pong':
+        break;
+
+      case 'error': {
+        const code = typeof msg.code === 'string' ? msg.code : 'internal';
+        const message = typeof msg.message === 'string' ? msg.message : code;
+        for (const fn of this.errorListeners) {
+          try {
+            fn({ code, message });
+          } catch {
+            /* ignore listener error */
+          }
+        }
+        break;
+      }
+
+      case 'welcome': {
+        if (msg.self && typeof msg.self === 'object') {
+          const selfRec = this.parsePeerRecord(msg.self);
+          if (selfRec) {
+            this.peerId = selfRec.peerId;
+            this.displayName = selfRec.displayName;
+            this.role = selfRec.role;
+            this.permission = selfRec.permission;
+            this.color = selfRec.color;
+            this.emitSelfIdentity();
+          }
+        }
+        if (Array.isArray(msg.members) || Array.isArray(msg.peers)) {
+          this.handlePresenceMessage('presence.snapshot', msg);
+        }
+        const initialYjs = coerceBytes(msg.yjsStateBase64 ?? msg.stateBase64);
+        if (initialYjs && initialYjs.byteLength > 2) {
+          this.latestYjsSync = initialYjs;
+          for (const fn of this.yjsListeners) {
+            fn({ update: initialYjs, isFullSync: true });
+          }
+        }
+        if (msg.ledgerState && typeof msg.ledgerState === 'object') {
+          const patch = serverLedgerStateToSinglePatch(msg.ledgerState as Partial<SessionLedgerState>);
+          if (patch) {
+            const updatedAt =
+              typeof (msg.ledgerState as { updatedAt?: unknown }).updatedAt === 'number'
+                ? ((msg.ledgerState as { updatedAt: number }).updatedAt)
+                : Date.now();
+            for (const fn of this.ledgerListeners) {
+              fn({ patch, senderId: 'server', senderName: '', updatedAt });
+            }
+          }
+        }
+        break;
+      }
+
       case 'yjs.update':
       case 'yjs.sync':
       case 'yjs.sync.response': {
-        const update = coerceBytes(msg.update ?? msg.state ?? msg.data);
+        const update = coerceBytes(msg.updateBase64 ?? msg.stateBase64 ?? msg.update ?? msg.state ?? msg.data);
         if (!update || update.byteLength === 0) return;
+        if (type !== 'yjs.update') {
+          this.latestYjsSync = update;
+        }
         for (const fn of this.yjsListeners) {
           fn({
             update,
@@ -789,16 +970,31 @@ export class CollabWsClient {
 
       case 'ledger.sync':
       case 'ledger.patch': {
-        const patch = (msg.patch ?? msg.ledger ?? msg.state) as Partial<SingleLedgerState> | undefined;
+        const rawLedgerState =
+          msg.ledgerState && typeof msg.ledgerState === 'object'
+            ? (msg.ledgerState as Partial<SessionLedgerState>)
+            : null;
+        const patch = rawLedgerState
+          ? serverLedgerStateToSinglePatch(rawLedgerState)
+          : ((msg.patch ?? msg.ledger ?? msg.state) as Partial<SingleLedgerState> | undefined);
         if (!patch || typeof patch !== 'object') return;
-        const senderId = typeof msg.senderId === 'string' ? msg.senderId : typeof msg.from === 'string' ? msg.from : 'peer';
+        const senderId =
+          typeof msg.actorId === 'string'
+            ? msg.actorId
+            : typeof msg.senderId === 'string'
+              ? msg.senderId
+              : typeof msg.from === 'string'
+                ? msg.from
+                : 'peer';
         if (senderId === this.peerId && !msgClientId) return;
         const senderName =
-          typeof msg.senderName === 'string' && msg.senderName.trim()
-            ? msg.senderName.trim()
-            : typeof msg.displayName === 'string' && msg.displayName.trim()
-              ? msg.displayName.trim()
-              : this.peersMap.get(senderId)?.displayName ?? '队友';
+          typeof msg.actorName === 'string' && msg.actorName.trim()
+            ? msg.actorName.trim()
+            : typeof msg.senderName === 'string' && msg.senderName.trim()
+              ? msg.senderName.trim()
+              : typeof msg.displayName === 'string' && msg.displayName.trim()
+                ? msg.displayName.trim()
+                : this.peersMap.get(senderId)?.displayName ?? '队友';
         const updatedAt = typeof msg.updatedAt === 'number' ? msg.updatedAt : Date.now();
         for (const fn of this.ledgerListeners) {
           fn({ patch, senderId, senderName, clientId: msgClientId, updatedAt });
@@ -813,36 +1009,100 @@ export class CollabWsClient {
         break;
       }
 
+      case 'rtc.join':
+      case 'rtc.leave':
       case 'rtc.offer':
       case 'rtc.answer':
       case 'rtc.ice':
       case 'rtc.state': {
-        if (type === 'rtc.state') {
-          const from = typeof msg.from === 'string' ? msg.from : '';
+        const from =
+          typeof msg.fromId === 'string'
+            ? msg.fromId
+            : typeof msg.from === 'string'
+              ? msg.from
+              : '';
+        const to =
+          typeof msg.targetId === 'string'
+            ? msg.targetId
+            : typeof msg.to === 'string'
+              ? msg.to
+              : '';
+        if (type === 'rtc.join' || type === 'rtc.leave' || type === 'rtc.state') {
+          const joined =
+            type === 'rtc.join'
+              ? true
+              : type === 'rtc.leave'
+                ? false
+                : typeof msg.joined === 'boolean'
+                  ? msg.joined
+                  : true;
+          const sharingScreen =
+            type === 'rtc.leave'
+              ? false
+              : Boolean(msg.screenSharing ?? msg.sharingScreen);
+          const muted = Boolean(msg.muted);
+          const speaking = type === 'rtc.leave' ? false : Boolean(msg.speaking);
+          const existing = from ? this.peersMap.get(from) : undefined;
+          const displayName =
+            typeof msg.displayName === 'string' && msg.displayName.trim()
+              ? msg.displayName.trim()
+              : existing?.displayName ?? from;
+          const color = typeof msg.color === 'string' ? msg.color : existing?.color ?? pickPeerColor(from);
           if (from) {
-            const existing = this.peersMap.get(from);
             this.peersMap.set(from, {
               peerId: from,
-              displayName:
-                typeof msg.displayName === 'string'
-                  ? msg.displayName
-                  : existing?.displayName ?? from,
+              displayName,
               role: existing?.role ?? 'guest_human',
               permission: existing?.permission ?? 'speak',
-              color: typeof msg.color === 'string' ? msg.color : existing?.color ?? pickPeerColor(from),
+              color,
               online: true,
-              inVoice: Boolean(msg.joined),
-              muted: Boolean(msg.muted),
-              sharingScreen: Boolean(msg.sharingScreen),
-              speaking: Boolean(msg.speaking),
+              inVoice: joined,
+              muted,
+              sharingScreen,
+              speaking,
               onWhiteboard: existing?.onWhiteboard,
               updatedAt: Date.now(),
             });
             this.emitPresence();
           }
+          const normalized: RtcSignalMessage = {
+            type: 'rtc.state',
+            sessionId: typeof msg.sessionId === 'string' ? msg.sessionId : this.sessionId,
+            from,
+            displayName,
+            color,
+            joined,
+            muted,
+            sharingScreen,
+            speaking,
+            ts: typeof msg.ts === 'number' ? msg.ts : Date.now(),
+          };
+          for (const fn of this.rtcListeners) {
+            fn(normalized);
+          }
+          break;
         }
+        const normalizedSignal: RtcSignalMessage =
+          type === 'rtc.ice'
+            ? {
+                type: 'rtc.ice',
+                sessionId: typeof msg.sessionId === 'string' ? msg.sessionId : this.sessionId,
+                from,
+                to,
+                candidate: (msg.candidate ?? {}) as RtcIceCandidatePayload,
+                ts: typeof msg.ts === 'number' ? msg.ts : Date.now(),
+              }
+            : {
+                type,
+                sessionId: typeof msg.sessionId === 'string' ? msg.sessionId : this.sessionId,
+                from,
+                to,
+                fromName: typeof msg.fromName === 'string' ? msg.fromName : undefined,
+                sdp: (msg.sdp ?? {}) as RtcSdpPayload,
+                ts: typeof msg.ts === 'number' ? msg.ts : Date.now(),
+              };
         for (const fn of this.rtcListeners) {
-          fn(msg as unknown as RtcSignalMessage);
+          fn(normalizedSignal);
         }
         break;
       }
@@ -874,26 +1134,50 @@ export class CollabWsClient {
 
   private ingestSingleAwareness(entry: Record<string, unknown>): void {
     const user = (entry.user && typeof entry.user === 'object' ? entry.user : entry) as Record<string, unknown>;
-    const peerId = typeof entry.peerId === 'string' ? entry.peerId : typeof user.id === 'string' ? user.id : '';
+    const peerId =
+      typeof entry.participantId === 'string'
+        ? entry.participantId
+        : typeof entry.peerId === 'string'
+          ? entry.peerId
+          : typeof user.id === 'string'
+            ? user.id
+            : '';
     const clientId = typeof entry.clientId === 'string' ? entry.clientId : peerId;
-    if (!peerId || clientId === this.clientId) return;
-    const cursorRaw = user.cursor as { x?: unknown; y?: unknown } | null | undefined;
+    if (!peerId || clientId === this.clientId || peerId === this.peerId) return;
+    const cursorRaw = (entry.cursor !== undefined ? entry.cursor : user.cursor) as
+      | { x?: unknown; y?: unknown }
+      | null
+      | undefined;
     const cursor =
       cursorRaw && typeof cursorRaw.x === 'number' && typeof cursorRaw.y === 'number'
         ? { x: cursorRaw.x, y: cursorRaw.y }
         : null;
+    const payloadObj =
+      entry.payload && typeof entry.payload === 'object' && !Array.isArray(entry.payload)
+        ? (entry.payload as Record<string, unknown>)
+        : null;
+    const rawSelected = payloadObj?.selectedIds ?? user.selectedIds;
+    const displayName =
+      typeof entry.displayName === 'string' && entry.displayName.trim()
+        ? entry.displayName.trim()
+        : typeof user.name === 'string' && user.name.trim()
+          ? user.name.trim()
+          : this.peersMap.get(peerId)?.displayName ?? peerId;
+    const color =
+      typeof entry.color === 'string'
+        ? entry.color
+        : typeof user.color === 'string'
+          ? user.color
+          : this.peersMap.get(peerId)?.color ?? pickPeerColor(peerId);
     this.awarenessMap.set(clientId, {
       peerId,
       clientId,
-      displayName: typeof user.name === 'string' && user.name.trim() ? user.name.trim() : peerId,
-      color: typeof user.color === 'string' ? user.color : pickPeerColor(peerId),
-      permission:
-        user.permission === 'host' || user.permission === 'speak' || user.permission === 'read_only'
-          ? user.permission
-          : 'speak',
+      displayName,
+      color,
+      permission: normalizeServerPermission(user.permission ?? entry.permission, user.role ?? entry.role),
       cursor,
-      selectedIds: Array.isArray(user.selectedIds)
-        ? user.selectedIds.filter((s): s is string => typeof s === 'string')
+      selectedIds: Array.isArray(rawSelected)
+        ? rawSelected.filter((s): s is string => typeof s === 'string')
         : undefined,
       updatedAt: Date.now(),
     });
@@ -901,7 +1185,14 @@ export class CollabWsClient {
 
   private handlePresenceMessage(type: string, msg: Record<string, unknown>): void {
     if (type === 'presence.leave') {
-      const peerId = typeof msg.peerId === 'string' ? msg.peerId : typeof msg.id === 'string' ? msg.id : '';
+      const peerId =
+        typeof msg.participantId === 'string'
+          ? msg.participantId
+          : typeof msg.peerId === 'string'
+            ? msg.peerId
+            : typeof msg.id === 'string'
+              ? msg.id
+              : '';
       if (peerId) {
         this.peersMap.delete(peerId);
         for (const [cid, cur] of this.awarenessMap.entries()) {
@@ -913,11 +1204,18 @@ export class CollabWsClient {
       return;
     }
 
-    if (Array.isArray(msg.peers)) {
+    const list = Array.isArray(msg.members) ? msg.members : Array.isArray(msg.peers) ? msg.peers : null;
+    if (list) {
       const nextMap = new Map<string, CollabPeerPresence>();
-      for (const raw of msg.peers) {
+      for (const raw of list) {
         const parsed = this.parsePeerRecord(raw);
-        if (parsed) nextMap.set(parsed.peerId, parsed);
+        if (parsed) {
+          nextMap.set(parsed.peerId, parsed);
+          if (parsed.peerId === this.peerId && parsed.permission !== this.permission) {
+            this.permission = parsed.permission;
+            this.emitSelfIdentity();
+          }
+        }
       }
       this.peersMap = nextMap;
       this.emitPresence();
@@ -938,7 +1236,14 @@ export class CollabWsClient {
   private parsePeerRecord(raw: unknown): CollabPeerPresence | null {
     if (!raw || typeof raw !== 'object') return null;
     const r = raw as Record<string, unknown>;
-    const peerId = typeof r.peerId === 'string' ? r.peerId : typeof r.id === 'string' ? r.id : '';
+    const peerId =
+      typeof r.participantId === 'string'
+        ? r.participantId
+        : typeof r.peerId === 'string'
+          ? r.peerId
+          : typeof r.id === 'string'
+            ? r.id
+            : '';
     if (!peerId) return null;
     const prev = this.peersMap.get(peerId);
     const displayName =
@@ -947,24 +1252,54 @@ export class CollabWsClient {
         : typeof r.name === 'string' && r.name.trim()
           ? r.name.trim()
           : prev?.displayName ?? peerId;
-    const permission: CollabPermission =
-      r.permission === 'host' || r.permission === 'speak' || r.permission === 'read_only'
-        ? r.permission
-        : prev?.permission ?? (r.role === 'host' ? 'host' : 'speak');
+    const role: 'host' | 'guest_human' = r.role === 'host' ? 'host' : 'guest_human';
+    const permission =
+      r.permission !== undefined
+        ? normalizeServerPermission(r.permission, r.role)
+        : prev?.permission ?? (role === 'host' ? 'host' : 'speak');
+    const sharingScreen =
+      typeof r.screenSharing === 'boolean'
+        ? r.screenSharing
+        : typeof r.sharingScreen === 'boolean'
+          ? r.sharingScreen
+          : prev?.sharingScreen;
+    const onWhiteboard =
+      typeof r.onWhiteboard === 'boolean'
+        ? r.onWhiteboard
+        : typeof r.drawing === 'boolean'
+          ? r.drawing
+          : prev?.onWhiteboard;
     return {
       peerId,
       displayName,
-      role: r.role === 'host' ? 'host' : 'guest_human',
+      role,
       permission,
       color: typeof r.color === 'string' ? r.color : prev?.color ?? pickPeerColor(peerId),
       online: r.online !== false,
       inVoice: typeof r.inVoice === 'boolean' ? r.inVoice : prev?.inVoice,
       muted: typeof r.muted === 'boolean' ? r.muted : prev?.muted,
-      sharingScreen: typeof r.sharingScreen === 'boolean' ? r.sharingScreen : prev?.sharingScreen,
+      sharingScreen,
       speaking: typeof r.speaking === 'boolean' ? r.speaking : prev?.speaking,
-      onWhiteboard: typeof r.onWhiteboard === 'boolean' ? r.onWhiteboard : prev?.onWhiteboard,
-      updatedAt: typeof r.updatedAt === 'number' ? r.updatedAt : Date.now(),
+      onWhiteboard,
+      updatedAt: typeof r.updatedAt === 'number' ? r.updatedAt : typeof r.joinedAt === 'number' ? r.joinedAt : Date.now(),
     };
+  }
+
+  private emitSelfIdentity(): void {
+    const info: CollabSelfIdentity = {
+      peerId: this.peerId,
+      displayName: this.displayName,
+      role: this.role,
+      permission: this.permission,
+      color: this.color,
+    };
+    for (const fn of this.selfIdentityListeners) {
+      try {
+        fn(info);
+      } catch {
+        /* ignore listener errors */
+      }
+    }
   }
 
   private emitPresence(): void {

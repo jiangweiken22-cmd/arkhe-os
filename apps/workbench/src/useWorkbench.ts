@@ -478,18 +478,22 @@ export function useWorkbench(): Workbench {
     }
   }, [roomState?.viewerRole]);
 
-  const isReadOnlyGuest =
-    roomState?.viewerRole === 'guest_human' && roomState?.viewerPermission === 'read_only';
-
   const [collabClient, setCollabClient] = useState<CollabWsClient | null>(null);
   const [collabStatus, setCollabStatus] = useState<CollabConnectionStatus>('idle');
   const [collabPeers, setCollabPeers] = useState<CollabPeerPresence[]>([]);
   const [remoteLedgerPatch, setRemoteLedgerPatch] = useState<CollabLedgerSyncEvent | null>(null);
+  const [wsSelfId, setWsSelfId] = useState<string | null>(null);
+  const [wsSelfPermission, setWsSelfPermission] = useState<CollabPermission | null>(null);
   const collabClientRef = useRef<CollabWsClient | null>(null);
+
+  const isReadOnlyGuest =
+    wsSelfPermission !== null
+      ? wsSelfPermission === 'read_only'
+      : roomState?.viewerRole === 'guest_human' && roomState?.viewerPermission === 'read_only';
 
   const selfPeer = useMemo(() => {
     const fallbackName = locale === 'en-US' ? 'Host' : '房主';
-    let id = roomState?.viewerId ?? '';
+    let id = wsSelfId ?? roomState?.viewerId ?? '';
     let name = '';
     if (roomState?.participants && id) {
       const matched = roomState.participants.find((p) => p.id === id);
@@ -516,7 +520,7 @@ export function useWorkbench(): Workbench {
       color: pickPeerColor(id),
       permission,
     };
-  }, [roomState?.viewerId, roomState?.participants, isGuestViewer, isReadOnlyGuest, locale]);
+  }, [wsSelfId, roomState?.viewerId, roomState?.participants, isGuestViewer, isReadOnlyGuest, locale]);
 
   const selfPeerRef = useRef(selfPeer);
   selfPeerRef.current = selfPeer;
@@ -530,6 +534,8 @@ export function useWorkbench(): Workbench {
       setCollabStatus('idle');
       setCollabPeers([]);
       setRemoteLedgerPatch(null);
+      setWsSelfId(null);
+      setWsSelfPermission(null);
       return;
     }
 
@@ -547,11 +553,28 @@ export function useWorkbench(): Workbench {
     setCollabStatus('connecting');
     setCollabPeers([]);
     setRemoteLedgerPatch(null);
+    setWsSelfId(null);
+    setWsSelfPermission(null);
 
     const unsubStatus = client.onStatus(setCollabStatus);
     const unsubPeers = client.onPresence(setCollabPeers);
     const unsubLedger = client.onLedgerSync((ev) => {
       setRemoteLedgerPatch(ev);
+    });
+    const unsubSelf = client.onSelfIdentity((selfInfo) => {
+      setWsSelfId(selfInfo.peerId);
+      setWsSelfPermission(selfInfo.permission);
+      setRoomState((prev) => {
+        if (!prev || prev.viewerRole !== 'guest_human') return prev;
+        const nextPerm = selfInfo.permission === 'read_only' ? 'read_only' : 'speak';
+        if (prev.viewerPermission === nextPerm) return prev;
+        return { ...prev, viewerPermission: nextPerm };
+      });
+    });
+    const unsubError = client.onError((err) => {
+      if (err.code === 'read_only' || err.code === 'room_full') {
+        setToast({ id: Date.now(), text: err.message });
+      }
     });
     client.connect();
 
@@ -559,6 +582,8 @@ export function useWorkbench(): Workbench {
       unsubStatus();
       unsubPeers();
       unsubLedger();
+      unsubSelf();
+      unsubError();
       client.disconnect();
       if (collabClientRef.current === client) {
         collabClientRef.current = null;
@@ -594,6 +619,9 @@ export function useWorkbench(): Workbench {
 
   const refreshList = useCallback(async () => {
     try {
+      if (!sessionStorage.getItem('arkhe.server.token') && Boolean(sessionStorage.getItem('arkhe.participant.token'))) {
+        return;
+      }
       setSessions(await listSessions());
     } catch {
       /* 列表刷新失败不打断当前会话 */
@@ -739,6 +767,8 @@ export function useWorkbench(): Workbench {
 
   useEffect(() => {
     if (!hasStoredAuthToken()) return;
+    const isGuestOnly = !sessionStorage.getItem('arkhe.server.token') && Boolean(sessionStorage.getItem('arkhe.participant.token'));
+    if (isGuestOnly) return;
     void getLocalAgentRadar(false).then((r) => {
       setLocalRadar(r);
       setPrivacyModeState(r.privacyMode);
@@ -1017,9 +1047,11 @@ export function useWorkbench(): Workbench {
       writeSessionId(id);
       void (async () => {
         try {
+          const isGuestOnly =
+            !sessionStorage.getItem('arkhe.server.token') && Boolean(sessionStorage.getItem('arkhe.participant.token'));
           const [snap, cal, room, bv, filesRes] = await Promise.all([
             getSession(id),
-            getAudienceCalibration('global').catch(() => null),
+            isGuestOnly ? Promise.resolve(null) : getAudienceCalibration('global').catch(() => null),
             getRoomState(id).catch(() => null),
             getBlindVoteState(id).catch(() => null),
             listSessionFiles(id).catch(() => ({ files: [] as DataFeedAttachment[] })),

@@ -2,7 +2,7 @@
 
 # ArkheOS (源策)
 
-> **A bilingual (Chinese / English) decision room for founders, solo builders, small teams, and young thinkers — auto-matching plain-language advisors, bringing real teammates in via QR code for 30-second or cross-timezone blind votes, rehearsing partner negotiations, linking 12 multi-currency math tools in real time, and running locally or in a secure remote Docker container.**
+> **A bilingual (Chinese / English) decision room for founders, solo builders, small teams, and young thinkers — auto-matching plain-language advisors, bringing real teammates in via QR code for 30-second or cross-timezone blind votes, collaborating on a shared live whiteboard with built-in voice & screen-share calls, and live-syncing 12 multi-currency math tools across the whole room locally or via secure remote Docker deployment.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-2563eb.svg)](./LICENSE)
 ![Node.js >= 20](https://img.shields.io/badge/Node.js-%3E%3D20-339933.svg?logo=nodedotjs&logoColor=white)
@@ -45,8 +45,10 @@ In real meetings, once the founder speaks first, teammates hesitate to push back
 - **Hard red-line blocks & automatic failure review**: Risk advisors (Legal, Tax, Compliance, Cross-Border, Tech) hold code-enforced hard blocks on real red lines that majority optimism cannot override. If everyone agrees in Round 1, Round 2 automatically flips to an **18-month failure review**: *"Assume this lost the whole budget 18 months from now — what killed it?"*
 - **Push back on any advisor without making them cave**: Challenge any objection directly. Unless you supply **new verifiable facts** (a signed contract, pilot payment data, or real numbers that meet their stated condition), code locks the advisor's stance so authority pressure cannot make the AI flatter you.
 
-### 3. Bring real teammates in via QR code, run 30s or cross-timezone blind votes, and drop real spreadsheets locally
+### 3. Bring real teammates in via QR code, sketch on a live shared whiteboard, talk over built-in voice/screen share, and run blind votes
 - **One-time invite link & QR code**: Click **Invite** in the session bar to generate an expiring one-time short link and QR code (works over your local network or your own remote HTTPS domain). Guests join as **view-only** by default until the host clicks **Allow chat**, and guests can never see the host's private coaching notes.
+- **Multiplayer live whiteboard + one-click advisor review**: Open **Whiteboard** in the session bar to draw diagrams and sticky notes together with live colored cursors and online avatars. Start fast with 3 one-click business templates (**Business Model Grid**, **Pros & Risks Wall**, **Customer Journey**), then click **Ask advisors to review board** to redact sensitive details automatically and let the advisor panel critique what you sketched. View-only guests stay locked until the host unlocks them.
+- **Built-in room voice call & screen sharing**: A lightweight **Voice Call** pill right inside each room lets 2–8 people talk and share screens directly without installing a separate meeting app (gracefully falls back when microphone access is unavailable so text, tools, and whiteboard keep working).
 - **30-second live blind vote OR cross-timezone async blind vote**: Lock in honest takes privately before talking (*Go for it / Only if... / Hold off* + one-sentence reason). Choose a 30-second live timer for same-room meetings, or **cross-timezone async mode** (manual reveal or auto-reveal once everyone votes) for remote teammates.
 - **Mixed `@` mentions (pure `@teammate` never triggers AI interruptions) & local file drop**: Type `@` to call on real teammates, AI advisors, or partner twins in the same stream. Tagging only real teammates posts directly to the room without AI jumping in. Click the paperclip or drop local **PDF, Excel (`.xlsx`), or CSV** files — parsed locally to pre-fill your shared ledger and ground every advisor's math.
 
@@ -57,8 +59,8 @@ In real meetings, once the founder speaks first, teammates hesitate to push back
   3. **Direct notes & a 10-question blind accuracy check** showing estimated consistency percentage.
 - **Rewindable 1-on-1 negotiation rehearsal**: Practice pitching a budget, equity split, or price change against the partner twin before the real meeting. Rewind to any earlier round to test a different concession or piece of evidence, then save a concise talking-points memo card straight to your notes.
 
-### 5. 12 real-time linked multi-currency math tools (persisted per session) + polite-rejection buyer check
-- **One shared ledger in 5 currencies (`CNY ¥` / `USD $` / `EUR €` / `GBP £` / `SGD S$`)**: Progressive disclosure lights up only the single most relevant tool when you start talking (payoff odds, cash wait cycle, partner equity split, feature cuts, staying-put comparison, safety margin, etc.). Switch between 5 currencies at any time, drag any slider, and watch all 12 tools + the **12-month after-tax cashflow curve** recalculate in milliseconds and persist to the session ledger.
+### 5. 12 real-time room-synced multi-currency math tools (persisted per session) + polite-rejection buyer check
+- **One room-synced ledger in 5 currencies (`CNY ¥` / `USD $` / `EUR €` / `GBP £` / `SGD S$`)**: Progressive disclosure lights up only the single most relevant tool when you start talking (payoff odds, cash wait cycle, partner equity split, feature cuts, staying-put comparison, safety margin, etc.). Switch between 5 currencies at any time; when any permitted teammate drags a price, payment-term, or cost slider, **everyone in the room sees all 12 tools and the 12-month after-tax cashflow curve update live in milliseconds** (with a subtle badge showing who adjusted the numbers, while view-only guests stay safely locked).
 - **Read-only shareable brief**: Generate a time-limited read-only brief link for co-founders or advisors, with one-click hiding of exact money figures and server-enforced exclusion of all private coaching notes.
 - **60-prospect buyer check calibrated for polite brush-offs**: Samples 60 prospects by city tier, income, existing alternative, and price sensitivity, discounting polite phrases like *"Sounds nice, bookmarked for later"* as real rejections and flagging every simulated figure clearly as **"Simulation, not empirical proof."**
 
@@ -204,7 +206,6 @@ npm run build
 
 Everything described above is built, tested, and running in this repository today. Planned next steps not yet built:
 - **One-click office document exports**: Native Word (`DOCX`) and presentation slide (`PPTX`) exports alongside the existing Markdown report and read-only web brief.
-- **Live voice deliberation rooms**: Optional real-time audio rooms on top of the existing text, QR invite, and blind-vote rooms.
 
 ---
 

@@ -1757,13 +1757,32 @@ export function createApp(o: AppOptions): Server {
       if (b.textElements !== undefined && (!Array.isArray(b.textElements) || !b.textElements.every((x: unknown) => typeof x === 'string'))) {
         throw new HttpError(400, 'textElements must be an array of strings');
       }
-      const rawTextElements: string[] = Array.isArray(b.textElements) ? b.textElements : [];
+      if (b.textNotes !== undefined && (!Array.isArray(b.textNotes) || !b.textNotes.every((x: unknown) => typeof x === 'string'))) {
+        throw new HttpError(400, 'textNotes must be an array of strings');
+      }
+      const rawTextElements: string[] = Array.isArray(b.textElements)
+        ? b.textElements
+        : Array.isArray(b.textNotes)
+          ? b.textNotes
+          : [];
       const noteSummary = typeof b.noteSummary === 'string' ? b.noteSummary : undefined;
-      const imageDataUrl = typeof b.imageDataUrl === 'string' ? b.imageDataUrl : undefined;
+      const imageDataUrl =
+        typeof b.imageDataUrl === 'string'
+          ? b.imageDataUrl
+          : typeof b.snapshotPngBase64 === 'string' && b.snapshotPngBase64.trim()
+            ? (b.snapshotPngBase64.trim().startsWith('data:image/')
+                ? b.snapshotPngBase64.trim()
+                : `data:image/png;base64,${b.snapshotPngBase64.trim()}`)
+            : undefined;
       if (imageDataUrl && !imageDataUrl.trim().startsWith('data:image/')) {
         throw new HttpError(400, 'imageDataUrl must be a valid data:image/* URI');
       }
-      const question = typeof b.question === 'string' ? b.question : undefined;
+      const question =
+        typeof b.question === 'string'
+          ? b.question
+          : typeof b.prompt === 'string'
+            ? b.prompt
+            : undefined;
       const locale: Locale =
         b.locale === 'zh-CN' || b.locale === 'zh-TW' || b.locale === 'en-US' ? b.locale : r.locale;
       if (
@@ -4346,6 +4365,7 @@ function serveStatic(req: IncomingMessage, res: ServerResponse, pathname: string
     'cache-control': ext === '.html' ? 'no-cache' : rel.startsWith('assets/') ? 'public, max-age=31536000, immutable' : 'no-cache',
     'x-content-type-options': 'nosniff',
     'referrer-policy': 'no-referrer',
+    ...(ext === '.html' ? { 'permissions-policy': 'unload=(self)' } : {}),
   });
   res.end(req.method === 'HEAD' ? undefined : buf);
 }

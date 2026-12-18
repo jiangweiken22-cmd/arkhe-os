@@ -698,3 +698,54 @@ test('M4.0 #6 whiteboard/analyze 脱敏校验 + 顾问团上下文注入 + read_
     await srv.close();
   }
 });
+
+test('M4.0 #7 前后端对齐回归：presence.update(onWhiteboard) + ledger.patch(workbenchLedger+clientId) + rtc.offer(fromName)', async () => {
+  const srv = await bootCollabServer();
+  try {
+    const sid = await srv.createSession('前后端对齐专项');
+    const guest = await srv.inviteAndJoinGuest(sid, '老周', 'speak');
+
+    const hostWs = await connectWs(`${srv.wsBase}/ws/collab/${sid}?token=${encodeURIComponent(HOST_TOKEN)}`);
+    const guestWs = await connectWs(`${srv.wsBase}/ws/collab/${sid}?token=${encodeURIComponent(guest.token)}`);
+    const hostWelcome = (await hostWs.waitForJson((e) => e.type === 'welcome')) as Extract<CollabWsEvent, { type: 'welcome' }>;
+    await guestWs.waitForJson((e) => e.type === 'welcome');
+
+    // 1) 客户端发送 presence.update(onWhiteboard: true)，服务端更新并广播含 onWhiteboard 的 members
+    hostWs.sendJson({ type: 'presence.update', sessionId: sid, onWhiteboard: true });
+    const pres = (await guestWs.waitForJson(
+      (e) => e.type === 'presence.update' && e.members.some((m) => m.participantId === hostWelcome.self.participantId && m.onWhiteboard),
+    )) as Extract<CollabWsEvent, { type: 'presence.update' }>;
+    assert.equal(pres.members.some((m) => m.participantId === hostWelcome.self.participantId && m.onWhiteboard), true);
+
+    // 2) ledger.patch 透传 customTools.workbenchLedger 与 clientId
+    hostWs.sendJson({
+      type: 'ledger.patch',
+      clientId: 'host-tab-1',
+      patch: {
+        unitPrice: 660,
+        customTools: { workbenchLedger: { unitPriceCny: 660, receivableDays: 55 } },
+      },
+    });
+    const synced = (await guestWs.waitForJson(
+      (e) => e.type === 'ledger.sync' && e.ledgerState.unitPrice === 660,
+    )) as Extract<CollabWsEvent, { type: 'ledger.sync' }>;
+    assert.equal(synced.clientId, 'host-tab-1');
+    assert.equal((synced.ledgerState.customTools?.workbenchLedger as any)?.receivableDays, 55);
+
+    // 3) rtc.offer 转发 targetId 与 fromName
+    hostWs.sendJson({
+      type: 'rtc.offer',
+      targetId: guest.participantId,
+      sdp: { type: 'offer', sdp: 'v=0' },
+    });
+    const offer = (await guestWs.waitForJson((e) => e.type === 'rtc.offer')) as Extract<CollabWsEvent, { type: 'rtc.offer' }>;
+    assert.equal(offer.targetId, guest.participantId);
+    assert.equal(offer.fromId, hostWelcome.self.participantId);
+    assert.ok(typeof offer.fromName === 'string' && offer.fromName.length > 0);
+
+    await hostWs.closeAndWait();
+    await guestWs.closeAndWait();
+  } finally {
+    await srv.close();
+  }
+});

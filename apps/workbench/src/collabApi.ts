@@ -22,9 +22,12 @@ import type {
   RoomParticipant,
   RoomParticipantPermission,
   RoomStateSnapshot,
+  RtcConfigResponse,
   SessionLedgerState,
   StoredPersona,
   TeamDivergenceCard,
+  WhiteboardAnalyzeRequest,
+  WhiteboardAnalyzeResponse,
 } from '@arkhe/shared-contracts';
 import { ApiError, TOKEN_KEY } from './api';
 import { getActiveLocale, getClientHour, getClientPrefHeaders } from './i18n';
@@ -37,7 +40,10 @@ export type StoredPartnerPersona = StoredPersona & {
 };
 
 function readAuthToken(): string {
-  const t = sessionStorage.getItem(TOKEN_KEY) ?? sessionStorage.getItem(PARTICIPANT_TOKEN_KEY);
+  const t =
+    sessionStorage.getItem(TOKEN_KEY) ??
+    sessionStorage.getItem(PARTICIPANT_TOKEN_KEY) ??
+    sessionStorage.getItem('arkhe.workspace.token');
   if (!t) throw new ApiError(401, '还没有入房凭证，请通过邀请链接或本机地址进入');
   return t;
 }
@@ -306,23 +312,12 @@ export function deleteSessionFile(
   );
 }
 
-/* ---------- 5. M4.0 协同白板一键送交顾问团点评 ---------- */
+/* ---------- 5. M4.0 协同白板一键送交顾问团点评 & WebRTC 会议配置 ---------- */
 
-export interface WhiteboardAnalyzeRequest {
-  textNotes: string[];
-  snapshotPngBase64?: string | null;
-  elementCount: number;
-  templateUsed?: string | null;
-  prompt?: string;
-}
+export type { WhiteboardAnalyzeRequest, WhiteboardAnalyzeResponse, RtcConfigResponse };
 
-export interface WhiteboardAnalyzeResponse {
-  ok?: boolean;
-  summary?: string;
-  reply?: unknown;
-  replies?: unknown[];
-  roomMessage?: RoomChatMessage;
-  message?: string;
+export function getRtcConfig(sessionId: string): Promise<RtcConfigResponse> {
+  return collabRequest<RtcConfigResponse>(`${sess(sessionId)}/rtc/config`);
 }
 
 export function analyzeWhiteboard(
@@ -331,7 +326,7 @@ export function analyzeWhiteboard(
 ): Promise<WhiteboardAnalyzeResponse> {
   return collabRequest<WhiteboardAnalyzeResponse>(`${sess(sessionId)}/whiteboard/analyze`, {
     ...body,
-    locale: getActiveLocale(),
+    locale: body.locale ?? getActiveLocale(),
     clientHour: getClientHour(),
   });
 }

@@ -343,6 +343,13 @@ export function RightPanel({
       return;
     }
     if (snapshot?.capabilities?.rsi === false) return;
+    try {
+      if (!sessionStorage.getItem('arkhe.server.token') && Boolean(sessionStorage.getItem('arkhe.participant.token'))) {
+        return;
+      }
+    } catch {
+      /* ignore */
+    }
     let alive = true;
     void fetchM34Calibration()
       .then((res) => {
@@ -438,12 +445,14 @@ export function RightPanel({
     setLedgerState((prev) => {
       const next = updater(prev);
       const diff = extractLedgerSyncPatch(prev, next);
-      if (diff) {
-        onBroadcastLedgerPatch?.(diff);
+      if (diff && collabConnected && onBroadcastLedgerPatch) {
+        onBroadcastLedgerPatch(diff);
       }
       if (snapshot?.id) {
         saveSessionLedger(snapshot.id, next);
-        void saveServerLedger(snapshot.id, toServerLedgerPayload(next, currency));
+        if (!collabConnected) {
+          void saveServerLedger(snapshot.id, toServerLedgerPayload(next, currency));
+        }
       }
       return next;
     });
