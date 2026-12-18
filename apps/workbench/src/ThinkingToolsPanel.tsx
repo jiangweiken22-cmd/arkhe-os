@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import type { CashflowProjection, InquiryKind } from '@arkhe/shared-contracts';
-import { CURRENCIES, type CurrencyCode } from '@arkhe/i18n-locales';
+import { BILINGUAL_COLLAB_M40, CURRENCIES, type CurrencyCode } from '@arkhe/i18n-locales';
 import { formatMoney } from './format';
 import { useAppPrefs } from './i18n';
 import {
@@ -19,6 +19,9 @@ export interface ThinkingToolsPanelProps {
   ledger: SingleLedgerState;
   onLedgerChange(updater: (prev: SingleLedgerState) => SingleLedgerState): void;
   baseCashflow?: CashflowProjection | null;
+  readOnly?: boolean;
+  remoteUpdatedBy?: string | null;
+  liveSynced?: boolean;
   onOpenBmcCanvas?(): void;
   onOpenNegotiationPractice?(): void;
 }
@@ -43,10 +46,14 @@ export function ThinkingToolsPanel({
   ledger,
   onLedgerChange,
   baseCashflow = null,
+  readOnly = false,
+  remoteUpdatedBy = null,
+  liveSynced = false,
   onOpenBmcCanvas,
   onOpenNegotiationPractice,
 }: ThinkingToolsPanelProps) {
   const { locale, isEn, currency, setCurrency, t } = useAppPrefs();
+  const syncCopy = BILINGUAL_COLLAB_M40[locale]?.ledgerSync ?? BILINGUAL_COLLAB_M40['zh-CN'].ledgerSync;
   const tools = useMemo(() => getThinkingTools(locale), [locale]);
   const moatLabels = useMemo(() => getMoatPlainLabels(locale), [locale]);
   const bucketLabels = isEn ? FEATURE_BUCKET_LABELS_EN : FEATURE_BUCKET_LABELS_ZH;
@@ -67,6 +74,7 @@ export function ThinkingToolsPanel({
 
   const money = (v: number) => formatMoney(v, currency, locale);
   const patchLedger = (patch: Partial<SingleLedgerState>) => {
+    if (readOnly) return;
     onLedgerChange((prev) => ({ ...prev, ...patch }));
   };
 
@@ -99,6 +107,7 @@ export function ThinkingToolsPanel({
                 min={10}
                 max={90}
                 step={5}
+                disabled={readOnly}
                 value={ledger.successProbPct}
                 onChange={(e) => patchLedger({ successProbPct: Number(e.target.value) })}
               />
@@ -113,6 +122,7 @@ export function ThinkingToolsPanel({
                 min={20}
                 max={2000}
                 step={10}
+                disabled={readOnly}
                 value={ledger.unitPriceCny}
                 onChange={(e) => patchLedger({ unitPriceCny: Number(e.target.value) })}
               />
@@ -145,6 +155,7 @@ export function ThinkingToolsPanel({
                 <button
                   key={st.label}
                   type="button"
+                  disabled={readOnly}
                   className={`tt-step-chip${idx === ledger.sevenStepIndex ? ' on' : ''}`}
                   onClick={() => patchLedger({ sevenStepIndex: idx })}
                 >
@@ -162,7 +173,7 @@ export function ThinkingToolsPanel({
                 <button
                   type="button"
                   className="btn ghost"
-                  disabled={ledger.sevenStepIndex <= 0}
+                  disabled={readOnly || ledger.sevenStepIndex <= 0}
                   onClick={() => patchLedger({ sevenStepIndex: Math.max(0, ledger.sevenStepIndex - 1) })}
                 >
                   {t('上一步', 'Previous')}
@@ -170,7 +181,7 @@ export function ThinkingToolsPanel({
                 <button
                   type="button"
                   className="btn primary"
-                  disabled={ledger.sevenStepIndex >= computed.sevenSteps.length - 1}
+                  disabled={readOnly || ledger.sevenStepIndex >= computed.sevenSteps.length - 1}
                   onClick={() =>
                     patchLedger({ sevenStepIndex: Math.min(computed.sevenSteps.length - 1, ledger.sevenStepIndex + 1) })
                   }
@@ -196,6 +207,7 @@ export function ThinkingToolsPanel({
                 min={0}
                 max={120}
                 step={5}
+                disabled={readOnly}
                 value={ledger.receivableDays}
                 onChange={(e) => patchLedger({ receivableDays: Number(e.target.value) })}
               />
@@ -210,6 +222,7 @@ export function ThinkingToolsPanel({
                 min={0}
                 max={90}
                 step={5}
+                disabled={readOnly}
                 value={ledger.inventoryDays}
                 onChange={(e) => patchLedger({ inventoryDays: Number(e.target.value) })}
               />
@@ -224,6 +237,7 @@ export function ThinkingToolsPanel({
                 min={0}
                 max={90}
                 step={5}
+                disabled={readOnly}
                 value={ledger.payableDays}
                 onChange={(e) => patchLedger({ payableDays: Number(e.target.value) })}
               />
@@ -269,8 +283,10 @@ export function ThinkingToolsPanel({
                           type="number"
                           min={0}
                           step={5000}
+                          disabled={readOnly}
                           value={pt.cashCny}
                           onChange={(e) => {
+                            if (readOnly) return;
                             const val = Math.max(0, Number(e.target.value) || 0);
                             onLedgerChange((prev) => ({
                               ...prev,
@@ -286,8 +302,10 @@ export function ThinkingToolsPanel({
                           min={0}
                           max={300}
                           step={10}
+                          disabled={readOnly}
                           value={pt.monthlyHours}
                           onChange={(e) => {
+                            if (readOnly) return;
                             const val = Math.max(0, Number(e.target.value) || 0);
                             onLedgerChange((prev) => ({
                               ...prev,
@@ -336,8 +354,10 @@ export function ThinkingToolsPanel({
                   </div>
                   <select
                     aria-label={t(`${f.name} 分类`, `${f.name} priority`)}
+                    disabled={readOnly}
                     value={f.bucket}
                     onChange={(e) => {
+                      if (readOnly) return;
                       const bucket = e.target.value as FeatureBucket;
                       onLedgerChange((prev) => ({
                         ...prev,
@@ -371,8 +391,10 @@ export function ThinkingToolsPanel({
                 <label className="tt-check-row" key={label}>
                   <input
                     type="checkbox"
+                    disabled={readOnly}
                     checked={ledger.moatFlags[idx]}
                     onChange={(e) => {
+                      if (readOnly) return;
                       const checked = e.target.checked;
                       onLedgerChange((prev) => {
                         const next = [...prev.moatFlags] as SingleLedgerState['moatFlags'];
@@ -406,6 +428,7 @@ export function ThinkingToolsPanel({
               <label className="tt-check-row">
                 <input
                   type="checkbox"
+                  disabled={readOnly}
                   checked={ledger.jumpFlags.newCustomer}
                   onChange={(e) =>
                     patchLedger({ jumpFlags: { ...ledger.jumpFlags, newCustomer: e.target.checked } })
@@ -416,6 +439,7 @@ export function ThinkingToolsPanel({
               <label className="tt-check-row">
                 <input
                   type="checkbox"
+                  disabled={readOnly}
                   checked={ledger.jumpFlags.newProduct}
                   onChange={(e) =>
                     patchLedger({ jumpFlags: { ...ledger.jumpFlags, newProduct: e.target.checked } })
@@ -426,6 +450,7 @@ export function ThinkingToolsPanel({
               <label className="tt-check-row">
                 <input
                   type="checkbox"
+                  disabled={readOnly}
                   checked={ledger.jumpFlags.newRegion}
                   onChange={(e) =>
                     patchLedger({ jumpFlags: { ...ledger.jumpFlags, newRegion: e.target.checked } })
@@ -511,6 +536,7 @@ export function ThinkingToolsPanel({
                 min={0}
                 max={600_000}
                 step={10_000}
+                disabled={readOnly}
                 value={ledger.keepCurrentAnnualProfitCny}
                 onChange={(e) => patchLedger({ keepCurrentAnnualProfitCny: Number(e.target.value) })}
               />
@@ -556,6 +582,7 @@ export function ThinkingToolsPanel({
                 min={0}
                 max={35}
                 step={5}
+                disabled={readOnly}
                 value={ledger.optimismMarginPct}
                 onChange={(e) => patchLedger({ optimismMarginPct: Number(e.target.value) })}
               />
@@ -576,8 +603,24 @@ export function ThinkingToolsPanel({
 
   return (
     <section className="tt-panel" aria-label={t('思考小工具', 'Thinking tools')}>
+      {remoteUpdatedBy && (
+        <div className="tt-sync-banner" role="status" data-ledger-sync-banner="true">
+          <span className="tt-sync-dot" aria-hidden="true" />
+          <span>{syncCopy.updatedBy.replace('{name}', remoteUpdatedBy)}</span>
+        </div>
+      )}
+
+      {readOnly && (
+        <div className="tt-readonly-banner" role="status" data-ledger-readonly="true">
+          {syncCopy.readOnlyNotice}
+        </div>
+      )}
+
       <div className="tt-currency-bar">
-        <span className="meta">{t('算账币种', 'Currency')}</span>
+        <span className="meta">
+          {t('算账币种', 'Currency')}
+          {liveSynced && <span className="tt-live-pill"> · {syncCopy.liveSyncedBadge}</span>}
+        </span>
         <div className="tt-currency-pills" role="group" aria-label={t('切换算账币种', 'Switch currency')}>
           {CURRENCIES.map((c) => (
             <button

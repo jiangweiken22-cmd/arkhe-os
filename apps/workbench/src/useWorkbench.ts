@@ -61,9 +61,19 @@ import {
   getBlindVoteState,
   getRoomState,
   listSessionFiles,
+  PARTICIPANT_INFO_KEY,
   postRoomMessage,
   uploadSessionFile,
 } from './collabApi';
+import {
+  CollabWsClient,
+  pickPeerColor,
+  type CollabConnectionStatus,
+  type CollabLedgerSyncEvent,
+  type CollabPeerPresence,
+  type CollabPermission,
+} from './collabWsClient';
+import type { SingleLedgerState } from './thinkingTools';
 import { buildThread, type Deltas, type EventRecord, type ProcessItem, type Thread, type VerdictItem } from './thread';
 import type {
   CalibrationHistoryPoint,
@@ -174,6 +184,13 @@ export interface Workbench {
   retryAfterAuth(): void;
   isGuestViewer: boolean;
   isReadOnlyGuest: boolean;
+  collabClient: CollabWsClient | null;
+  collabStatus: CollabConnectionStatus;
+  collabPeers: readonly CollabPeerPresence[];
+  selfPeer: { id: string; name: string; color: string; permission: CollabPermission };
+  remoteLedgerPatch: CollabLedgerSyncEvent | null;
+  broadcastLedgerPatch(patch: Partial<SingleLedgerState>): void;
+  notify(text: string): void;
   roomState: RoomStateSnapshot | null;
   setRoomState(next: RoomStateSnapshot | null): void;
   roomMessages: readonly RoomChatMessage[];
@@ -463,6 +480,109 @@ export function useWorkbench(): Workbench {
 
   const isReadOnlyGuest =
     roomState?.viewerRole === 'guest_human' && roomState?.viewerPermission === 'read_only';
+
+  const [collabClient, setCollabClient] = useState<CollabWsClient | null>(null);
+  const [collabStatus, setCollabStatus] = useState<CollabConnectionStatus>('idle');
+  const [collabPeers, setCollabPeers] = useState<CollabPeerPresence[]>([]);
+  const [remoteLedgerPatch, setRemoteLedgerPatch] = useState<CollabLedgerSyncEvent | null>(null);
+  const collabClientRef = useRef<CollabWsClient | null>(null);
+
+  const selfPeer = useMemo(() => {
+    const fallbackName = locale === 'en-US' ? 'Host' : '房主';
+    let id = roomState?.viewerId ?? '';
+    let name = '';
+    if (roomState?.participants && id) {
+      const matched = roomState.participants.find((p) => p.id === id);
+      if (matched) name = matched.displayName;
+    }
+    if (!name && isGuestViewer) {
+      try {
+        const raw = sessionStorage.getItem(PARTICIPANT_INFO_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw) as { id?: string; displayName?: string };
+          if (!id && parsed.id) id = parsed.id;
+          if (parsed.displayName) name = parsed.displayName;
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+    if (!id) id = isGuestViewer ? 'guest-local' : 'host-local';
+    if (!name) name = isGuestViewer ? (locale === 'en-US' ? 'Guest' : '来宾') : fallbackName;
+    const permission: CollabPermission = isReadOnlyGuest ? 'read_only' : isGuestViewer ? 'speak' : 'host';
+    return {
+      id,
+      name,
+      color: pickPeerColor(id),
+      permission,
+    };
+  }, [roomState?.viewerId, roomState?.participants, isGuestViewer, isReadOnlyGuest, locale]);
+
+  const selfPeerRef = useRef(selfPeer);
+  selfPeerRef.current = selfPeer;
+
+  // 每个活跃会话维护一条独立实时协同通道（首屏空态不建连）
+  useEffect(() => {
+    if (!currentId || authRequired) {
+      collabClientRef.current?.disconnect();
+      collabClientRef.current = null;
+      setCollabClient(null);
+      setCollabStatus('idle');
+      setCollabPeers([]);
+      setRemoteLedgerPatch(null);
+      return;
+    }
+
+    const identity = selfPeerRef.current;
+    const client = new CollabWsClient({
+      sessionId: currentId,
+      peerId: identity.id,
+      displayName: identity.name,
+      role: identity.permission === 'host' ? 'host' : 'guest_human',
+      permission: identity.permission,
+      color: identity.color,
+    });
+    collabClientRef.current = client;
+    setCollabClient(client);
+    setCollabStatus('connecting');
+    setCollabPeers([]);
+    setRemoteLedgerPatch(null);
+
+    const unsubStatus = client.onStatus(setCollabStatus);
+    const unsubPeers = client.onPresence(setCollabPeers);
+    const unsubLedger = client.onLedgerSync((ev) => {
+      setRemoteLedgerPatch(ev);
+    });
+    client.connect();
+
+    return () => {
+      unsubStatus();
+      unsubPeers();
+      unsubLedger();
+      client.disconnect();
+      if (collabClientRef.current === client) {
+        collabClientRef.current = null;
+      }
+    };
+  }, [currentId, authRequired, authRetryTick]);
+
+  // 房主放行/收回权限或成员姓名更新时实时同步协同身份
+  useEffect(() => {
+    collabClientRef.current?.updateIdentity({
+      peerId: selfPeer.id,
+      displayName: selfPeer.name,
+      role: selfPeer.permission === 'host' ? 'host' : 'guest_human',
+      permission: selfPeer.permission,
+    });
+  }, [selfPeer.id, selfPeer.name, selfPeer.permission]);
+
+  const broadcastLedgerPatch = useCallback(
+    (patch: Partial<SingleLedgerState>) => {
+      if (isReadOnlyGuest) return;
+      collabClientRef.current?.sendLedgerPatchDebounced(patch, selfPeerRef.current.name);
+    },
+    [isReadOnlyGuest],
+  );
 
   const retryAfterAuth = useCallback(() => {
     setAuthRequired(false);
@@ -2223,6 +2343,13 @@ export function useWorkbench(): Workbench {
     retryAfterAuth,
     isGuestViewer,
     isReadOnlyGuest,
+    collabClient,
+    collabStatus,
+    collabPeers,
+    selfPeer,
+    remoteLedgerPatch,
+    broadcastLedgerPatch,
+    notify: pushToast,
     roomState,
     setRoomState,
     roomMessages,

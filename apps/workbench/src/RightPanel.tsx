@@ -37,6 +37,11 @@ import type {
   ReferenceCase,
 } from './m18Types';
 import { getRsiStatus, iterateRsi, saveServerLedger, type ServerLedgerUpdatePayload } from './api';
+import {
+  applyLedgerPatchToState,
+  extractLedgerSyncPatch,
+  type CollabLedgerSyncEvent,
+} from './collabWsClient';
 import { fetchM34Calibration } from './m34Client';
 import {
   buildBmcNineGrid,
@@ -129,6 +134,10 @@ export interface RightPanelProps {
   audienceFooterSlot?: ReactNode;
   onApplyBusinessTemplate?(templateId: ExtendedBusinessTemplateId): Promise<boolean>;
   savingSeats?: boolean;
+  isReadOnlyGuest?: boolean;
+  collabConnected?: boolean;
+  remoteLedgerPatch?: CollabLedgerSyncEvent | null;
+  onBroadcastLedgerPatch?(patch: Partial<SingleLedgerState>): void;
 }
 
 const TAB_LABELS_ZH: Record<RightPanelTab, string> = {
@@ -312,6 +321,10 @@ export function RightPanel({
   audienceFooterSlot,
   onApplyBusinessTemplate,
   savingSeats = false,
+  isReadOnlyGuest = false,
+  collabConnected = false,
+  remoteLedgerPatch = null,
+  onBroadcastLedgerPatch,
 }: RightPanelProps) {
   const { locale, isEn, currency, setCurrency, t } = useAppPrefs();
   const c = getCopy(locale);
@@ -394,9 +407,40 @@ export function RightPanel({
     }
   }, [currency, snapshot?.id, snapshot?.capabilities?.rsi, ledgerState]);
 
+  const [remoteLedgerAuthor, setRemoteLedgerAuthor] = useState<string | null>(null);
+  const remoteAuthorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (!remoteLedgerPatch) return;
+    setLedgerState((prev) => {
+      const merged = applyLedgerPatchToState(prev, remoteLedgerPatch.patch);
+      if (snapshot?.id) {
+        saveSessionLedger(snapshot.id, merged);
+      }
+      return merged;
+    });
+    setRemoteLedgerAuthor(remoteLedgerPatch.senderName);
+    if (remoteAuthorTimerRef.current) clearTimeout(remoteAuthorTimerRef.current);
+    remoteAuthorTimerRef.current = setTimeout(() => {
+      remoteAuthorTimerRef.current = null;
+      setRemoteLedgerAuthor(null);
+    }, 4500);
+  }, [remoteLedgerPatch, snapshot?.id]);
+
+  useEffect(() => {
+    return () => {
+      if (remoteAuthorTimerRef.current) clearTimeout(remoteAuthorTimerRef.current);
+    };
+  }, []);
+
   const handleLedgerChange = (updater: (prev: SingleLedgerState) => SingleLedgerState) => {
+    if (isReadOnlyGuest) return;
     setLedgerState((prev) => {
       const next = updater(prev);
+      const diff = extractLedgerSyncPatch(prev, next);
+      if (diff) {
+        onBroadcastLedgerPatch?.(diff);
+      }
       if (snapshot?.id) {
         saveSessionLedger(snapshot.id, next);
         void saveServerLedger(snapshot.id, toServerLedgerPayload(next, currency));
@@ -550,6 +594,9 @@ export function RightPanel({
             ledger={ledgerState}
             onLedgerChange={handleLedgerChange}
             baseCashflow={cashflow}
+            readOnly={isReadOnlyGuest}
+            remoteUpdatedBy={remoteLedgerAuthor}
+            liveSynced={collabConnected}
             onOpenBmcCanvas={() => onTabChange('map')}
             onOpenNegotiationPractice={handleOpenNegotiationPractice}
           />
@@ -604,6 +651,7 @@ export function RightPanel({
             revDelta={ledgerState.revenueDeltaPct}
             costDelta={ledgerState.costDeltaPct}
             currency={currency}
+            readOnly={isReadOnlyGuest}
             onCurrencyChange={setCurrency}
             onRevDeltaChange={(v) => handleLedgerChange((prev) => ({ ...prev, revenueDeltaPct: v }))}
             onCostDeltaChange={(v) => handleLedgerChange((prev) => ({ ...prev, costDeltaPct: v }))}
@@ -1058,6 +1106,7 @@ function LedgerTab({
   revDelta,
   costDelta,
   currency,
+  readOnly = false,
   onCurrencyChange,
   onRevDeltaChange,
   onCostDeltaChange,
@@ -1067,6 +1116,7 @@ function LedgerTab({
   revDelta: number;
   costDelta: number;
   currency: CurrencyCode;
+  readOnly?: boolean;
   onCurrencyChange(c: CurrencyCode): void;
   onRevDeltaChange(v: number): void;
   onCostDeltaChange(v: number): void;
@@ -1136,7 +1186,7 @@ function LedgerTab({
       <div className="rp-sandbox">
         <div className="rp-sandbox-head">
           <span className="h">{t('假设沙盘 · 拨一拨看账本抗压度', 'Stress-test your numbers')}</span>
-          <button type="button" className="rp-link-btn" disabled={!isModified} onClick={onResetDeltas}>
+          <button type="button" className="rp-link-btn" disabled={readOnly || !isModified} onClick={onResetDeltas}>
             {t('恢复默认', 'Reset')}
           </button>
         </div>
@@ -1155,6 +1205,7 @@ function LedgerTab({
             min={-40}
             max={40}
             step={5}
+            disabled={readOnly}
             value={revDelta}
             onChange={(e) => onRevDeltaChange(Number(e.target.value))}
           />
@@ -1174,6 +1225,7 @@ function LedgerTab({
             min={-30}
             max={30}
             step={5}
+            disabled={readOnly}
             value={costDelta}
             onChange={(e) => onCostDeltaChange(Number(e.target.value))}
           />

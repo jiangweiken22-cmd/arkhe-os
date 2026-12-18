@@ -719,3 +719,176 @@ export const ARKHE_LOCALES: Record<EditionMode, Record<LocaleCode, ArkheDictiona
     },
   },
 };
+
+export interface BilingualCollabM40Copy {
+  whiteboard: {
+    buttonLabel: string;
+    title: string;
+    expand: string;
+    collapse: string;
+    close: string;
+    loading: string;
+    readOnlyBanner: string;
+    askAdvisors: string;
+    askingAdvisors: string;
+    analyzedToast: string;
+    analyzeFallbackToast: string;
+    emptyBoardHint: string;
+    templateInsertedToast: string;
+    templatesLabel: string;
+    onlineLabel: string;
+    offlineBadge: string;
+    liveBadge: string;
+    reconnectingBadge: string;
+    templates: {
+      business_grid: { title: string; subtitle: string };
+      pros_risks_wall: { title: string; subtitle: string };
+      customer_journey: { title: string; subtitle: string };
+    };
+  };
+  voice: {
+    pillLabel: string;
+    joinCall: string;
+    leaveCall: string;
+    mute: string;
+    unmute: string;
+    shareScreen: string;
+    stopSharing: string;
+    screenPreviewTitle: string;
+    expandPreview: string;
+    shrinkPreview: string;
+    micDeniedNotice: string;
+    screenDeniedNotice: string;
+    inCallLabel: string;
+    speakingLabel: string;
+    readyHint: string;
+    mutedBadge: string;
+  };
+  ledgerSync: {
+    updatedBy: string;
+    readOnlyNotice: string;
+    liveSyncedBadge: string;
+  };
+}
+
+/** M4.0 多人实时协同白板、语音开会、共享屏幕与算账滑块联动双语文案（100% 极简大白话，零技术黑话） */
+export const BILINGUAL_COLLAB_M40: Record<UiLocale, BilingualCollabM40Copy> = {
+  'zh-CN': {
+    whiteboard: {
+      buttonLabel: '协同白板',
+      title: '多人协同白板',
+      expand: '宽幅画板',
+      collapse: '收窄画板',
+      close: '收起白板',
+      loading: '正在打开协同白板…',
+      readOnlyBanner: '旁听中，房主放行后可一起画',
+      askAdvisors: '让顾问团看这张白板',
+      askingAdvisors: '正在发给顾问团看…',
+      analyzedToast: '已把白板内容交给顾问团点评',
+      analyzeFallbackToast: '已把白板里的文字便签整理进聊天室，方便顾问团一起看',
+      emptyBoardHint: '先在白板上写几张便签或点一个模板，再让顾问团点评',
+      templateInsertedToast: '已放进白板，双击任意卡片就能改字',
+      templatesLabel: '一键放模板',
+      onlineLabel: '人同看',
+      offlineBadge: '本机草稿',
+      liveBadge: '实时同步中',
+      reconnectingBadge: '重连中…',
+      templates: {
+        business_grid: {
+          title: '九宫格生意画布',
+          subtitle: '9 个格子把客户、卖点、收钱和开销摆清楚',
+        },
+        pros_risks_wall: {
+          title: '支持 vs 风险便签墙',
+          subtitle: '一边贴看好理由，一边贴顾虑，底下写怎么小步试',
+        },
+        customer_journey: {
+          title: '客户怎么掏钱流程图',
+          subtitle: '从看到你到愿意复购，一步步找哪里最容易流失',
+        },
+      },
+    },
+    voice: {
+      pillLabel: '语音开会',
+      joinCall: '加入语音',
+      leaveCall: '离开语音',
+      mute: '静音',
+      unmute: '开麦',
+      shareScreen: '共享屏幕',
+      stopSharing: '停止共享',
+      screenPreviewTitle: '屏幕共享画面',
+      expandPreview: '放大画面',
+      shrinkPreview: '缩小画面',
+      micDeniedNotice: '未开启麦克风，你可以继续打字或画白板',
+      screenDeniedNotice: '未开启屏幕共享，你可以继续打字或画白板',
+      inCallLabel: '人在麦',
+      speakingLabel: '正在说话',
+      readyHint: '同房成员点一下就能边聊边画白板，不开麦也能照常打字',
+      mutedBadge: '已静音',
+    },
+    ledgerSync: {
+      updatedBy: '{name} 刚刚调整了数字',
+      readOnlyNotice: '只读旁听中：实时看同房调整数字，房主放行后可一起拉滑块',
+      liveSyncedBadge: '多人联动中',
+    },
+  },
+  'en-US': {
+    whiteboard: {
+      buttonLabel: 'Whiteboard',
+      title: 'Shared Whiteboard',
+      expand: 'Wide view',
+      collapse: 'Compact view',
+      close: 'Close board',
+      loading: 'Opening whiteboard...',
+      readOnlyBanner: 'View only until host enables editing',
+      askAdvisors: 'Ask Advisors About Board',
+      askingAdvisors: 'Sending board to advisors...',
+      analyzedToast: 'Shared the board with the advisors for feedback',
+      analyzeFallbackToast: 'Sent the board notes into the discussion for the advisors',
+      emptyBoardHint: 'Add a few sticky notes or pick a starter layout first',
+      templateInsertedToast: 'Added to the board — double-click any card to edit',
+      templatesLabel: 'Quick layouts',
+      onlineLabel: 'viewing',
+      offlineBadge: 'Local draft',
+      liveBadge: 'Live sync',
+      reconnectingBadge: 'Reconnecting...',
+      templates: {
+        business_grid: {
+          title: 'Business Model Grid',
+          subtitle: '9 clear boxes for buyers, offer, pricing, and costs',
+        },
+        pros_risks_wall: {
+          title: 'Pros & Risks Wall',
+          subtitle: 'Group reasons to go, key worries, and next small test',
+        },
+        customer_journey: {
+          title: 'Customer Journey',
+          subtitle: 'Follow how a buyer finds you, tries it, pays, and returns',
+        },
+      },
+    },
+    voice: {
+      pillLabel: 'Voice Call',
+      joinCall: 'Join voice',
+      leaveCall: 'Leave call',
+      mute: 'Mute',
+      unmute: 'Unmute',
+      shareScreen: 'Share Screen',
+      stopSharing: 'Stop sharing',
+      screenPreviewTitle: 'Shared Screen',
+      expandPreview: 'Expand',
+      shrinkPreview: 'Compact',
+      micDeniedNotice: 'Microphone is off — you can still type or use the whiteboard',
+      screenDeniedNotice: 'Screen sharing was not started — you can keep chatting or drawing',
+      inCallLabel: 'in call',
+      speakingLabel: 'Speaking',
+      readyHint: 'Talk live with everyone in this room while sketching or running numbers',
+      mutedBadge: 'Muted',
+    },
+    ledgerSync: {
+      updatedBy: '{name} updated the numbers',
+      readOnlyNotice: 'View only: watching live number changes until host enables editing',
+      liveSyncedBadge: 'Live sync',
+    },
+  },
+};

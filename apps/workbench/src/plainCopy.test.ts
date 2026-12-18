@@ -466,6 +466,7 @@ test('M3.2 + M3.5 扩大真实渲染路径与中英文反黑话门禁：零禁�
     'BILINGUAL_SPARK_STARTERS',
     'BILINGUAL_BASELINE_HOLD',
     'BILINGUAL_THINKING_TOOLS',
+    'BILINGUAL_COLLAB_M40',
   ]) {
     scanNamedConst(
       i18nPath,
