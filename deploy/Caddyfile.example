@@ -5,11 +5,17 @@ arkhe.example.com {
 	encode gzip zstd
 
 	# Preserve client scheme/host so ArkheOS generates valid HTTPS invite/survey/share links
+	# Note: Caddy v2 reverse_proxy natively supports WebSocket Upgrade (HTTP/1.1 Upgrade + Connection)
+	# for same-port real-time collaboration (/ws/collab/:sessionId — Yjs whiteboard, 12-tool ledger sync, WebRTC signaling).
+	# If deploying behind Nginx instead of Caddy, add:
+	#   proxy_http_version 1.1;
+	#   proxy_set_header Upgrade $http_upgrade;
+	#   proxy_set_header Connection "upgrade";
 	reverse_proxy arkhe-server:8787 {
 		header_up Host {host}
 		header_up X-Forwarded-Proto {scheme}
 		header_up X-Forwarded-Host {host}
-		# Disable buffering for real-time SSE streams (/api/sessions/:id/events)
+		# Disable buffering for real-time SSE streams (/api/sessions/:id/events) & WebSocket frames (/ws/collab/:sessionId)
 		flush_interval -1
 	}
 

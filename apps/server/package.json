@@ -4,7 +4,9 @@
   "private": true,
   "license": "MIT",
   "type": "module",
-  "engines": { "node": ">=22.13.0" },
+  "engines": {
+    "node": ">=22.13.0"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
@@ -15,6 +17,11 @@
   "dependencies": {
     "@arkhe/core-engine": "*",
     "@arkhe/seat-runtime": "*",
-    "@arkhe/shared-contracts": "*"
+    "@arkhe/shared-contracts": "*",
+    "ws": "^8.23.3",
+    "yjs": "^13.6.33"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.18.2"
   }
 }

@@ -28,3 +28,7 @@ export * from './qrCode.js';
 export * from './m34Compare.js';
 export * from './m34Calibration.js';
 /* ==== /M3.4 ==== */
+
+/* ==== M4.0 ==== */
+export * from './whiteboard.js';
+/* ==== /M4.0 ==== */

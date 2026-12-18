@@ -748,3 +748,201 @@ export interface CampImportResponse {
   maturityStage: 'spark_0_to_01' | 'validate_01_to_1' | 'scale_1_to_10';
 }
 /* ==== /M3.5 ==== */
+
+/* ==== M4.0 ==== */
+import type { ChatRoomReplyRecord, SessionLedgerState } from './runtime.js';
+
+export type CollabRole = 'host' | 'guest';
+export type CollabPermission = 'can_speak' | 'read_only';
+
+export interface CollabPresenceMember {
+  participantId: string;
+  displayName: string;
+  role: CollabRole;
+  permission: CollabPermission;
+  color: string;
+  joinedAt: number;
+  speaking?: boolean;
+  drawing?: boolean;
+  screenSharing?: boolean;
+  muted?: boolean;
+  cursor?: { x: number; y: number } | null;
+}
+
+export interface WhiteboardSnapshot {
+  sessionId: string;
+  extractedPoints: string[];
+  noteSummary?: string;
+  redactedCount: number;
+  hasImage?: boolean;
+  updatedAt: number;
+  updatedBy?: string;
+}
+
+export type CollabWsErrorCode =
+  | 'read_only'
+  | 'bad_payload'
+  | 'unauthorized'
+  | 'not_found'
+  | 'room_full'
+  | 'internal';
+
+export type CollabWsEvent =
+  | {
+      type: 'welcome';
+      sessionId: string;
+      self: CollabPresenceMember;
+      members: CollabPresenceMember[];
+      ledgerState: SessionLedgerState | null;
+      ledgerVersion: number;
+      yjsStateBase64: string;
+      sceneJson?: string | null;
+      whiteboardSnapshot?: WhiteboardSnapshot | null;
+    }
+  | {
+      type: 'presence.update';
+      sessionId: string;
+      members: CollabPresenceMember[];
+    }
+  | {
+      type: 'yjs.sync';
+      sessionId: string;
+      stateBase64: string;
+      sceneJson?: string | null;
+    }
+  | {
+      type: 'yjs.update';
+      sessionId?: string;
+      updateBase64: string;
+      sceneJson?: string | null;
+      senderId?: string;
+      senderName?: string;
+    }
+  | {
+      type: 'awareness.update';
+      sessionId?: string;
+      participantId?: string;
+      displayName?: string;
+      color?: string;
+      cursor?: { x: number; y: number } | null;
+      speaking?: boolean;
+      drawing?: boolean;
+      payload?: Record<string, unknown>;
+    }
+  | {
+      type: 'ledger.patch';
+      patch: Partial<SessionLedgerState>;
+      clientVersion?: number;
+    }
+  | {
+      type: 'ledger.sync';
+      sessionId: string;
+      actorId: string;
+      actorName: string;
+      changedFields: string[];
+      ledgerState: SessionLedgerState;
+      version: number;
+      updatedAt: number;
+    }
+  | {
+      type: 'rtc.join';
+      sessionId?: string;
+      fromId?: string;
+      displayName?: string;
+      muted?: boolean;
+      screenSharing?: boolean;
+    }
+  | {
+      type: 'rtc.leave';
+      sessionId?: string;
+      fromId?: string;
+    }
+  | {
+      type: 'rtc.offer';
+      sessionId?: string;
+      fromId?: string;
+      targetId: string;
+      sdp: unknown;
+    }
+  | {
+      type: 'rtc.answer';
+      sessionId?: string;
+      fromId?: string;
+      targetId: string;
+      sdp: unknown;
+    }
+  | {
+      type: 'rtc.ice';
+      sessionId?: string;
+      fromId?: string;
+      targetId: string;
+      candidate: unknown;
+    }
+  | {
+      type: 'rtc.state';
+      sessionId?: string;
+      fromId?: string;
+      muted?: boolean;
+      speaking?: boolean;
+      screenSharing?: boolean;
+      videoEnabled?: boolean;
+    }
+  | {
+      type: 'whiteboard.analyzed';
+      sessionId: string;
+      snapshot: WhiteboardSnapshot;
+      messageId: string | null;
+    }
+  | {
+      type: 'error';
+      code: CollabWsErrorCode;
+      message: string;
+    }
+  | {
+      type: 'ping';
+      ts?: number;
+    }
+  | {
+      type: 'pong';
+      ts: number;
+    };
+
+export interface WhiteboardAnalyzeRequest {
+  textElements: string[];
+  noteSummary?: string;
+  imageDataUrl?: string;
+  question?: string;
+  locale?: LocaleCode;
+  triggerAdvisors?: boolean;
+  targetSeats?: SeatId[];
+}
+
+export interface WhiteboardAnalyzeResponse {
+  ok: true;
+  extractedPoints: string[];
+  redactedCount: number;
+  messageId: string | null;
+  whiteboardSnapshot: WhiteboardSnapshot;
+  replies?: ChatRoomReplyRecord<SeatId>[];
+}
+
+export interface RtcIceServerConfig {
+  urls: string | string[];
+  username?: string;
+  credential?: string;
+}
+
+export interface RtcConfigResponse {
+  mode: 'p2p_mesh' | 'livekit';
+  maxPeers: number;
+  iceServers: RtcIceServerConfig[];
+  wsSignalingPath: string;
+  livekit?: {
+    url: string;
+    roomName: string;
+    token: string;
+    identity: string;
+    name: string;
+  };
+}
+/* ==== /M4.0 ==== */

@@ -7,6 +7,7 @@ import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { AddressInfo } from 'node:net';
 import {
+  analyzeWhiteboardInput,
   blindVoteBallotsToHumanOpinions,
   buildBlindVoteView,
   buildCanvasDiagnosis,
@@ -158,6 +159,7 @@ import {
   type ShareBriefCreated,
   type ShareBriefView,
   type Stance,
+  type WhiteboardAnalyzeResponse,
   type WorkspaceAuthResponse,
 } from '@arkhe/shared-contracts';
 import {
@@ -176,6 +178,12 @@ import {
   type LocalRadarScanOptions,
   type SeatModelChoice,
 } from '@arkhe/seat-runtime';
+import {
+  buildRtcConfig,
+  createCollabHub,
+  mergeLedgerPatch,
+  type RtcEnvConfig,
+} from './collabWs.js';
 import {
   buildChatMentionCall,
   deriveOrcadGateSpec,
@@ -278,6 +286,10 @@ export interface AppOptions {
   publicOrigin?: string;
   /** M3.5 可选注入合伙人真 LLM 蒸馏调用器（单测可零外部依赖覆盖） */
   partnerLlmCaller?: PartnerLlmCaller;
+  /** M4.0 可选注入 RTC / LiveKit 环境变量（单测可确定性覆盖） */
+  rtcEnv?: RtcEnvConfig;
+  /** M4.0 Yjs 白板 SQLite 防抖落盘延迟毫秒数（默认 150ms） */
+  collabPersistDebounceMs?: number;
 }
 
 type AuthContext =
@@ -328,6 +340,16 @@ export function createApp(o: AppOptions): Server {
   let privacyMode: PrivacyMode = router.isOfflineConfidentialMode() ? 'offline_confidential' : 'masked';
   const abort = new AbortController();
   const resolveLanIp = () => o.lanIp ?? detectLanIpv4();
+  const collabHub = createCollabHub({
+    store,
+    hostToken: token,
+    now,
+    allowLan: o.allowLan,
+    publicOrigin: o.publicOrigin,
+    origins,
+    persistDebounceMs: o.collabPersistDebounceMs,
+    getDefaultSafetyMarginPct: (locale) => queryCrossProjectCalibration(store, now(), locale).recommendedSafetyMarginPct,
+  });
   const predictHoldout = o.predictHoldoutAnswers ?? createDefaultHoldoutPredictor(router, abort.signal);
   const orcadClient = o.orcadClient ?? new OrcadRuntimeClient({ now });
   const isOrcadReplay = (): boolean => {
@@ -1145,6 +1167,7 @@ export function createApp(o: AppOptions): Server {
       activeBlindVote,
       blindVoteHistory,
       dataFeeds,
+      whiteboardSnapshot: store.getWhiteboard(r.id)?.snapshot ?? null,
       ...(negotiations ? { negotiations } : {}),
       ...(coachNotes !== undefined ? { coachNotes } : {}),
       ...(bridgedGrounding ? { groundingBrief: bridgedGrounding } : {}),
@@ -1690,45 +1713,225 @@ export function createApp(o: AppOptions): Server {
       assertCanSpeak(g[1]);
       const r = session(g[1]);
       const b = await body(req);
-      const rawCurrency = typeof b.currency === 'string' ? b.currency.trim().toUpperCase() : (r.ledgerState?.currency ?? (r.locale === 'en-US' ? 'USD' : 'CNY'));
-      if (!ALLOWED_CURRENCIES.includes(rawCurrency as CurrencyCode)) {
-        throw new HttpError(400, 'currency must be CNY | USD | EUR | GBP | SGD');
-      }
-      const currency = rawCurrency as CurrencyCode;
-      const fxRate = typeof b.fxRate === 'number' && Number.isFinite(b.fxRate) && b.fxRate > 0
-        ? b.fxRate
-        : (r.ledgerState?.currency === currency && r.ledgerState?.fxRate > 0 ? r.ledgerState.fxRate : DEFAULT_CURRENCY_FX[currency]);
-      const optNum = (v: unknown, prev?: number | null): number | null => {
-        if (v === undefined) return prev ?? null;
-        if (v === null) return null;
-        if (typeof v !== 'number' || !Number.isFinite(v)) throw new HttpError(400, 'ledger numeric field must be finite number or null');
-        return v;
-      };
-      const cal = queryCrossProjectCalibration(store, now(), r.locale);
-      const nextLedger: SessionLedgerState = {
-        currency,
-        fxRate,
-        initialInvest: optNum(b.initialInvest, r.ledgerState?.initialInvest),
-        monthlyRevenue: optNum(b.monthlyRevenue, r.ledgerState?.monthlyRevenue),
-        monthlyCost: optNum(b.monthlyCost, r.ledgerState?.monthlyCost),
-        grossMarginPct: optNum(b.grossMarginPct, r.ledgerState?.grossMarginPct),
-        unitPrice: optNum(b.unitPrice, r.ledgerState?.unitPrice),
-        unitCost: optNum(b.unitCost, r.ledgerState?.unitCost),
-        cac: optNum(b.cac, r.ledgerState?.cac),
-        paybackMonths: optNum(b.paybackMonths, r.ledgerState?.paybackMonths),
-        stopLossAmount: optNum(b.stopLossAmount, r.ledgerState?.stopLossAmount),
-        safetyMarginPct: b.safetyMarginPct !== undefined
-          ? optNum(b.safetyMarginPct, r.ledgerState?.safetyMarginPct)
-          : (r.ledgerState?.safetyMarginPct ?? cal.recommendedSafetyMarginPct ?? null),
-        weeklyHoursCap: optNum(b.weeklyHoursCap, r.ledgerState?.weeklyHoursCap),
-        ...(b.customTools && typeof b.customTools === 'object' && !Array.isArray(b.customTools)
-          ? { customTools: b.customTools as Record<string, Record<string, unknown>> }
-          : (r.ledgerState?.customTools ? { customTools: r.ledgerState.customTools } : {})),
-        ...(r.ledgerState?.extractedFromFileId ? { extractedFromFileId: r.ledgerState.extractedFromFileId } : {}),
-        updatedAt: now(),
-      };
-      const saved = store.saveLedgerState(r.id, nextLedger, now());
+      const t = now();
+      const cal = queryCrossProjectCalibration(store, t, r.locale);
+      const merged = mergeLedgerPatch({
+        existing: r.ledgerState,
+        patch: b as Record<string, unknown>,
+        locale: r.locale,
+        nowMs: t,
+        defaultSafetyMarginPct: cal.recommendedSafetyMarginPct,
+      });
+      if (!merged.ok) throw new HttpError(400, merged.error);
+      const saved = store.saveLedgerState(r.id, merged.ledger, t);
+      collabHub.broadcastLedgerSync(r.id, {
+        actorId: auth.kind === 'guest' ? auth.participant.id : resolveViewerId(r.initiatorId),
+        actorName: auth.kind === 'guest' ? auth.participant.displayName : (r.owner?.trim() || '发起人'),
+        changedFields: merged.changedFields,
+        ledgerState: saved,
+      });
       return json(200, { ledgerState: saved, recommendedSafetyMarginPct: cal.recommendedSafetyMarginPct });
+    }
+    if (req.method === 'GET' && (g = m(/^\/api\/sessions\/([\w-]+)\/rtc\/config$/))) {
+      assertSessionAccess(g[1]);
+      const r = session(g[1]);
+      const identity = auth.kind === 'guest' ? auth.participant.id : resolveViewerId(r.initiatorId);
+      const displayName = auth.kind === 'guest' ? auth.participant.displayName : (r.owner?.trim() || '发起人');
+      const canSpeak = auth.kind === 'host' || auth.participant.permission === 'speak';
+      return json(
+        200,
+        buildRtcConfig({
+          sessionId: r.id,
+          identity,
+          displayName,
+          canSpeak,
+          env: o.rtcEnv,
+          nowMs: now(),
+        }),
+      );
+    }
+    if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/whiteboard\/analyze$/))) {
+      assertCanSpeak(g[1]);
+      const r = session(g[1]);
+      const b = await bodyWithLimit(req, 4 * 1024 * 1024);
+      if (b.textElements !== undefined && (!Array.isArray(b.textElements) || !b.textElements.every((x: unknown) => typeof x === 'string'))) {
+        throw new HttpError(400, 'textElements must be an array of strings');
+      }
+      const rawTextElements: string[] = Array.isArray(b.textElements) ? b.textElements : [];
+      const noteSummary = typeof b.noteSummary === 'string' ? b.noteSummary : undefined;
+      const imageDataUrl = typeof b.imageDataUrl === 'string' ? b.imageDataUrl : undefined;
+      if (imageDataUrl && !imageDataUrl.trim().startsWith('data:image/')) {
+        throw new HttpError(400, 'imageDataUrl must be a valid data:image/* URI');
+      }
+      const question = typeof b.question === 'string' ? b.question : undefined;
+      const locale: Locale =
+        b.locale === 'zh-CN' || b.locale === 'zh-TW' || b.locale === 'en-US' ? b.locale : r.locale;
+      if (
+        rawTextElements.every((s) => !s.trim()) &&
+        !(noteSummary && noteSummary.trim()) &&
+        !imageDataUrl
+      ) {
+        throw new HttpError(400, 'whiteboard analyze requires non-empty textElements, noteSummary, or imageDataUrl');
+      }
+
+      const t = now();
+      const author = auth.kind === 'guest'
+        ? auth.participant.displayName
+        : (typeof b.author === 'string' && b.author.trim() ? b.author.trim().slice(0, 40) : (r.owner?.trim() || '发起人'));
+      const senderId = auth.kind === 'guest' ? auth.participant.id : resolveViewerId(r.initiatorId);
+
+      // 严格经过 redact() 脱敏所有白板文本元素、备注摘要与提问
+      const analyzed = analyzeWhiteboardInput({
+        sessionId: r.id,
+        textElements: rawTextElements,
+        noteSummary,
+        imageDataUrl,
+        question,
+        locale,
+        updatedBy: author,
+        now: t,
+      });
+
+      store.saveWhiteboard(r.id, { snapshot: analyzed.snapshot }, t);
+
+      const participants = getSessionParticipantsWithHost(r);
+      const shouldTriggerAdvisors = Boolean(
+        b.triggerAdvisors === true ||
+        (Array.isArray(b.targetSeats) && b.targetSeats.length > 0) ||
+        (analyzed.redactedQuestion && /@/.test(analyzed.redactedQuestion)),
+      );
+
+      let targetSeats: SeatId[] = [];
+      let mentionedHumans: Array<{ id: string; displayName: string }> = [];
+      if (shouldTriggerAdvisors) {
+        const mentionText = analyzed.redactedQuestion || (locale === 'en-US' ? '@all Please review the whiteboard snapshot.' : '@全体顾问 请评审这份白板要点');
+        const resolved = resolveMixedMentionTargets({
+          message: mentionText,
+          targetSeats: b.targetSeats,
+          sessionSeats: r.seats,
+          participants,
+          latestGuide: r.guide.at(-1),
+        });
+        if (resolved.error) throw new HttpError(400, resolved.error);
+        targetSeats = resolved.targetSeats;
+        mentionedHumans = resolved.mentionedHumans;
+      }
+
+      const roomMessage: RoomChatMessage = {
+        id: randomUUID(),
+        sessionId: r.id,
+        senderId,
+        senderName: author,
+        senderRole: auth.kind === 'guest' ? 'guest_human' : 'host',
+        text: analyzed.roomMessageText,
+        mentionedHumans,
+        mentionedSeats: targetSeats,
+        createdAt: t,
+      };
+      store.insertRoomMessage(roomMessage);
+      record(r.id, { type: 'room.message', message: roomMessage });
+
+      // 同步写入会话证据上下文（issued 冻结态不触发 sessions_frozen，仅记录事件流与 session_whiteboards）
+      const wbNote: MidRunNote = {
+        id: randomUUID(),
+        author,
+        text: analyzed.roomMessageText.slice(0, 300),
+        createdAt: t,
+      };
+      if (r.orch?.state !== 'issued') {
+        store.addHumanNote(r.id, wbNote, t);
+      }
+      record(r.id, { type: 'human.note', note: wbNote });
+      collabHub.broadcastWhiteboardAnalyzed(r.id, analyzed.snapshot, roomMessage.id);
+
+      let replies: ChatRoomReplyRecord<SeatId>[] | undefined;
+      if (targetSeats.length > 0 && !inFlightMentions.has(r.id)) {
+        inFlightMentions.add(r.id);
+        try {
+          const extraCollabContext = buildCollabExtraContext({
+            dataFeeds: store.listDataFeeds(r.id),
+            roomMessages: store.listRoomMessages(r.id),
+            participants,
+            whiteboardSnapshot: analyzed.snapshot,
+            locale,
+          });
+          const mergedEvidence = [analyzed.promptEvidence, extraCollabContext].filter(Boolean).join('\n');
+          const promptMessage = analyzed.redactedQuestion || analyzed.roomMessageText;
+          const settled = await Promise.allSettled(
+            targetSeats.map(async (seatId) => {
+              record(r.id, { type: 'seat.chat.start', seat: seatId, author });
+              const prior = findLatestUtterance(r, seatId);
+              const seatSpec = r.seats.find((s) => s.id === seatId);
+              const choice = r.seatModels[seatId] ?? seatSpec?.model;
+              const { system, prompt, unredact } = buildChatMentionCall({
+                row: r,
+                seatId,
+                message: promptMessage,
+                newEvidence: mergedEvidence,
+                author,
+                prior,
+              });
+              const reqObj: SeatCallRequest<SeatId> = {
+                sessionId: r.id,
+                seat: seatId,
+                anonProposalId: r.orch?.anonId ?? 'ANON-PROP-WHITEBOARD',
+                system,
+                prompt,
+                round: 2,
+                attempt: 0,
+              };
+              const out = await router.call(
+                reqObj,
+                abort.signal,
+                (delta) => publish(r.id, null, { type: 'seat.chat.delta', seat: seatId, text: delta }),
+                choice,
+              );
+              const callRes = out.result;
+              const evaluated = evaluateChatMentionReply({
+                rawText: callRes.text,
+                unredact,
+                prior,
+                message: promptMessage,
+                newEvidence: mergedEvidence,
+              });
+              const replyRecord: ChatRoomReplyRecord<SeatId> = {
+                id: randomUUID(),
+                sessionId: r.id,
+                userMessage: promptMessage,
+                author,
+                seatId,
+                seatName: seatDisplayName(seatId, r.locale, r.edition, r.seats),
+                stance: evaluated.stance,
+                claim: evaluated.claim,
+                evidence: evaluated.evidence,
+                flipCondition: evaluated.flipCondition,
+                model: callRes.model,
+                channel: callRes.channel,
+                ...(evaluated.blockedSycophancy ? { blockedSycophancy: true } : {}),
+                createdAt: now(),
+              };
+              store.insertChatReply(r.id, replyRecord);
+              record(r.id, { type: 'seat.chat.done', reply: replyRecord });
+              return replyRecord;
+            }),
+          );
+          replies = settled
+            .filter((item): item is PromiseFulfilledResult<ChatRoomReplyRecord<SeatId>> => item.status === 'fulfilled')
+            .map((item) => item.value);
+        } finally {
+          inFlightMentions.delete(r.id);
+        }
+      }
+
+      const resp: WhiteboardAnalyzeResponse = {
+        ok: true,
+        extractedPoints: analyzed.extractedPoints,
+        redactedCount: analyzed.redactedCount,
+        messageId: roomMessage.id,
+        whiteboardSnapshot: analyzed.snapshot,
+        ...(replies ? { replies } : {}),
+      };
+      return json(200, resp);
     }
     if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/share-brief$/))) {
       assertHost();
@@ -2761,6 +2964,7 @@ export function createApp(o: AppOptions): Server {
       }
       const updated = store.updateParticipantPermission(r.id, participantId, b.permission, now());
       if (!updated) throw new HttpError(404, 'participant not found');
+      collabHub.updateParticipantPermission(r.id, participantId, b.permission === 'speak' ? 'can_speak' : 'read_only');
       record(r.id, { type: 'room.participant', participant: updated, action: 'permission_changed' });
       return json(200, { participant: updated, participants: getSessionParticipantsWithHost(r) });
     }
@@ -2770,6 +2974,7 @@ export function createApp(o: AppOptions): Server {
       const participantId = decodeURIComponent(g[2]);
       const kicked = store.kickRoomParticipant(r.id, participantId, now());
       if (!kicked) throw new HttpError(404, 'participant not found');
+      collabHub.kickParticipant(r.id, participantId);
       record(r.id, { type: 'room.participant', participant: kicked, action: 'kicked' });
       return json(200, { kicked: true, participants: getSessionParticipantsWithHost(r) });
     }
@@ -3230,6 +3435,7 @@ export function createApp(o: AppOptions): Server {
           dataFeeds: store.listDataFeeds(r.id),
           roomMessages: store.listRoomMessages(r.id),
           participants,
+          whiteboardSnapshot: store.getWhiteboard(r.id)?.snapshot ?? null,
           locale: r.locale,
         });
         const mergedEvidence = [newEvidence, extraCollabContext].filter(Boolean).join('\n') || undefined;
@@ -3701,7 +3907,11 @@ export function createApp(o: AppOptions): Server {
       res.end(JSON.stringify({ error: status === 500 ? 'internal error' : e.message }));
     }
   });
-  server.on('close', () => abort.abort());
+  collabHub.attach(server);
+  server.on('close', () => {
+    collabHub.close();
+    abort.abort();
+  });
 
   // 重启恢复：运行中会话的 pending 调用重新发出；若尚在 grilling 且无 pending（如人群模拟中途重启），恢复启动流程。
   server.once('listening', () => {

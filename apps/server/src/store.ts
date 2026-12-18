@@ -13,7 +13,7 @@ import {
   defaultCoreSeats,
   type AudienceDraft, type BlindVoteBallot, type BusinessTemplateId, type ChatRoomReplyRecord, type CoachNote, type CoachPreference, type DataFeedAttachment, type Edition, type ForkPremise, type GuideTurn, type HoldBaseline, type HumanOpinion, type Locale,
   type M33ServerEvent, type MaturityStage, type MidRunNote, type NegotiationRehearsal, type OrcadSessionLink, type PartnerNegotiationProfile, type PersonaCard, type PersonaSeatTier, type Prediction, type RoomChatMessage, type RoomParticipant, type RoomParticipantPermission, type SeatId, type SeatRebuttalRecord,
-  type SeatSpec, type ServerEvent, type SessionLedgerState, type SessionMode, type SessionSource, type SessionState, type Verdict,
+  type SeatSpec, type ServerEvent, type SessionLedgerState, type SessionMode, type SessionSource, type SessionState, type Verdict, type WhiteboardSnapshot,
 } from '@arkhe/shared-contracts';
 import type { StoredBlindVoteRound } from '@arkhe/core-engine';
 import type { SeatModelChoice } from '@arkhe/seat-runtime';
@@ -77,6 +77,14 @@ export interface ShareBriefRow {
   maskAmounts: boolean;
   createdAt: number;
   expiresAt: number;
+}
+
+export interface SessionWhiteboardRow {
+  sessionId: string;
+  ydocState: Uint8Array | null;
+  sceneJson: string | null;
+  snapshot: WhiteboardSnapshot | null;
+  updatedAt: number;
 }
 
 export interface PromotedRsiPatchRecord extends RsiCandidatePatch {
@@ -242,6 +250,9 @@ CREATE TABLE IF NOT EXISTS workspace_tokens(
 CREATE TABLE IF NOT EXISTS share_briefs(
   id TEXT PRIMARY KEY, token TEXT UNIQUE NOT NULL, session_id TEXT NOT NULL,
   mask_amounts INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS session_whiteboards(
+  session_id TEXT PRIMARY KEY, ydoc_state BLOB, scene_json TEXT, updated_at INTEGER NOT NULL DEFAULT 0,
+  snapshot_json TEXT);
 `;
 
 export class Store {
@@ -274,6 +285,7 @@ export class Store {
     try { this.db.exec("ALTER TABLE personas ADD COLUMN option_swap_json TEXT NOT NULL DEFAULT '{}'"); } catch {}
     try { this.db.exec('ALTER TABLE personas ADD COLUMN verification_meta_json TEXT'); } catch {}
     try { this.db.exec('ALTER TABLE personas ADD COLUMN negotiation_profile_json TEXT'); } catch {}
+    try { this.db.exec('ALTER TABLE session_whiteboards ADD COLUMN snapshot_json TEXT'); } catch {}
   }
 
   tx<T>(fn: () => T): T {
@@ -1329,6 +1341,65 @@ export class Store {
       maskAmounts: Boolean(r.mask_amounts),
       createdAt: Number(r.created_at),
       expiresAt: Number(r.expires_at),
+    };
+  }
+
+  /* ---------- M4.0 Yjs 互动白板 SQLite 持久化与白板快照 ---------- */
+
+  getWhiteboard(sessionId: string): SessionWhiteboardRow | undefined {
+    const r = this.db.prepare(
+      'SELECT session_id, ydoc_state, scene_json, snapshot_json, updated_at FROM session_whiteboards WHERE session_id = ?',
+    ).get(sessionId) as Record<string, any> | undefined;
+    if (!r) return undefined;
+    let ydocState: Uint8Array | null = null;
+    if (r.ydoc_state instanceof Uint8Array) {
+      ydocState = new Uint8Array(r.ydoc_state);
+    } else if (Buffer.isBuffer(r.ydoc_state)) {
+      ydocState = new Uint8Array(r.ydoc_state);
+    }
+    let snapshot: WhiteboardSnapshot | null = null;
+    if (typeof r.snapshot_json === 'string' && r.snapshot_json) {
+      try { snapshot = JSON.parse(r.snapshot_json) as WhiteboardSnapshot; } catch {}
+    }
+    return {
+      sessionId: String(r.session_id),
+      ydocState,
+      sceneJson: typeof r.scene_json === 'string' ? r.scene_json : null,
+      snapshot,
+      updatedAt: Number(r.updated_at ?? 0),
+    };
+  }
+
+  saveWhiteboard(
+    sessionId: string,
+    patch: { ydocState?: Uint8Array | null; sceneJson?: string | null; snapshot?: WhiteboardSnapshot | null },
+    updatedAt = Date.now(),
+  ): SessionWhiteboardRow {
+    const cur = this.getWhiteboard(sessionId);
+    const nextYdoc = patch.ydocState !== undefined ? patch.ydocState : (cur?.ydocState ?? null);
+    const nextScene = patch.sceneJson !== undefined ? patch.sceneJson : (cur?.sceneJson ?? null);
+    const nextSnap = patch.snapshot !== undefined ? patch.snapshot : (cur?.snapshot ?? null);
+    this.db.prepare(
+      `INSERT INTO session_whiteboards(session_id, ydoc_state, scene_json, updated_at, snapshot_json)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(session_id) DO UPDATE SET
+         ydoc_state = excluded.ydoc_state,
+         scene_json = excluded.scene_json,
+         updated_at = excluded.updated_at,
+         snapshot_json = excluded.snapshot_json`,
+    ).run(
+      sessionId,
+      nextYdoc ? Buffer.from(nextYdoc) : null,
+      nextScene,
+      updatedAt,
+      nextSnap ? JSON.stringify(nextSnap) : null,
+    );
+    return {
+      sessionId,
+      ydocState: nextYdoc ? new Uint8Array(nextYdoc) : null,
+      sceneJson: nextScene,
+      snapshot: nextSnap,
+      updatedAt,
     };
   }
 }

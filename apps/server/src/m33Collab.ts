@@ -10,8 +10,9 @@ import {
   type RoomParticipant,
   type SeatId,
   type SeatSpec,
+  type WhiteboardSnapshot,
 } from '@arkhe/shared-contracts';
-import { formatDataFeedsForPrompt } from '@arkhe/core-engine';
+import { formatDataFeedsForPrompt, formatWhiteboardForPrompt } from '@arkhe/core-engine';
 import { resolveMentionTargets } from './orcadBridge.js';
 
 const PRIVATE_IPV4_RE = /^(?:10\.(?:\d{1,3}\.){2}\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3})$/;
@@ -292,15 +293,18 @@ export function resolveMixedMentionTargets(input: {
   return { targetSeats: aiRes.targets, mentionedHumans };
 }
 
-/** 构造注入给 AI 顾问的房间近期对话 + 本地喂数补充上下文 */
+/** 构造注入给 AI 顾问的房间近期对话 + 本地喂数 + 协同白板补充上下文 */
 export function buildCollabExtraContext(input: {
   dataFeeds?: readonly DataFeedAttachment[];
   roomMessages?: readonly RoomChatMessage[];
   participants?: readonly RoomParticipant[];
+  whiteboardSnapshot?: WhiteboardSnapshot | null;
   locale?: Locale;
 }): string {
   const isEn = input.locale === 'en-US';
   const parts: string[] = [];
+  const wbBlock = formatWhiteboardForPrompt(input.whiteboardSnapshot, 1200, input.locale ?? 'zh-CN');
+  if (wbBlock) parts.push(wbBlock);
   const feedBlock = formatDataFeedsForPrompt(input.dataFeeds, 1400, input.locale ?? 'zh-CN');
   if (feedBlock) parts.push(feedBlock);
   if (input.participants && input.participants.length > 1) {
