@@ -714,10 +714,16 @@ export function useWorkbench(): Workbench {
     writeSessionId(null);
   }, []);
 
-  // 挂载：取会话列表；地址里有 #s=<id> 就直接恢复它（不带 last-event-id 重新订阅）
+  // 挂载：取会话列表；地址里有 #s=<id> 就直接恢复它（局域网受邀来宾仅持 participant token 时直接打开对应房间）
   useEffect(() => {
     let alive = true;
     void (async () => {
+      const id = readSessionId();
+      const isGuestOnly = !sessionStorage.getItem('arkhe.server.token') && Boolean(sessionStorage.getItem('arkhe.participant.token'));
+      if (isGuestOnly) {
+        if (id) openSession(id);
+        return;
+      }
       try {
         const list = await listSessions();
         if (!alive) return;
@@ -725,11 +731,16 @@ export function useWorkbench(): Workbench {
         void getOrcadStatus(null).then((st) => {
           if (alive) setOrcadStatus(st);
         });
-        const id = readSessionId();
         if (id && list.some((s) => s.id === id)) openSession(id);
         else if (id) writeSessionId(null);
       } catch (e) {
-        if (alive) pushToast(errorText(e));
+        if (alive) {
+          if (id && e instanceof ApiError && e.status === 403) {
+            openSession(id);
+          } else {
+            pushToast(errorText(e));
+          }
+        }
       }
     })();
     return () => {

@@ -110,6 +110,8 @@ export interface RightPanelProps {
   calibrationHistory?: readonly CalibrationHistoryPoint[];
   /** 开跑前班子配置或校准入口 */
   seatsConfigSlot?: ReactNode;
+  /** 合伙人分身三源提炼与 1v1 谈判练手入口 */
+  partnerDistillSlot?: ReactNode;
   audienceFooterSlot?: ReactNode;
   onApplyBusinessTemplate?(templateId: BusinessTemplateId): Promise<boolean>;
   savingSeats?: boolean;
@@ -198,6 +200,7 @@ export function RightPanel({
   calibrationOverride,
   calibrationHistory = [],
   seatsConfigSlot,
+  partnerDistillSlot,
   audienceFooterSlot,
   onApplyBusinessTemplate,
   savingSeats = false,
@@ -366,6 +369,7 @@ export function RightPanel({
             onApplyBusinessTemplate={onApplyBusinessTemplate}
             onOpenSeat={onOpenSeat}
             configSlot={seatsConfigSlot}
+            partnerDistillSlot={partnerDistillSlot}
           />
         ) : effectiveTab === 'map' && mapData ? (
           <DecisionMapTab
@@ -374,6 +378,7 @@ export function RightPanel({
             bmc={bmc}
             preferredSubView={mapSubView}
             preferredSubViewTick={mapSubViewTick}
+            sessionId={snapshot?.id ?? null}
             humanOpinions={humanOpinions}
             onOpenSeat={onOpenSeat}
             onFork={onFork}
@@ -574,6 +579,7 @@ function SeatsTab({
   onApplyBusinessTemplate,
   onOpenSeat,
   configSlot,
+  partnerDistillSlot,
 }: {
   process: ProcessItem | null;
   verdict: VerdictItem | null;
@@ -587,10 +593,30 @@ function SeatsTab({
   onApplyBusinessTemplate?(templateId: BusinessTemplateId): Promise<boolean>;
   onOpenSeat(utteranceId: string): void;
   configSlot?: ReactNode;
+  partnerDistillSlot?: ReactNode;
 }) {
   const [tplOpen, setTplOpen] = useState(false);
+  const [partnerOpen, setPartnerOpen] = useState(false);
+  const partnerSection = partnerDistillSlot ? (
+    <div className="rp-partner-section">
+      <button
+        type="button"
+        className={`btn ghost rp-partner-toggle${partnerOpen ? ' active' : ''}`}
+        aria-expanded={partnerOpen}
+        onClick={() => setPartnerOpen((v) => !v)}
+      >
+        <span>{partnerOpen ? '收起合伙人分身与谈判练手' : '建合伙人分身 / 提前练谈判 →'}</span>
+      </button>
+      {partnerOpen && <div className="rp-partner-body">{partnerDistillSlot}</div>}
+    </div>
+  ) : null;
   if (!process && configSlot && !isOpenInquiry) {
-    return <>{configSlot}</>;
+    return (
+      <>
+        {configSlot}
+        {partnerSection}
+      </>
+    );
   }
 
   const latestRow = new Map<SeatId, SeatEntry>();
@@ -768,6 +794,7 @@ function SeatsTab({
       )}
 
       {configSlot}
+      {partnerSection}
     </div>
   );
 }

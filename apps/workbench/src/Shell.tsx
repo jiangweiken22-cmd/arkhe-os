@@ -1,16 +1,31 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { isGuestSeat } from '@arkhe/shared-contracts';
+import {
+  isGuestSeat,
+  type CoreSeat,
+  type DataFeedAttachment,
+  type PersonaCard,
+  type RoomStateSnapshot,
+} from '@arkhe/shared-contracts';
 import type { ErrorItem } from './thread';
 import { AudienceCalibrationForm } from './AudienceCalibrationForm';
+import { BlindVotePanel } from './BlindVotePanel';
 import { Composer } from './Composer';
-import { MenuIcon, MoonIcon, PanelRightIcon, SlidersIcon, SunIcon } from './icons';
+import { CloseIcon, MenuIcon, MoonIcon, PanelRightIcon, SlidersIcon, SunIcon } from './icons';
+import { InvitePanel } from './InvitePanel';
 import { JumpPalette } from './JumpPalette';
+import { PartnerDistillPanel } from './PartnerDistillPanel';
 import { RightPanel, type RightPanelTab } from './RightPanel';
-import { SeatsConfigPanel } from './SeatsConfigPanel';
+import { SeatsConfigPanel, type GuestDraft } from './SeatsConfigPanel';
 import { Settings } from './Settings';
 import { Sidebar } from './Sidebar';
 import { ThreadView } from './ThreadView';
 import { copy } from './shellCopy';
+import {
+  deleteSessionFile,
+  getRoomState,
+  listSessionFiles,
+  uploadSessionFile,
+} from './collabApi';
 import {
   appendUndecidedPremise,
   applyBaselineHoldToDraft,
@@ -75,6 +90,11 @@ export function Shell({ wb }: { wb: Workbench }) {
   const [distillOpenTick, setDistillOpenTick] = useState(0);
   const [jumpOpen, setJumpOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [collabOpen, setCollabOpen] = useState(false);
+  const [collabTab, setCollabTab] = useState<'invite' | 'vote'>('invite');
+  const [roomState, setRoomState] = useState<RoomStateSnapshot | null>(null);
+  const [sessionFiles, setSessionFiles] = useState<DataFeedAttachment[]>([]);
+  const [uploadingFile, setUploadingFile] = useState(false);
   const [enginePopoverOpen, setEnginePopoverOpen] = useState(false);
   const [titleExpanded, setTitleExpanded] = useState(false);
   const [draft, setDraft] = useState('');
@@ -132,6 +152,91 @@ export function Shell({ wb }: { wb: Workbench }) {
   useEffect(() => {
     setUndecidedPremises(wb.currentId ? loadUndecidedPremises(wb.currentId) : []);
   }, [wb.currentId]);
+
+  // 切换会话时加载房间真人成员与已喂入本地文件（离线或无权时静默回退为空）
+  useEffect(() => {
+    const sid = wb.currentId;
+    setCollabOpen(false);
+    if (!sid) {
+      setRoomState(null);
+      setSessionFiles([]);
+      return;
+    }
+    let cancelled = false;
+    void getRoomState(sid)
+      .then((room) => {
+        if (!cancelled) setRoomState(room);
+      })
+      .catch(() => {
+        if (!cancelled) setRoomState(null);
+      });
+    void listSessionFiles(sid)
+      .then((res) => {
+        if (!cancelled) setSessionFiles(res.files);
+      })
+      .catch(() => {
+        if (!cancelled) setSessionFiles([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [wb.currentId]);
+
+  const handleUploadFile = useCallback(
+    async (file: File) => {
+      const sid = wb.currentId;
+      if (!sid) throw new Error('请先开始一场讨论后再传文件');
+      setUploadingFile(true);
+      try {
+        const res = await uploadSessionFile(sid, file);
+        setSessionFiles(res.files);
+      } finally {
+        setUploadingFile(false);
+      }
+    },
+    [wb.currentId],
+  );
+
+  const handleRemoveAttachment = useCallback(
+    (fileId: string) => {
+      const sid = wb.currentId;
+      if (!sid) return;
+      void deleteSessionFile(sid, fileId)
+        .then((res) => setSessionFiles(res.files))
+        .catch(() => {});
+    },
+    [wb.currentId],
+  );
+
+  const handleInviteTwinToSession = useCallback(
+    (payload: { name: string; slug: string; personaId: string; card: PersonaCard }) => {
+      const coreFocus: Partial<Record<CoreSeat, string>> = {};
+      const guests: GuestDraft[] = [];
+      for (const s of wb.seats) {
+        if (isGuestSeat(s.id)) {
+          guests.push({
+            id: s.id,
+            slug: s.id.slice('guest:'.length),
+            name: s.name,
+            focus: s.focus,
+            persona: s.persona ? { ...s.persona } : { ...payload.card },
+          });
+        } else if (s.focus) {
+          coreFocus[s.id] = s.focus;
+        }
+      }
+      const existsIdx = guests.findIndex((g) => g.slug === payload.slug || g.name === payload.name);
+      const draft: GuestDraft = {
+        slug: payload.slug,
+        name: payload.name,
+        persona: { ...payload.card, simulatedDisclaimer: true },
+      };
+      if (existsIdx >= 0) guests[existsIdx] = { ...guests[existsIdx], ...draft };
+      else guests.push(draft);
+      void wb.saveSeats({ coreFocus, guests });
+    },
+    [wb],
+  );
 
   const handleDeferPremise = useCallback(
     (premiseLabel: string, _questionText: string) => {
@@ -401,6 +506,7 @@ export function Shell({ wb }: { wb: Workbench }) {
       const current = wbRef.current;
       if (e.key === 'Escape') {
         if (jumpOpen) setJumpOpen(false);
+        else if (collabOpen) setCollabOpen(false);
         else if (settingsOpen) setSettingsOpen(false);
         else if (enginePopoverOpen) setEnginePopoverOpen(false);
         else if (current.seatDetail) {
@@ -429,7 +535,7 @@ export function Shell({ wb }: { wb: Workbench }) {
     };
     addEventListener('keydown', onKey);
     return () => removeEventListener('keydown', onKey);
-  }, [jumpOpen, settingsOpen, enginePopoverOpen, narrow, sidebarOpen, drawerOverlay, panelOpen]);
+  }, [jumpOpen, collabOpen, settingsOpen, enginePopoverOpen, narrow, sidebarOpen, drawerOverlay, panelOpen]);
 
   const dismissError = useCallback((id: string) => {
     setDismissed((prev) => new Set(prev).add(id));
@@ -586,6 +692,19 @@ export function Shell({ wb }: { wb: Workbench }) {
             )}
           </div>
 
+          {!isEmpty && wb.currentId && (
+            <button
+              type="button"
+              className={`btn ghost rp-topbar-collab${collabOpen ? ' active' : ''}`}
+              data-collab-trigger="true"
+              onClick={() => {
+                setCollabTab('invite');
+                setCollabOpen(true);
+              }}
+            >
+              邀请真人一起聊{roomState && roomState.participants.length > 1 ? ` · ${roomState.participants.length}人` : ''}
+            </button>
+          )}
           {!isEmpty && !hasProcess && (
             <button
               type="button"
@@ -725,6 +844,11 @@ export function Shell({ wb }: { wb: Workbench }) {
                 seats={wb.seats}
                 bindings={wb.bindings}
                 onSlashCommand={handleSlashCommand}
+                participants={roomState?.participants}
+                attachments={sessionFiles}
+                onUploadFile={wb.currentId ? handleUploadFile : undefined}
+                onRemoveAttachment={wb.currentId ? handleRemoveAttachment : undefined}
+                uploadingFile={uploadingFile}
               />
             </div>
           </div>
@@ -843,6 +967,13 @@ export function Shell({ wb }: { wb: Workbench }) {
             />
           ) : undefined
         }
+        partnerDistillSlot={
+          <PartnerDistillPanel
+            sessionId={wb.currentId}
+            onInviteTwinToSession={handleInviteTwinToSession}
+            onExcerptSummary={wb.excerptToNote}
+          />
+        }
         audienceFooterSlot={
           audiencePanel ? (
             <AudienceCalibrationForm panel={audiencePanel} onCalibrate={wb.calibrateAudience} />
@@ -858,6 +989,71 @@ export function Shell({ wb }: { wb: Workbench }) {
             else setSidebarOpen(false);
           }}
         />
+      )}
+      {collabOpen && wb.currentId && (
+        <div
+          className="overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label="邀请真人一起聊"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setCollabOpen(false);
+          }}
+        >
+          <div className="dialog m33-collab-dialog">
+            <div className="dialog-head">
+              <div className="m33-collab-tabs" role="tablist" aria-label="真人一起聊功能切换">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={collabTab === 'invite'}
+                  className={`mode-seg-btn${collabTab === 'invite' ? ' on' : ''}`}
+                  onClick={() => setCollabTab('invite')}
+                >
+                  拉真人入房
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={collabTab === 'vote'}
+                  className={`mode-seg-btn${collabTab === 'vote' ? ' on' : ''}`}
+                  onClick={() => setCollabTab('vote')}
+                >
+                  开聊前 30 秒盲投
+                </button>
+              </div>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="关闭窗口"
+                onClick={() => setCollabOpen(false)}
+              >
+                <CloseIcon />
+              </button>
+            </div>
+            {collabTab === 'invite' ? (
+              <InvitePanel
+                sessionId={wb.currentId}
+                initialRoom={roomState}
+                onRoomChanged={setRoomState}
+                onMentionHuman={(name) => {
+                  setCollabOpen(false);
+                  handleMentionSeat(name);
+                }}
+              />
+            ) : (
+              <BlindVotePanel
+                sessionId={wb.currentId}
+                isHost={(roomState?.viewerRole ?? 'host') === 'host'}
+                defaultQuestion={wb.title}
+                onDiscussDivergence={(prompt) => {
+                  setCollabOpen(false);
+                  handleSupplementToComposer(prompt);
+                }}
+              />
+            )}
+          </div>
+        </div>
       )}
       {settingsOpen && (
         <Settings

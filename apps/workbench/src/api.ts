@@ -73,7 +73,7 @@ export class ApiError extends Error {
 }
 
 function token(): string {
-  const t = sessionStorage.getItem(TOKEN_KEY);
+  const t = sessionStorage.getItem(TOKEN_KEY) ?? sessionStorage.getItem('arkhe.participant.token');
   if (!t) throw new ApiError(401, '没有访问令牌：请通过服务端启动时打开的地址进入');
   return t;
 }

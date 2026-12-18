@@ -426,8 +426,8 @@ test('unwrapOrcaJson & OrcadRuntimeClient：真实 Orca 1.4.301 RPC 信封解包
           result: {
             agent: 'gemini',
             own: [
-              { name: 'cua-driver', detail: '/Users/ken/.local/bin/cua-driver mcp', remote: false },
-              { name: 'arkhe-os', detail: 'node --disable-warning=ExperimentalWarning /Users/ken/arkhe-os/apps/mcp/dist/index.js', remote: false },
+              { name: 'cua-driver', detail: '/usr/local/bin/cua-driver mcp', remote: false },
+              { name: 'arkhe-os', detail: 'node --disable-warning=ExperimentalWarning /opt/arkhe-os/apps/mcp/dist/index.js', remote: false },
             ],
             inherited: [
               { name: 'context7', detail: 'npx context7', remote: false },
