@@ -58,13 +58,15 @@ export function ComparePanel({
   const [forkOpen, setForkOpen] = useState(false);
   const [forkText, setForkText] = useState('');
 
+  const isGuestViewer = snapshot?.capabilities?.rsi === false;
+
   const refresh = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
       const [cmp, cal] = await Promise.all([
         activeSessionId ? fetchM34CompareTable(activeSessionId).catch(() => null) : Promise.resolve(null),
-        fetchM34Calibration().catch(() => null),
+        isGuestViewer ? Promise.resolve(null) : fetchM34Calibration().catch(() => null),
       ]);
       if (cmp) setTable(cmp);
       if (cal) setCalibration(cal);
@@ -73,7 +75,7 @@ export function ComparePanel({
     } finally {
       setLoading(false);
     }
-  }, [activeSessionId]);
+  }, [activeSessionId, isGuestViewer]);
 
   useEffect(() => {
     void refresh();
@@ -276,6 +278,7 @@ export function ComparePanel({
         )}
       </section>
 
+      {!isGuestViewer && (
       <section className="m34-section m34-cal-section" aria-label={t('跨项目历史预测准头校准', 'Past forecast accuracy')}>
         <div className="m34-sec-head">
           <h3 className="h" style={{ margin: 0 }}>
@@ -401,6 +404,7 @@ export function ComparePanel({
           </div>
         )}
       </section>
+      )}
     </div>
   );
 }

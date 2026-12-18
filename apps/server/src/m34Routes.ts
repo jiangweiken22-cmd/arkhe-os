@@ -35,6 +35,9 @@ export interface M34RouteContext {
   readBody: () => Promise<any>;
   now: () => number;
   json: (status: number, payload: unknown) => void;
+  /** 可选鉴权守卫：由 server.ts 注入，阻止来宾越权访问跨会话/主机接口 */
+  assertHost?: () => void;
+  assertSessionAccess?: (sid: string) => void;
   /** 可选注入命令执行器（单测可零子进程验证参数数组转义与失败如实报错） */
   execOrca?: M34ExecOrcaFn;
   orcaBin?: string;
@@ -382,21 +385,27 @@ function saveDispatch(store: Store, record: M34BotDispatchRecord): void {
  * 返回 true 表示已处理该请求，false 表示交由主路由继续处理（返回 404）。
  */
 export async function handleM34Routes(ctx: M34RouteContext): Promise<boolean> {
-  const { req, url, store, orcadClient, isReplay, readBody, now, json } = ctx;
+  const { req, url, store, orcadClient, isReplay, readBody, now, json, assertHost, assertSessionAccess } = ctx;
   const pathname = url.pathname;
   let g: RegExpExecArray | null;
 
-  // 1) 多方案并排五列对照表
+  const resolveReqLocale = (fallback: Locale): Locale => {
+    const raw = url.searchParams.get('locale') ?? (typeof req.headers['x-arkhe-locale'] === 'string' ? req.headers['x-arkhe-locale'].trim() : null);
+    if (raw === 'en-US' || raw === 'zh-TW' || raw === 'zh-CN') return raw;
+    return fallback;
+  };
+
+  // 1) 多方案并排五列对照表（允许同房间来宾只读查看本房间对比，拒绝跨房间/跨工作区越权）
   if (req.method === 'GET' && (g = /^\/api\/m34\/sessions\/([\w-]+)\/compare$/.exec(pathname))) {
     const sid = g[1];
+    assertSessionAccess?.(sid);
     const row = store.get(sid);
     if (!row) {
       json(404, { error: 'session not found' });
       return true;
     }
     const { rootSessionId, sessions } = collectBranchFamily(store, sid);
-    const reqLocale = url.searchParams.get('locale');
-    const locale: Locale = reqLocale === 'en-US' || reqLocale === 'zh-TW' || reqLocale === 'zh-CN' ? reqLocale : row.locale;
+    const locale = resolveReqLocale(row.locale);
     const table = buildFiveColumnCompareTable({
       rootSessionId,
       currentSessionId: sid,
@@ -408,10 +417,10 @@ export async function handleM34Routes(ctx: M34RouteContext): Promise<boolean> {
     return true;
   }
 
-  // 2) 跨项目历史预测准头校准
+  // 2) 跨项目历史预测准头校准（仅房主可查看全工作区历史准头）
   if (req.method === 'GET' && pathname === '/api/m34/calibration') {
-    const reqLocale = url.searchParams.get('locale');
-    const locale: Locale = reqLocale === 'en-US' || reqLocale === 'zh-TW' ? reqLocale : 'zh-CN';
+    assertHost?.();
+    const locale = resolveReqLocale('zh-CN');
     json(200, queryCrossProjectCalibration(store, now(), locale));
     return true;
   }
@@ -419,6 +428,8 @@ export async function handleM34Routes(ctx: M34RouteContext): Promise<boolean> {
   // 3) 锁定一条新预测，供后续回填核对准头
   if (req.method === 'POST' && (g = /^\/api\/m34\/sessions\/([\w-]+)\/predictions$/.exec(pathname))) {
     const sid = g[1];
+    assertHost?.();
+    assertSessionAccess?.(sid);
     const row = store.get(sid);
     if (!row) {
       json(404, { error: 'session not found' });
@@ -456,6 +467,8 @@ export async function handleM34Routes(ctx: M34RouteContext): Promise<boolean> {
   // 4) 派活前预览：看清要派什么、派给谁（不触发外发）
   if (req.method === 'GET' && (g = /^\/api\/m34\/sessions\/([\w-]+)\/dispatch\/preview$/.exec(pathname))) {
     const sid = g[1];
+    assertHost?.();
+    assertSessionAccess?.(sid);
     const row = store.get(sid);
     if (!row) {
       json(404, { error: 'session not found' });
@@ -510,6 +523,8 @@ export async function handleM34Routes(ctx: M34RouteContext): Promise<boolean> {
   // 5) 确认后派活给本机 Orca Bot（绝不静默派出；失败如实报错）
   if (req.method === 'POST' && (g = /^\/api\/m34\/sessions\/([\w-]+)\/dispatch$/.exec(pathname))) {
     const sid = g[1];
+    assertHost?.();
+    assertSessionAccess?.(sid);
     const row = store.get(sid);
     if (!row) {
       json(404, { error: 'session not found' });
@@ -540,6 +555,8 @@ export async function handleM34Routes(ctx: M34RouteContext): Promise<boolean> {
   // 6) 查询该会话的已确认派活记录
   if (req.method === 'GET' && (g = /^\/api\/m34\/sessions\/([\w-]+)\/dispatches$/.exec(pathname))) {
     const sid = g[1];
+    assertHost?.();
+    assertSessionAccess?.(sid);
     const row = store.get(sid);
     if (!row) {
       json(404, { error: 'session not found' });

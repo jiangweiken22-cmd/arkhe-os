@@ -2,12 +2,11 @@
 
 # ArkheOS (源策)
 
-> **A local decision room for founders and small teams that stress-tests business ideas instead of flattering them — auto-matching plain-language advisors, bringing real teammates in via LAN QR code for 30-second blind votes, rehearsing partner negotiations, linking 12 math tools in real time, and comparing parallel options before you spend real money.**
+> **A bilingual (Chinese / English) decision room for founders, solo builders, small teams, and young thinkers — auto-matching plain-language advisors, bringing real teammates in via QR code for 30-second or cross-timezone blind votes, rehearsing partner negotiations, linking 12 multi-currency math tools in real time, and running locally or in a secure remote Docker container.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-2563eb.svg)](./LICENSE)
 ![Node.js >= 20](https://img.shields.io/badge/Node.js-%3E%3D20-339933.svg?logo=nodedotjs&logoColor=white)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178c6.svg?logo=typescript&logoColor=white)
-![Tests: 222/222 Passing](https://img.shields.io/badge/Tests-222%2F222%20Passing-16a34a.svg)
 ![MCP Server](https://img.shields.io/badge/MCP-Server-7c3aed.svg)
 ![i18n: zh-CN | zh-TW | en-US](https://img.shields.io/badge/i18n-zh--CN%20%7C%20zh--TW%20%7C%20en--US-0ea5e9.svg)
 
@@ -33,21 +32,23 @@ In real meetings, once the founder speaks first, teammates hesitate to push back
 
 ## What ArkheOS Solves (and How It Works)
 
-### 1. Start talking freely without a forced questionnaire — plus a built-in "stick to the current business" baseline
-- **5 plain-language ways to start**: Pick a starter card for a rough new idea, comparing two directions, checking a quote or price, resolving a partner disagreement, or deciding whether to cut losses — or just type in your own words and press `Enter`.
-- **Independent "Do nothing / Stick to the core business" baseline**: One click adds *"What if we don't do this and put the same money and energy into our existing business?"* as a permanent benchmark alongside your proposal.
+### 1. Bilingual one-click switch, Adult / Youth dual entry & "stick to your current path" baseline
+- **One-click Chinese / English (`中文` ↔ `EN`)**: Switch the entire interface, advisor names, thinking tools, mobile quiz, and shareable briefs between plain Chinese and plain English at any time.
+- **Adult Pro & Youth Spark dual entry**: Pick **Adult Pro** (`executive`) for business, pricing, team, and cashflow decisions, or **Youth Spark** (`spark`) for students and young thinkers to break down choices, spot blind spots, and think clearly without anyone deciding for them.
+- **5 plain-language ways to start + 3-stage adaptive depth**: Pick a starter card for a rough new idea, comparing two directions, checking a price, resolving a partner disagreement, or deciding whether to cut losses — or type in your own words. ArkheOS automatically adapts its depth to where your idea stands (early spark, small test, or scaling up).
+- **Independent "Do nothing / Stick to the current business" baseline**: One click adds *"What if we don't do this and put the same money and energy into our existing business?"* as a permanent benchmark alongside your proposal.
 - **Zero-pressure exit when a number is still unknown**: If an advisor asks a question you genuinely cannot answer yet, click **"I'm not sure yet — treat this as an unknown risk"** instead of making up fake numbers. ArkheOS logs every undecided premise and pins a clear warning banner at the top of the final verdict so nobody treats guesses as proven facts.
-- **Optional strict evaluation mode**: Whenever you are ready to commit real budget, switch to deep project evaluation to require a hard stop-loss cap and one dedicated full-time owner before the room unlocks.
+- **Optional strict evaluation mode**: Whenever you are ready to commit real budget, switch to deep decision check to require a hard stop-loss cap and one dedicated full-time owner before the room unlocks.
 
-### 2. Plain-language advisor teams matched to your business type — zero jargon, zero caving
-- **Auto-matched teams for 6 everyday business types**: SaaS / software, physical shop & F&B, e-commerce / DTC, B2B services & agency, solo / creator, and hardware / factory. Advisors speak like real business partners — **Customer & Sales, Product & Delivery, Cash & Margin, Tax & Accounting, Legal & Compliance, Tech Backup, and Devil's Advocate** — with an automated plain-language check that keeps academic buzzwords out of the default view (technical formulas stay tucked inside *"View underlying evidence"*).
+### 2. Plain-language advisor teams matched to 7 everyday business types — zero jargon, zero caving
+- **Auto-matched teams for 7 everyday business types**: Software & digital tools, selling to companies, online shop & brands, local shop & food, courses & coaching, hardware & exports, plus **Solo & Cross-Border Business** (`solo_crossborder` — built for solo builders, multi-currency billing, and global clients). Advisors speak like real business partners — **Big Picture, Customer Finder, Product & Delivery, Cash & Margin, Tax & Accounting, Legal & Compliance, Tech Backup, and Tough Buyer** — guarded by an automated bilingual plain-language gate (technical formulas stay tucked inside *"View method source"*).
 - **Hard red-line blocks & automatic failure review**: Risk advisors (Legal, Tax, Compliance, Cross-Border, Tech) hold code-enforced hard blocks on real red lines that majority optimism cannot override. If everyone agrees in Round 1, Round 2 automatically flips to an **18-month failure review**: *"Assume this lost the whole budget 18 months from now — what killed it?"*
 - **Push back on any advisor without making them cave**: Challenge any objection directly. Unless you supply **new verifiable facts** (a signed contract, pilot payment data, or real numbers that meet their stated condition), code locks the advisor's stance so authority pressure cannot make the AI flatter you.
 
-### 3. Bring real teammates in via LAN QR code, run a 30-second blind vote, and drop real spreadsheets locally
-- **One-time LAN invite link & QR code**: Click **Invite Real Teammates** in the session bar to generate an expiring one-time short link and QR code for anyone on your local network. Guests join as **read-only** by default until the host clicks **Allow Speaking**, and guests can never see the host's private coaching notes.
-- **30-second blind vote before debating**: Before anyone anchors the room, start a 30-second blind vote (*Support / Conditional / Hold Off* + one-sentence reason). Nobody sees other votes while the timer runs; ballots unlock together at zero and immediately spotlight the biggest split to discuss first.
-- **Mixed `@` mentions & local file drop**: Type `@` to call on real teammates, AI advisors, and partner twins in the same conversation. Click the paperclip or drag-and-drop local **PDF, Excel (`.xlsx`), or CSV** files — parsed strictly on your machine so advisors ground their math in your real numbers.
+### 3. Bring real teammates in via QR code, run 30s or cross-timezone blind votes, and drop real spreadsheets locally
+- **One-time invite link & QR code**: Click **Invite** in the session bar to generate an expiring one-time short link and QR code (works over your local network or your own remote HTTPS domain). Guests join as **view-only** by default until the host clicks **Allow chat**, and guests can never see the host's private coaching notes.
+- **30-second live blind vote OR cross-timezone async blind vote**: Lock in honest takes privately before talking (*Go for it / Only if... / Hold off* + one-sentence reason). Choose a 30-second live timer for same-room meetings, or **cross-timezone async mode** (manual reveal or auto-reveal once everyone votes) for remote teammates.
+- **Mixed `@` mentions (pure `@teammate` never triggers AI interruptions) & local file drop**: Type `@` to call on real teammates, AI advisors, or partner twins in the same stream. Tagging only real teammates posts directly to the room without AI jumping in. Click the paperclip or drop local **PDF, Excel (`.xlsx`), or CSV** files — parsed locally to pre-fill your shared ledger and ground every advisor's math.
 
 ### 4. Distill a partner's style from 3 sources and rehearse tough negotiations with rewind
 - **3-source partner twin**: Build a realistic partner or co-founder style card (clearly labeled *"Simulated style, not the real person's view"*) from:
@@ -56,8 +57,9 @@ In real meetings, once the founder speaks first, teammates hesitate to push back
   3. **Direct notes & a 10-question blind accuracy check** showing estimated consistency percentage.
 - **Rewindable 1-on-1 negotiation rehearsal**: Practice pitching a budget, equity split, or price change against the partner twin before the real meeting. Rewind to any earlier round to test a different concession or piece of evidence, then save a concise talking-points memo card straight to your notes.
 
-### 5. 12 real-time linked plain-language math tools + polite-rejection buyer simulation
-- **One shared ledger across 12 everyday tools**: Progressive disclosure lights up only the single most relevant tool when you start talking (pricing & margin, payback clock, cash runway, customer acquisition math, break-even volume, scope cut, risk check, etc.). Dragging any slider (price, payment terms, scope, pacing) recalculates all 12 tools and the **12-month after-tax cashflow curve** against your red stop-loss line in milliseconds.
+### 5. 12 real-time linked multi-currency math tools (persisted per session) + polite-rejection buyer check
+- **One shared ledger in 5 currencies (`CNY ¥` / `USD $` / `EUR €` / `GBP £` / `SGD S$`)**: Progressive disclosure lights up only the single most relevant tool when you start talking (payoff odds, cash wait cycle, partner equity split, feature cuts, staying-put comparison, safety margin, etc.). Switch between 5 currencies at any time, drag any slider, and watch all 12 tools + the **12-month after-tax cashflow curve** recalculate in milliseconds and persist to the session ledger.
+- **Read-only shareable brief**: Generate a time-limited read-only brief link for co-founders or advisors, with one-click hiding of exact money figures and server-enforced exclusion of all private coaching notes.
 - **60-prospect buyer check calibrated for polite brush-offs**: Samples 60 prospects by city tier, income, existing alternative, and price sensitivity, discounting polite phrases like *"Sounds nice, bookmarked for later"* as real rejections and flagging every simulated figure clearly as **"Simulation, not empirical proof."**
 
 ### 6. Private steadying coach for the founder (host-only, never exported)
@@ -133,7 +135,20 @@ With the local server running, add the MCP server to your client config (match `
 }
 ```
 
-### How Your Business Data Stays Local
+#### Remote Container Deployment & Isolated Multi-Workspaces
+
+By default ArkheOS stays strictly on `127.0.0.1`. When you want to host one shared server for a distributed team or multiple isolated workspaces behind automatic HTTPS, use the bundled [`Dockerfile`](./Dockerfile), [`docker-compose.remote.yml`](./docker-compose.remote.yml), [`deploy/Caddyfile.example`](./deploy/Caddyfile.example), and step-by-step guide in [`deploy/REMOTE_DEPLOY.md`](./deploy/REMOTE_DEPLOY.md):
+
+```bash
+ARKHE_ACCESS_SECRET="$(openssl rand -hex 32)" \
+ARKHE_PUBLIC_ORIGIN="https://arkhe.example.com" \
+docker compose -f docker-compose.remote.yml up -d --build
+```
+
+- Refuses to bind `0.0.0.0` without a strong `>=16`-character `ARKHE_ACCESS_SECRET`.
+- Supports isolated workspace codes + passcodes (`/api/workspaces/auth`) so separate teams never see each other's sessions, ledgers, or private coach notes.
+
+### How Your Business Data Stays Safe
 - **Local-first networking with strict origin checks**: `@arkhe/server` defaults strictly to loopback `127.0.0.1`, validates `Host` and `Origin` headers to block cross-site requests, rotates `.arkhe/token` (`chmod 0600`) on every boot, and issues single-use expiring tokens when you explicitly invite LAN teammates.
 - **Local SQLite and zero telemetry**: All sessions live in `.arkhe/arkhe.db` and buyer transcripts live in `.arkhe/audience/` (`chmod 0600`), inside gitignored `.arkhe/` with zero cloud sync or telemetry.
 - **Sandboxed CLI calls with tools disabled**: When invoking `claude -p`, the server spawns without a shell in the OS temp directory and disables all tools, MCP configs, and local settings so proposal text can never access your files.
@@ -188,9 +203,8 @@ npm run build
 ### What's Next (Not Built Yet)
 
 Everything described above is built, tested, and running in this repository today. Planned next steps not yet built:
-- **Standalone `Spark` youth mentor activities**: Three-level guided questioning controls, micro-business failure cards, and a parent-kid pitch review view.
-- **One-click office document exports**: Native Word (`DOCX`) and presentation slide (`PPTX`) exports alongside the existing Markdown report.
-- **Live voice deliberation rooms**: Optional real-time audio rooms on top of the existing LAN text and blind-vote rooms.
+- **One-click office document exports**: Native Word (`DOCX`) and presentation slide (`PPTX`) exports alongside the existing Markdown report and read-only web brief.
+- **Live voice deliberation rooms**: Optional real-time audio rooms on top of the existing text, QR invite, and blind-vote rooms.
 
 ---
 

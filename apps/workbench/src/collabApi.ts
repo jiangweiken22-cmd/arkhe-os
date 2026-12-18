@@ -22,6 +22,7 @@ import type {
   RoomParticipant,
   RoomParticipantPermission,
   RoomStateSnapshot,
+  SessionLedgerState,
   StoredPersona,
   TeamDivergenceCard,
 } from '@arkhe/shared-contracts';
@@ -135,14 +136,17 @@ export function startBlindVote(
   sessionId: string,
   body: {
     question?: string;
+    durationSeconds?: number;
     durationSec?: number;
     anonymous?: boolean;
     mode?: 'countdown_30s' | 'async_manual';
     manualReveal?: boolean;
   } = {},
 ): Promise<{ round: BlindVoteRoundView }> {
+  const durationSeconds = body.durationSeconds ?? body.durationSec;
   return collabRequest(`${sess(sessionId)}/blind-vote/start`, {
     ...body,
+    ...(durationSeconds !== undefined ? { durationSeconds, durationSec: durationSeconds } : {}),
     locale: getActiveLocale(),
     clientHour: getClientHour(),
   });
@@ -173,7 +177,7 @@ export function getPartnerQuestionnaires(): Promise<{
   questionnaire: PartnerQuestionnaireItem[];
   mobileSurveyQuestions: PartnerMobileSurveyQuestion[];
 }> {
-  return collabRequest('/api/personas/questionnaire');
+  return collabRequest(`/api/personas/questionnaire?locale=${encodeURIComponent(getActiveLocale())}`);
 }
 
 export function distillPartnerTwin(body: {
@@ -186,21 +190,29 @@ export function distillPartnerTwin(body: {
   questionnaire?: PartnerQuestionnaireAnswer[];
   consentConfirmed?: boolean;
 }): Promise<StoredPartnerPersona & { extractedSpeakers?: Array<{ name: string; count: number }>; extractedQuotes?: string[] }> {
-  return collabRequest('/api/personas/distill', body);
+  return collabRequest('/api/personas/distill', { ...body, locale: getActiveLocale() });
 }
 
 export function importPartnerChatLog(
   personaId: string,
   body: { chatTranscript: string; targetSpeaker?: string },
 ): Promise<{ persona: StoredPartnerPersona; extractedSpeakers: Array<{ name: string; count: number }>; extractedQuotes: string[] }> {
-  return collabRequest(`/api/personas/${encodeURIComponent(personaId)}/chat-import`, body);
+  return collabRequest(`/api/personas/${encodeURIComponent(personaId)}/chat-import`, {
+    ...body,
+    locale: getActiveLocale(),
+  });
 }
 
 export function createPartnerSurveyLink(
   personaId: string,
-  body: { teamChoices?: Record<string, 0 | 1>; expiresInHours?: number } = {},
+  body: { hostChoices?: Record<string, 0 | 1>; teamChoices?: Record<string, 0 | 1>; expiresInHours?: number } = {},
 ): Promise<PartnerMobileSurveyLink & { qrSvg: string }> {
-  return collabRequest(`/api/personas/${encodeURIComponent(personaId)}/survey-link`, body);
+  const choices = body.hostChoices ?? body.teamChoices;
+  return collabRequest(`/api/personas/${encodeURIComponent(personaId)}/survey-link`, {
+    ...(choices ? { hostChoices: choices, teamChoices: choices } : {}),
+    ...(body.expiresInHours !== undefined ? { expiresInHours: body.expiresInHours } : {}),
+    locale: getActiveLocale(),
+  });
 }
 
 export function getMobileSurvey(surveyToken: string): Promise<PartnerMobileSurveyView> {
@@ -274,7 +286,7 @@ export async function fileToBase64(file: File): Promise<string> {
 export async function uploadSessionFile(
   sessionId: string,
   file: File,
-): Promise<{ attachment: DataFeedAttachment; files: DataFeedAttachment[] }> {
+): Promise<{ attachment: DataFeedAttachment; files: DataFeedAttachment[]; ledgerState?: SessionLedgerState | null }> {
   const contentBase64 = await fileToBase64(file);
   return collabRequest(`${sess(sessionId)}/files`, {
     fileName: file.name,

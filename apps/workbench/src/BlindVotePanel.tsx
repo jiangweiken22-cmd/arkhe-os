@@ -24,7 +24,7 @@ export interface BlindVotePanelProps {
 const VOTE_STANCES: readonly BlindVoteStance[] = ['support', 'conditional', 'oppose'];
 
 export function isAsyncManualVote(round: BlindVoteRoundView | null): boolean {
-  return Boolean(round && round.durationSec >= 180);
+  return Boolean(round && (round.asyncMode === true || round.durationSec === 0 || round.endsAt === 0));
 }
 
 export function BlindVotePanel({
@@ -104,7 +104,8 @@ export function BlindVotePanel({
           questionDraft.trim()
           || defaultQuestion
           || t('这件事你现在最真实的直觉判断是什么？', 'What is your honest gut call on this right now?'),
-        durationSec: voteMode === 'async_manual' ? 86400 : 30,
+        durationSeconds: voteMode === 'async_manual' ? 0 : 30,
+        durationSec: voteMode === 'async_manual' ? 0 : 30,
         anonymous,
         mode: voteMode,
         manualReveal: voteMode === 'async_manual',

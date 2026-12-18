@@ -12,6 +12,7 @@ import type {
   CoachNote,
   CoachPreference,
   CoreSeat,
+  CurrencyCode,
   DecisionMap as SharedDecisionMap,
   Edition,
   ForkPremise,
@@ -29,10 +30,14 @@ import type {
   SeatRebuttalRecord,
   SeatSpec,
   ServerEvent,
+  SessionLedgerState,
   SessionMode,
   SessionState,
+  ShareBriefCreated,
+  ShareBriefView,
   StoredPersona,
   Verdict,
+  WorkspaceAuthResponse,
 } from '@arkhe/shared-contracts';
 import { getActiveLocale, getClientHour, getClientPrefHeaders, type ExtendedBusinessTemplateId } from './i18n';
 import type {
@@ -114,35 +119,39 @@ async function request<T>(path: string, body?: unknown, methodOverride?: 'GET' |
   return data as T;
 }
 
-/** 远程工作区口令登录（若服务端支持 /api/auth/login 则兑换令牌，否则直接验证口令是否为访问令牌）。 */
-export async function authenticateWorkspace(passphrase: string): Promise<{ token: string }> {
+/** 远程多工作区认证（POST /api/workspaces/auth）或直连主访问口令校验。 */
+export async function authenticateWorkspace(
+  passphrase: string,
+  workspaceCode?: string,
+): Promise<{ token: string; workspaceId?: string; workspaceCode?: string }> {
   const clean = passphrase.trim();
+  const cleanCode = workspaceCode?.trim() ?? '';
   if (!clean) {
     throw new ApiError(400, getActiveLocale() === 'en-US' ? 'Please enter the workspace passphrase' : '请输入工作区口令');
   }
-  const loginRes = await fetch('/api/auth/login', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', ...getClientPrefHeaders() },
-    body: JSON.stringify({ passphrase: clean, locale: getActiveLocale(), clientHour: getClientHour() }),
-  }).catch(() => null);
 
-  if (loginRes && loginRes.ok) {
-    const data = (await loginRes.json().catch(() => null)) as { token?: string; accessToken?: string } | null;
-    const issued = data?.token ?? data?.accessToken;
-    if (issued) {
-      sessionStorage.setItem(TOKEN_KEY, issued);
-      return { token: issued };
+  if (cleanCode) {
+    const authRes = await fetch('/api/workspaces/auth', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...getClientPrefHeaders() },
+      body: JSON.stringify({ workspaceCode: cleanCode, passcode: clean }),
+    });
+    const data = (await authRes.json().catch(() => null)) as (Partial<WorkspaceAuthResponse> & { error?: string }) | null;
+    if (authRes.ok && data?.workspaceToken) {
+      sessionStorage.setItem(TOKEN_KEY, data.workspaceToken);
+      return {
+        token: data.workspaceToken,
+        workspaceId: data.workspaceId,
+        workspaceCode: data.workspaceCode,
+      };
     }
-  }
-  if (loginRes && loginRes.status === 401) {
-    const data = (await loginRes.json().catch(() => null)) as { error?: string } | null;
     throw new ApiError(
-      401,
-      data?.error || (getActiveLocale() === 'en-US' ? 'Incorrect passphrase' : '口令不对，请重新输入'),
+      authRes.status || 401,
+      data?.error || (getActiveLocale() === 'en-US' ? 'Incorrect workspace code or passcode' : '工作区编号或口令不对，请重新输入'),
     );
   }
 
-  // 兼容旧版或仅使用直连访问令牌的服务端：用输入值试探 GET /api/sessions
+  // 未填工作区编号时：直接验证输入的访问令牌是否可通过 GET /api/sessions
   const probe = await fetch('/api/sessions', {
     method: 'GET',
     headers: { 'x-arkhe-token': clean, ...getClientPrefHeaders() },
@@ -153,38 +162,81 @@ export async function authenticateWorkspace(passphrase: string): Promise<{ token
   }
   throw new ApiError(
     401,
-    getActiveLocale() === 'en-US' ? 'Invalid passphrase or access code' : '口令或访问凭证无效，请核对后重试',
+    getActiveLocale() === 'en-US' ? 'Invalid access code or workspace passphrase' : '口令或访问凭证无效，请核对后重试',
   );
 }
 
 export async function createServerRedactedShare(
   sessionId: string,
-  body: { hideAmounts: boolean; locale: Locale; currency: string },
-): Promise<{ shareUrl?: string; token?: string } | null> {
+  body: { hideAmounts: boolean; locale: Locale; currency: string; expiresInHours?: number },
+): Promise<ShareBriefCreated | null> {
   try {
-    return await request<{ shareUrl?: string; token?: string }>(`${session(sessionId)}/share`, body);
+    return await request<ShareBriefCreated>(`${session(sessionId)}/share-brief`, {
+      maskAmounts: body.hideAmounts,
+      hideAmounts: body.hideAmounts,
+      locale: body.locale,
+      currency: body.currency,
+      ...(body.expiresInHours !== undefined ? { expiresInHours: body.expiresInHours } : {}),
+    });
   } catch {
     return null;
   }
 }
 
-export async function fetchServerRedactedShare(shareToken: string): Promise<unknown | null> {
+export async function fetchServerRedactedShare(shareToken: string): Promise<ShareBriefView | null> {
   try {
-    const res = await fetch(`/api/shares/${encodeURIComponent(shareToken)}`, {
+    const res = await fetch(`/api/share/${encodeURIComponent(shareToken)}`, {
       headers: { ...getClientPrefHeaders() },
     });
     if (!res.ok) return null;
-    return await res.json();
+    return (await res.json()) as ShareBriefView;
   } catch {
     return null;
   }
 }
 
-export async function saveServerLedger(sessionId: string, ledger: unknown): Promise<void> {
+export async function getServerLedger(
+  sessionId: string,
+): Promise<{ ledgerState: SessionLedgerState; recommendedSafetyMarginPct: number | null } | null> {
   try {
-    await request(`${session(sessionId)}/ledger`, { ledger }, 'PUT');
+    return await request<{ ledgerState: SessionLedgerState; recommendedSafetyMarginPct: number | null }>(
+      `${session(sessionId)}/ledger`,
+    );
   } catch {
-    /* 后端尚未开启 /ledger 持久化时静默退回 localStorage */
+    return null;
+  }
+}
+
+export interface ServerLedgerUpdatePayload {
+  currency?: CurrencyCode;
+  fxRate?: number;
+  initialInvest?: number | null;
+  monthlyRevenue?: number | null;
+  monthlyCost?: number | null;
+  grossMarginPct?: number | null;
+  unitPrice?: number | null;
+  unitCost?: number | null;
+  cac?: number | null;
+  paybackMonths?: number | null;
+  stopLossAmount?: number | null;
+  safetyMarginPct?: number | null;
+  weeklyHoursCap?: number | null;
+  customTools?: Record<string, Record<string, unknown>>;
+}
+
+export async function saveServerLedger(
+  sessionId: string,
+  payload: ServerLedgerUpdatePayload,
+): Promise<{ ledgerState: SessionLedgerState; recommendedSafetyMarginPct: number | null } | null> {
+  try {
+    return await request<{ ledgerState: SessionLedgerState; recommendedSafetyMarginPct: number | null }>(
+      `${session(sessionId)}/ledger`,
+      payload,
+      'PUT',
+    );
+  } catch {
+    /* 离线或只读旁听时静默保留本地状态 */
+    return null;
   }
 }
 

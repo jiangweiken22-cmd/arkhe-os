@@ -45,11 +45,13 @@ async function m34Fetch<T>(path: string, body?: unknown): Promise<T> {
 }
 
 export function fetchM34CompareTable(sessionId: string): Promise<M34BranchCompareTable> {
-  return m34Fetch<M34BranchCompareTable>(`/api/m34/sessions/${encodeURIComponent(sessionId)}/compare`);
+  return m34Fetch<M34BranchCompareTable>(
+    `/api/m34/sessions/${encodeURIComponent(sessionId)}/compare?locale=${encodeURIComponent(getActiveLocale())}`,
+  );
 }
 
 export function fetchM34Calibration(): Promise<M34CalibrationReport> {
-  return m34Fetch<M34CalibrationReport>('/api/m34/calibration');
+  return m34Fetch<M34CalibrationReport>(`/api/m34/calibration?locale=${encodeURIComponent(getActiveLocale())}`);
 }
 
 export function resolveM34Prediction(

@@ -521,7 +521,7 @@ export function useWorkbench(): Workbench {
             ? {
                 ...prev,
                 seats: res.seats,
-                ...(templateId !== 'solo_crossborder' ? { businessTemplateId: templateId } : {}),
+                businessTemplateId: res.businessTemplateId,
               }
             : prev,
         );
@@ -841,13 +841,7 @@ export function useWorkbench(): Workbench {
               void getSession(id).then((snap) => {
                 if (currentRef.current === id) setSnapshot(snap);
               }).catch(() => {});
-              const hasCollab =
-                (roomStateRef.current?.participants.length ?? 0) > 1
-                || roomStateRef.current?.viewerRole === 'guest_human'
-                || liveBlindVoteRef.current?.status === 'open';
-              if (!hasCollab) {
-                ac.abort(); // 单人空闲态关掉流；多人协作或盲投中保持实时推送
-              }
+              // 保持当前会话 SSE 在线，以便后续邀请真人、@真人实时消息或发起盲投都能即时推送（切换会话或卸载时统一 abort）
             }
           },
         });
@@ -912,6 +906,12 @@ export function useWorkbench(): Workbench {
           ]);
           if (currentRef.current === id) {
             setSnapshot(snap);
+            if (Array.isArray(snap.roomMessages) && snap.roomMessages.length > 0) {
+              setRoomMessages((prev) => {
+                const seen = new Set(prev.map((m) => m.id));
+                return [...prev, ...snap.roomMessages!.filter((m) => !seen.has(m.id))];
+              });
+            }
             if (room) setRoomState(room);
             if (bv?.active) setLiveBlindVote(bv.active);
             else if (room?.activeBlindVote) setLiveBlindVote(room.activeBlindVote);
@@ -1039,6 +1039,9 @@ export function useWorkbench(): Workbench {
       try {
         const res = await uploadSessionFile(sid, file);
         setSessionFiles(res.files);
+        if (res.ledgerState) {
+          setSnapshot((prev) => (prev ? { ...prev, ledgerState: res.ledgerState } : prev));
+        }
       } finally {
         setUploadingFile(false);
       }

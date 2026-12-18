@@ -97,14 +97,21 @@ export interface ParsedMixedMention {
   question: string;
 }
 
-/** 解析单条消息中的 `@真人`、`@AI顾问`、`@合伙人分身` 或 `@所有人` 混编点名 */
+/** 解析单条消息中的 `@真人`、`@AI顾问`、`@合伙人分身` 或 `@所有人` 混编点名（同时支持中英文称呼） */
 export function parseMixedMentionCommand(
   text: string,
   seats?: readonly SeatSpec[],
   participants?: readonly RoomParticipant[],
 ): ParsedMixedMention {
   const trimmed = text.trim();
-  const candidates = buildMixedMentionCandidates(seats, undefined, participants);
+  const zhCandidates = buildMixedMentionCandidates(seats, undefined, participants, 'zh-CN');
+  const enCandidates = buildMixedMentionCandidates(seats, undefined, participants, 'en-US');
+  const candidates: MixedMentionCandidate[] = zhCandidates.map((c) => {
+    const enMatch = enCandidates.find((e) => e.id === c.id && e.kind === c.kind);
+    if (!enMatch) return c;
+    const mergedAliases = [...new Set([...c.aliases, c.label, enMatch.label, ...enMatch.aliases])];
+    return { ...c, aliases: mergedAliases };
+  });
   const targetSeats: SeatId[] = [];
   const targetHumanIds: string[] = [];
   const targetHumanNames: string[] = [];

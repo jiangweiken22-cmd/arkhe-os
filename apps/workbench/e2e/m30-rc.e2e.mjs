@@ -210,7 +210,7 @@ test(`M3.0 全链路真进程 E2E（PORT=${PORT}）：首屏 5 胶囊 + 守好�
 
     // 3. 在浏览器打开该会话，验证顶栏「邀请真人一起聊」→ InvitePanel + BlindVotePanel
     await page.goto('about:blank');
-    await page.goto(`${srv.baseUrl}/#t=${srv.token}&s=${sid}`, { waitUntil: 'networkidle' });
+    await page.goto(`${srv.baseUrl}/#t=${srv.token}&s=${sid}`, { waitUntil: 'domcontentloaded' });
     await page.locator('.verdict').waitFor({ state: 'visible', timeout: 8000 });
     await page.locator('.coach-card').first().waitFor({ state: 'visible', timeout: 5000 });
 
@@ -254,13 +254,13 @@ test(`M3.0 全链路真进程 E2E（PORT=${PORT}）：首屏 5 胶囊 + 守好�
     await guestPage.addInitScript((tok) => {
       sessionStorage.setItem('arkhe.participant.token', tok);
     }, redeemBody.participantToken);
-    await guestPage.goto(`${srv.baseUrl}/#s=${sid}`, { waitUntil: 'networkidle' });
+    await guestPage.goto(`${srv.baseUrl}/#s=${sid}`, { waitUntil: 'domcontentloaded' });
     await guestPage.locator('.verdict').waitFor({ state: 'visible', timeout: 8000 });
     assert.equal(await guestPage.locator('.coach-card').count(), 0, '硬隐私红线：来宾浏览器 DOM 绝不能渲染 .coach-card');
     await guestCtx.close();
 
-    // 切换到「开聊前 30 秒盲投」页签并跑通开投→投票→提前开票
-    await dialog.locator('button[role="tab"]:has-text("开聊前 30 秒盲投")').click();
+    // 切换到「开聊前盲投表态」页签并跑通开投→投票→提前开票
+    await dialog.locator('button[role="tab"]:has-text("盲投")').click();
     await dialog.locator('button:has-text("发起 30 秒盲投")').click();
     await dialog.locator('button:has-text("支持做")').click();
     await dialog.locator('input[aria-label="你的投票理由"]').fill('先拿 2 万试点可控');
@@ -292,8 +292,8 @@ test(`M3.0 全链路真进程 E2E（PORT=${PORT}）：首屏 5 胶囊 + 守好�
     const chipText = await page.locator('.m33-feed-chip').textContent();
     assert.ok(chipText?.includes('monthly-sales.csv'), '上传本地 CSV 后应在输入框上方展示文件标签');
 
-    // 6. 验证结论卡下方「多方案并排比一比」五列对照表与确认后派活入口
-    const compareBtn = page.locator('button:has-text("多方案并排比一比")').first();
+    // 6. 验证结论卡下方「并排比一比」五列对照表与确认后派活入口
+    const compareBtn = page.locator('.verdict button:has-text("并排比一比")').first();
     await compareBtn.waitFor({ state: 'visible', timeout: 5000 });
     await compareBtn.click();
     const compareTable = page.locator('.m34-compare-table');

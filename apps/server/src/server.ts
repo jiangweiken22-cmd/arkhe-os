@@ -1735,7 +1735,7 @@ export function createApp(o: AppOptions): Server {
       assertSessionAccess(g[1]);
       const r = session(g[1]);
       const b = await body(req);
-      const maskAmounts = Boolean(b.maskAmounts);
+      const maskAmounts = Boolean(b.maskAmounts ?? b.hideAmounts);
       const expiresHours = typeof b.expiresInHours === 'number' && Number.isFinite(b.expiresInHours)
         ? Math.max(1, Math.min(168, Math.floor(b.expiresInHours)))
         : 24;
@@ -2629,9 +2629,10 @@ export function createApp(o: AppOptions): Server {
       if (!BUSINESS_TEMPLATES.some((t) => t.id === tplId)) {
         throw new HttpError(400, 'invalid templateId');
       }
+      const tplLocale: Locale = b.locale === 'en-US' || b.locale === 'zh-TW' || b.locale === 'zh-CN' ? b.locale : r.locale;
       const nextSeats = buildSeatsForBusinessTemplate(
         tplId as BusinessTemplateId,
-        r.locale,
+        tplLocale,
         r.edition,
         { includeAllCore: r.mode === 'business_pitch' },
       );
@@ -2811,7 +2812,7 @@ export function createApp(o: AppOptions): Server {
       const b = await body(req);
       const question = typeof b.question === 'string' && b.question.trim() ? b.question.trim().slice(0, 300) : r.idea.slice(0, 300);
       const rawDuration = b.durationSeconds !== undefined ? b.durationSeconds : b.durationSec;
-      const isAsyncRequested = rawDuration === 0;
+      const isAsyncRequested = rawDuration === 0 || b.manualReveal === true || b.mode === 'async_manual';
       const durationSec = isAsyncRequested
         ? 0
         : typeof rawDuration === 'number' && Number.isFinite(rawDuration)
@@ -2909,12 +2910,12 @@ export function createApp(o: AppOptions): Server {
       const revealed = store.markBlindVoteRevealed(round.id, t) ?? { ...round, status: 'revealed' as const, revealedAt: t };
       const ballots = store.listBlindVoteBallots(round.id);
       syncRevealedBallotsToHumanOpinions(r, revealed, ballots);
-      const fullView = buildBlindVoteView(revealed, ballots, null, t, r.orch?.utterances);
+      const fullView = buildBlindVoteView(revealed, ballots, null, t, r.orch?.utterances, r.locale);
       record(r.id, { type: 'blind_vote.update', round: fullView });
       const fresh = store.get(r.id)!;
       const decisionMap = computeLiveDecisionMap(fresh, store.getRebuttals(r.id));
       return json(200, {
-        round: buildBlindVoteView(revealed, ballots, resolveViewerId(r.initiatorId), t, r.orch?.utterances),
+        round: buildBlindVoteView(revealed, ballots, resolveViewerId(r.initiatorId), t, r.orch?.utterances, r.locale),
         ...(decisionMap ? { decisionMap } : {}),
       });
     }
@@ -3391,7 +3392,7 @@ export function createApp(o: AppOptions): Server {
       return json(200, p);
     }
     /* ==== M3.4 routes ==== */
-    if (await (await import('./m34Routes.js')).handleM34Routes({ req, res, url, store, orcadClient, isReplay: isOrcadReplay(), readBody: () => body(req), now, json })) return;
+    if (await (await import('./m34Routes.js')).handleM34Routes({ req, res, url, store, orcadClient, isReplay: isOrcadReplay(), readBody: () => body(req), now, json, assertHost, assertSessionAccess })) return;
     /* ==== /M3.4 routes ==== */
     throw new HttpError(404, 'not found');
   }
@@ -3420,9 +3421,9 @@ export function createApp(o: AppOptions): Server {
       return true;
     }
 
-    // 0.5) M3.5 只读脱敏简报公开访问（严格剥离私密心智教练与谈判预演，支持可选金额打码脱敏）
+    // 0.5) M3.5 只读脱敏简报公开访问（兼容 /api/share/:token 与 /api/shared/:token；严格剥离私密心智教练与谈判预演）
     let shMatch: RegExpExecArray | null;
-    if (req.method === 'GET' && (shMatch = /^\/api\/shared\/([\w-]+)$/.exec(url.pathname))) {
+    if (req.method === 'GET' && (shMatch = /^\/api\/shared?\/([\w-]+)$/.exec(url.pathname))) {
       const share = store.getShareBriefByToken(shMatch[1]);
       if (!share) throw new HttpError(404, '分享链接不存在');
       const t = now();
@@ -3433,7 +3434,7 @@ export function createApp(o: AppOptions): Server {
       const maskText = (s: string): string => {
         if (!share.maskAmounts) return s;
         return s.replace(
-          /(?:[¥￥$€£]|RMB|CNY|USD|EUR|GBP|SGD)?\s*\d+(?:[.,]\d+)?\s*(?:亿|万|千|元|块|美元|美金|欧元|英镑|新币|k|m|K|M)\b|(?:[¥￥$€£])\s*\d+(?:[.,]\d+)?/g,
+          /(?:[¥￥$€£]|S\$|RMB|CNY|USD|EUR|GBP|SGD)?\s*\d+(?:[.,]\d+)?\s*(?:亿元|亿|万元|万|千元|千|元|块钱|块|美元|美金|欧元|英镑|新币|(?:k|m|K|M)(?![A-Za-z0-9]))|(?:[¥￥$€£]|S\$)\s*\d+(?:[.,]\d+)?/g,
           isEn ? '[Amount Redacted]' : '[金额已脱敏]',
         );
       };
@@ -3664,7 +3665,7 @@ export function createApp(o: AppOptions): Server {
       if (req.method === 'OPTIONS') {
         res.writeHead(204, {
           'access-control-allow-methods': 'GET, POST, PUT, DELETE',
-          'access-control-allow-headers': 'content-type, x-arkhe-token, x-arkhe-viewer-id, x-arkhe-client-hour, x-arkhe-filename, last-event-id',
+          'access-control-allow-headers': 'content-type, x-arkhe-token, x-arkhe-viewer-id, x-arkhe-client-hour, x-arkhe-locale, x-arkhe-currency, x-arkhe-filename, last-event-id',
           'access-control-max-age': '600',
         });
         return res.end();

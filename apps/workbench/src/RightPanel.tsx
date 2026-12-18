@@ -36,7 +36,7 @@ import type {
   MatchedFramework,
   ReferenceCase,
 } from './m18Types';
-import { getRsiStatus, iterateRsi, saveServerLedger } from './api';
+import { getRsiStatus, iterateRsi, saveServerLedger, type ServerLedgerUpdatePayload } from './api';
 import { fetchM34Calibration } from './m34Client';
 import {
   buildBmcNineGrid,
@@ -191,6 +191,66 @@ const CREDIBILITY_LABELS_EN = {
   low: 'Low',
 } as const;
 
+const LEDGER_FX_RATES: Record<CurrencyCode, number> = {
+  CNY: 1,
+  USD: 7.2,
+  EUR: 7.8,
+  GBP: 9.1,
+  SGD: 5.4,
+};
+
+function mergeServerLedgerIntoLocal(
+  base: SingleLedgerState,
+  serverLedger: ExtendedSessionSnapshot['ledgerState'],
+  recommendedSafetyMarginPct?: number | null,
+): SingleLedgerState {
+  let merged: SingleLedgerState = base;
+  const savedCustom = serverLedger?.customTools?.workbenchLedger as Partial<SingleLedgerState> | undefined;
+  if (savedCustom && typeof savedCustom === 'object') {
+    merged = { ...merged, ...savedCustom };
+  }
+  if (serverLedger) {
+    if (typeof serverLedger.initialInvest === 'number' && Number.isFinite(serverLedger.initialInvest)) {
+      merged = { ...merged, initialInvestCny: serverLedger.initialInvest };
+    }
+    if (typeof serverLedger.monthlyCost === 'number' && Number.isFinite(serverLedger.monthlyCost)) {
+      merged = { ...merged, monthlyFixedCostCny: serverLedger.monthlyCost };
+    }
+    if (typeof serverLedger.unitPrice === 'number' && Number.isFinite(serverLedger.unitPrice)) {
+      merged = { ...merged, unitPriceCny: serverLedger.unitPrice };
+    }
+    if (typeof serverLedger.unitCost === 'number' && Number.isFinite(serverLedger.unitCost)) {
+      merged = { ...merged, unitCostCny: serverLedger.unitCost };
+    }
+    if (typeof serverLedger.stopLossAmount === 'number' && Number.isFinite(serverLedger.stopLossAmount)) {
+      merged = { ...merged, stopLossCny: serverLedger.stopLossAmount };
+    }
+    if (typeof serverLedger.safetyMarginPct === 'number' && Number.isFinite(serverLedger.safetyMarginPct)) {
+      merged = { ...merged, optimismMarginPct: serverLedger.safetyMarginPct };
+    }
+  }
+  if (typeof recommendedSafetyMarginPct === 'number' && Number.isFinite(recommendedSafetyMarginPct) && merged.optimismMarginPct === 15) {
+    merged = { ...merged, optimismMarginPct: recommendedSafetyMarginPct };
+  }
+  return merged;
+}
+
+function toServerLedgerPayload(ledger: SingleLedgerState, cur: CurrencyCode): ServerLedgerUpdatePayload {
+  return {
+    currency: cur,
+    fxRate: LEDGER_FX_RATES[cur] ?? 1,
+    initialInvest: ledger.initialInvestCny,
+    monthlyCost: ledger.monthlyFixedCostCny,
+    unitPrice: ledger.unitPriceCny,
+    unitCost: ledger.unitCostCny,
+    stopLossAmount: ledger.stopLossCny,
+    safetyMarginPct: ledger.optimismMarginPct,
+    customTools: {
+      workbenchLedger: ledger as unknown as Record<string, unknown>,
+    },
+  };
+}
+
 export function getAvailableTabs(
   thread: Thread | null,
   snapshot?: ExtendedSessionSnapshot | null,
@@ -259,10 +319,17 @@ export function RightPanel({
 
   const verdict = thread?.items.find((i): i is VerdictItem => i.kind === 'verdict') ?? null;
   const process = thread?.items.find((i): i is ProcessItem => i.kind === 'process') ?? null;
-  const [crossProjectSafetyPct, setCrossProjectSafetyPct] = useState<number | null>(null);
+  const [crossProjectSafetyPct, setCrossProjectSafetyPct] = useState<number | null>(
+    snapshot?.recommendedSafetyMarginPct ?? null,
+  );
   const [localPartnerTick, setLocalPartnerTick] = useState(0);
 
   useEffect(() => {
+    if (typeof snapshot?.recommendedSafetyMarginPct === 'number') {
+      setCrossProjectSafetyPct(snapshot.recommendedSafetyMarginPct);
+      return;
+    }
+    if (snapshot?.capabilities?.rsi === false) return;
     let alive = true;
     void fetchM34Calibration()
       .then((res) => {
@@ -272,61 +339,67 @@ export function RightPanel({
         }
       })
       .catch(() => {
-        // Offline or server not ready; keep default
+        // Offline or guest viewer; keep default
       });
     return () => {
       alive = false;
     };
-  }, []);
+  }, [snapshot?.recommendedSafetyMarginPct, snapshot?.capabilities?.rsi]);
 
   const filePrefillKey = useMemo(
     () => sessionFiles.map((f) => `${f.id}:${f.byteSize}`).join('|'),
     [sessionFiles],
   );
+  const serverLedgerKey = snapshot?.ledgerState?.updatedAt ?? 0;
 
   const [ledgerState, setLedgerState] = useState<SingleLedgerState>(() => {
     const saved = snapshot?.id ? loadSessionLedger(snapshot.id) : null;
-    if (saved) return saved;
-    return createInitialLedgerState({
-      idea: idea || snapshot?.idea || '',
-      stopLossCny: snapshot?.stopLossCny,
-      cashflow: verdict?.order.cashflow ?? null,
-      calibrationK: calibrationOverride?.k ?? null,
-      calibrationSafetyMarginPct: crossProjectSafetyPct,
-      files: sessionFiles,
-      locale,
-    });
-  });
-
-  useEffect(() => {
-    const saved = snapshot?.id ? loadSessionLedger(snapshot.id) : null;
-    if (saved) {
-      if (crossProjectSafetyPct != null && saved.optimismMarginPct === 15) {
-        setLedgerState({ ...saved, optimismMarginPct: crossProjectSafetyPct });
-      } else {
-        setLedgerState(saved);
-      }
-      return;
-    }
-    setLedgerState(
-      createInitialLedgerState({
+    const base =
+      saved
+      ?? createInitialLedgerState({
         idea: idea || snapshot?.idea || '',
         stopLossCny: snapshot?.stopLossCny,
         cashflow: verdict?.order.cashflow ?? null,
         calibrationK: calibrationOverride?.k ?? null,
-        calibrationSafetyMarginPct: crossProjectSafetyPct,
+        calibrationSafetyMarginPct: snapshot?.recommendedSafetyMarginPct ?? crossProjectSafetyPct,
         files: sessionFiles,
         locale,
-      }),
-    );
-  }, [snapshot?.id, snapshot?.stopLossCny, calibrationOverride?.k, crossProjectSafetyPct, filePrefillKey]);
+      });
+    return mergeServerLedgerIntoLocal(base, snapshot?.ledgerState, snapshot?.recommendedSafetyMarginPct ?? crossProjectSafetyPct);
+  });
+
+  useEffect(() => {
+    const saved = snapshot?.id ? loadSessionLedger(snapshot.id) : null;
+    const effectiveMargin = snapshot?.recommendedSafetyMarginPct ?? crossProjectSafetyPct;
+    const base =
+      saved
+      ?? createInitialLedgerState({
+        idea: idea || snapshot?.idea || '',
+        stopLossCny: snapshot?.stopLossCny,
+        cashflow: verdict?.order.cashflow ?? null,
+        calibrationK: calibrationOverride?.k ?? null,
+        calibrationSafetyMarginPct: effectiveMargin,
+        files: sessionFiles,
+        locale,
+      });
+    setLedgerState(mergeServerLedgerIntoLocal(base, snapshot?.ledgerState, effectiveMargin));
+  }, [snapshot?.id, snapshot?.stopLossCny, snapshot?.recommendedSafetyMarginPct, serverLedgerKey, calibrationOverride?.k, crossProjectSafetyPct, filePrefillKey]);
+
+  const prevCurrencyRef = useRef<CurrencyCode>(currency);
+  useEffect(() => {
+    if (prevCurrencyRef.current === currency) return;
+    prevCurrencyRef.current = currency;
+    if (snapshot?.id && snapshot.capabilities?.rsi !== false) {
+      void saveServerLedger(snapshot.id, toServerLedgerPayload(ledgerState, currency));
+    }
+  }, [currency, snapshot?.id, snapshot?.capabilities?.rsi, ledgerState]);
 
   const handleLedgerChange = (updater: (prev: SingleLedgerState) => SingleLedgerState) => {
     setLedgerState((prev) => {
       const next = updater(prev);
       if (snapshot?.id) {
         saveSessionLedger(snapshot.id, next);
-        void saveServerLedger(snapshot.id, next as unknown as Record<string, unknown>);
+        void saveServerLedger(snapshot.id, toServerLedgerPayload(next, currency));
       }
       return next;
     });

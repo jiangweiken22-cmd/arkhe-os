@@ -443,6 +443,19 @@ test('M3.5 Remote：0.0.0.0 安全绑定校验 + 公网 origin / 反向代理头
     assert.ok(!JSON.stringify(sharedView.body).includes('50万'), '开启 maskAmounts 时必须脱敏金额');
     assert.ok(String(sharedView.body.idea).includes('[金额已脱敏]'));
 
+    // 前端默认使用的 /api/share/:token 别名同样返回 200 且内容完全一致
+    const shareAliasView = await srv.req('GET', `/api/share/${shareRes.body.token}`);
+    assert.equal(shareAliasView.status, 200);
+    assert.equal(shareAliasView.body.id, sharedView.body.id);
+
+    // 来宾可只读访问自己所在房间的 /compare，但跨工作区/主机专用接口返回 403
+    const guestCompareOwn = await srv.req('GET', `/api/m34/sessions/${sidA}/compare`, undefined, { 'x-arkhe-token': guestToken });
+    assert.equal(guestCompareOwn.status, 200, '来宾应可只读查看所在房间的多方案对比表');
+    const guestCalBlocked = await srv.req('GET', '/api/m34/calibration', undefined, { 'x-arkhe-token': guestToken });
+    assert.equal(guestCalBlocked.status, 403, '来宾不可越权读取房主跨项目校准记录');
+    const wsBCompareA = await srv.req('GET', `/api/m34/sessions/${sidA}/compare`, undefined, { 'x-arkhe-token': tokenB });
+    assert.equal(wsBCompareA.status, 403, 'Workspace B 不可越权查看 Workspace A 的多方案对比表');
+
     // 超过 1 小时后过期返回 410
     clock += 2 * 3_600_000;
     const expiredView = await srv.req('GET', `/api/shared/${shareRes.body.token}`);

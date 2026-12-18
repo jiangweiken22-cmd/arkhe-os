@@ -9,9 +9,11 @@ import type {
   DiscoveredLocalAgent,
   ForkPremise,
   GuideTurn,
+  HoldBaseline,
   HoldoutQuestion,
   HumanOpinion as SharedHumanOpinion,
   LocalAgentRadarReport,
+  MaturityStage,
   MidRunNote,
   OrcadAgentSummary,
   OrcadBotSummary,
@@ -19,9 +21,12 @@ import type {
   OrcadSessionLink,
   PersonaCard,
   PrivacyMode,
+  RoomChatMessage,
+  RoomParticipant,
   RuntimeInfo,
   SeatId,
   SeatRebuttalRecord,
+  SessionLedgerState,
   SessionMode,
   Stance,
   Verdict,
@@ -301,6 +306,13 @@ export interface ExtendedSessionSnapshot extends SessionSnapshot {
   coachNotes?: CoachNote[];
   businessTemplateId?: BusinessTemplateId;
   privacyMode?: PrivacyMode;
+  maturityStage?: MaturityStage;
+  holdBaseline?: HoldBaseline | null;
+  ledgerState?: SessionLedgerState | null;
+  recommendedSafetyMarginPct?: number | null;
+  workspaceId?: string;
+  roomParticipants?: RoomParticipant[];
+  roomMessages?: RoomChatMessage[];
   capabilities?: {
     challenge?: boolean;
     humanOpinions?: boolean;

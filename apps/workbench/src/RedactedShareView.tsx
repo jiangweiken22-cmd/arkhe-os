@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import type { ShareBriefView } from '@arkhe/shared-contracts';
 import { fetchServerRedactedShare } from './api';
 import { decodeRedactedBrief, type RedactedBriefPayload } from './redactedShare';
 import { useAppPrefs } from './i18n';
@@ -6,6 +7,38 @@ import { useAppPrefs } from './i18n';
 export interface RedactedShareViewProps {
   encodedBrief?: string;
   shareToken?: string;
+}
+
+function normalizeServerBrief(raw: ShareBriefView): RedactedBriefPayload {
+  const isEn = raw.locale === 'en-US';
+  return {
+    v: 1,
+    locale: isEn ? 'en-US' : 'zh-CN',
+    currency: isEn ? 'USD' : 'CNY',
+    hideAmounts: Boolean(raw.maskAmounts),
+    idea: raw.idea,
+    verdict: raw.verdict ?? 'watch',
+    verdictLabel: raw.verdictLabel,
+    headline: raw.summaryPoints?.[0] ?? '',
+    owner: raw.owner || (isEn ? 'TBD' : '待定'),
+    stopLossText: raw.stopLossDisplay,
+    reviewDatesText: '',
+    reasons: Array.isArray(raw.summaryPoints) ? raw.summaryPoints : [],
+    dissents: Array.isArray(raw.opponents)
+      ? raw.opponents.map((op) => ({
+          seat: op.veto ? `${op.seatName} (${isEn ? 'Hold flag' : '一票叫停'})` : op.seatName,
+          claim: op.claim,
+        }))
+      : [],
+    flips: [],
+    action48h: {
+      hypothesis: '',
+      minimalTest: raw.firstStep48h ?? '',
+      passSignal: '',
+    },
+    humanOpinions: [],
+    createdAt: raw.createdAt,
+  };
 }
 
 export function RedactedShareView({ encodedBrief, shareToken }: RedactedShareViewProps) {
@@ -31,7 +64,11 @@ export function RedactedShareView({ encodedBrief, shareToken }: RedactedShareVie
       .then((res) => {
         if (!alive) return;
         if (res && typeof res === 'object' && 'verdictLabel' in res) {
-          setPayload(res as unknown as RedactedBriefPayload);
+          if ('summaryPoints' in res || 'stopLossDisplay' in res) {
+            setPayload(normalizeServerBrief(res));
+          } else {
+            setPayload(res as unknown as RedactedBriefPayload);
+          }
         } else {
           setError(t('未找到对应的只读简报，可能已过期', 'Read-only brief not found or expired.'));
         }
@@ -114,21 +151,27 @@ export function RedactedShareView({ encodedBrief, shareToken }: RedactedShareVie
               </section>
             )}
 
-            {payload.action48h && (
+            {payload.action48h && (payload.action48h.hypothesis || payload.action48h.minimalTest || payload.action48h.passSignal) && (
               <section className="share-sec">
                 <h3>{t('48 小时最小验证', 'First 48-hour test')}</h3>
-                <p>
-                  <b>{t('要测的假设：', 'Hypothesis: ')}</b>
-                  {payload.action48h.hypothesis}
-                </p>
-                <p>
-                  <b>{t('最小测法：', 'Cheapest test: ')}</b>
-                  {payload.action48h.minimalTest}
-                </p>
-                <p>
-                  <b>{t('过关信号：', 'Pass signal: ')}</b>
-                  {payload.action48h.passSignal}
-                </p>
+                {payload.action48h.hypothesis && (
+                  <p>
+                    <b>{t('要测的假设：', 'Hypothesis: ')}</b>
+                    {payload.action48h.hypothesis}
+                  </p>
+                )}
+                {payload.action48h.minimalTest && (
+                  <p>
+                    <b>{t('最小测法：', 'Cheapest test: ')}</b>
+                    {payload.action48h.minimalTest}
+                  </p>
+                )}
+                {payload.action48h.passSignal && (
+                  <p>
+                    <b>{t('过关信号：', 'Pass signal: ')}</b>
+                    {payload.action48h.passSignal}
+                  </p>
+                )}
               </section>
             )}
 

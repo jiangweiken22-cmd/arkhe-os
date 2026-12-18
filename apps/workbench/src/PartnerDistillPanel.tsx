@@ -224,6 +224,7 @@ export function PartnerDistillPanel({
     setSurveyCopied(false);
     try {
       const link = await createPartnerSurveyLink(selectedPersona.id, {
+        hostChoices,
         teamChoices: hostChoices,
         expiresInHours: 24,
       });
@@ -325,7 +326,8 @@ export function PartnerDistillPanel({
 
   const profile = selectedPersona?.negotiationProfile;
   const sources = profile?.sources;
-  const fidelityPct = selectedPersona?.fidelityPct ?? profile?.estimatedFidelityPct;
+  const verifiedFidelityPct = profile?.verifiedFidelityPct ?? (selectedPersona?.verified ? selectedPersona.fidelityPct : null) ?? null;
+  const materialCoveragePct = profile?.materialCoveragePct ?? profile?.estimatedFidelityPct ?? selectedPersona?.fidelityPct;
   const divergenceCard = profile?.teamDivergenceCard ?? sources?.mobileSurvey.divergenceCard ?? null;
 
   return (
@@ -380,11 +382,15 @@ export function PartnerDistillPanel({
                 ))}
               </select>
             </label>
-            {fidelityPct !== undefined && (
+            {verifiedFidelityPct !== null ? (
               <span className="m33-pill is-live num">
-                {isEn ? `Match ~${fidelityPct}%` : `像本人估算 ${fidelityPct}%`}
+                {isEn ? `Verified match ${verifiedFidelityPct}%` : `实测一致率 ${verifiedFidelityPct}%`}
               </span>
-            )}
+            ) : materialCoveragePct !== undefined ? (
+              <span className="m33-pill num">
+                {isEn ? `Material coverage ${materialCoveragePct}%` : `素材完整度 ${materialCoveragePct}%`}
+              </span>
+            ) : null}
           </div>
           {selectedPersona && (
             <div className="m33-source-pills">
