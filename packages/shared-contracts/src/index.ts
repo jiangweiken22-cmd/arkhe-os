@@ -278,6 +278,7 @@ export interface BlindVoteRoundView {
   sessionId: string;
   question: string;
   durationSec: number;
+  asyncMode?: boolean;
   anonymous: boolean;
   status: 'open' | 'revealed';
   startedAt: number;
@@ -350,6 +351,7 @@ export interface TeamDivergenceCard {
   alignedCount: number;
   divergentCount: number;
   alignmentPct: number;
+  hasHostBaseline?: boolean;
   headline: string;
   items: TeamDivergenceItem[];
   generatedAt: number;
@@ -372,6 +374,7 @@ export interface PartnerMobileSurveyView {
   personaId: string;
   personaName: string;
   roleTitle?: string;
+  locale?: LocaleCode;
   status: 'pending' | 'submitted' | 'expired';
   expiresAt: number;
   questions: PartnerMobileSurveyQuestion[];
@@ -411,9 +414,16 @@ export interface PartnerNegotiationProfile {
   concessionTrigger: string;
   speakingTone: string;
   openingStyle: string;
-  /** 三源汇合状态与一致率估算（沿用 distillPersonaLocal 口径） */
+  /** 三源汇合状态与一致率口径拆分 */
   sources?: PartnerDistillSources;
+  /** 向后兼容字段：有实测时等于 verifiedFidelityPct，否则等于 materialCoveragePct */
   estimatedFidelityPct?: number;
+  /** 素材覆盖度（仅反映已提供聊天/问卷/练手素材完整度，非真一致率） */
+  materialCoveragePct?: number;
+  /** 10 题盲测 / 本人问卷实测一致率；未实测时严格为 null */
+  verifiedFidelityPct?: number | null;
+  /** 是否经真实 LLM 蒸馏提炼 */
+  distilledByLlm?: boolean;
   teamDivergenceCard?: TeamDivergenceCard | null;
 }
 
@@ -517,6 +527,7 @@ export type M33ServerEvent =
 import type { OrcadBotSummary, SeatId, Verdict } from './runtime.js';
 
 export const M34_UNCOMPUTED_LABEL = '这项还没算出来' as const;
+export const M34_UNCOMPUTED_LABEL_EN = 'Not calculated yet' as const;
 
 export const M34_COMPARE_COLUMNS = [
   '投多少钱',
@@ -524,6 +535,14 @@ export const M34_COMPARE_COLUMNS = [
   '多久回本',
   '谁反对',
   '48 小时第一步',
+] as const;
+
+export const M34_COMPARE_COLUMNS_EN = [
+  'Upfront Cost',
+  'Worst-Case Loss',
+  'Payback Time',
+  'Who Objects',
+  '48h First Step',
 ] as const;
 
 export type M34CompareStatus = 'grilling' | 'running' | 'suspended' | 'issued';
@@ -538,6 +557,7 @@ export interface M34CompareOpponent {
 export interface M34BranchCompareRow {
   sessionId: string;
   isBaseline: boolean;
+  isHoldBaseline?: boolean;
   branchLabel: string;
   premiseText: string;
   state: M34CompareStatus;
@@ -566,7 +586,7 @@ export interface M34BranchCompareRow {
 export interface M34BranchCompareTable {
   rootSessionId: string;
   currentSessionId: string;
-  columns: typeof M34_COMPARE_COLUMNS;
+  columns: readonly [string, string, string, string, string];
   rows: M34BranchCompareRow[];
   generatedAt: number;
 }
@@ -650,3 +670,81 @@ export interface M34BotDispatchRecord {
   createdAt: number;
 }
 /* ==== /M3.4 ==== */
+
+/* ==== M3.5 ==== */
+export interface WorkspaceAuthResponse {
+  workspaceId: string;
+  workspaceCode: string;
+  workspaceToken: string;
+  expiresAt: number;
+  role: 'workspace_owner';
+}
+
+export interface ShareBriefCreated {
+  id: string;
+  token: string;
+  sessionId: string;
+  shareUrl: string;
+  localShareUrl: string;
+  maskAmounts: boolean;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export interface ShareBriefView {
+  id: string;
+  sessionId: string;
+  idea: string;
+  edition: EditionMode;
+  locale: LocaleCode;
+  state: string;
+  verdict: Verdict | null;
+  verdictLabel: string;
+  maskAmounts: boolean;
+  stopLossDisplay: string;
+  owner: string;
+  summaryPoints: string[];
+  opponents: Array<{ seatName: string; veto: boolean; claim: string }>;
+  firstStep48h: string | null;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export interface CampImportCashflow {
+  optimistic?: number[];
+  base?: number[];
+  pessimistic?: number[];
+  initialInvest?: number;
+  monthlyRevenue?: number;
+  monthlyCost?: number;
+  stopLossAmount?: number;
+  currency?: 'CNY' | 'USD' | 'EUR' | 'GBP' | 'SGD';
+  fxRate?: number;
+}
+
+export interface CampImportRequest {
+  projectName: string;
+  summary: string;
+  edition?: EditionMode;
+  locale?: LocaleCode;
+  owner?: string;
+  holdBaseline?: {
+    summary: string;
+    monthlyCashCny?: number;
+    opportunityCostNote?: string;
+  };
+  cashflow?: CampImportCashflow;
+  assumptions?: string[];
+  sourceStage?: string;
+}
+
+export interface CampImportResponse {
+  sessionId: string;
+  edition: EditionMode;
+  locale: LocaleCode;
+  sessionUrl: string;
+  localSessionUrl: string;
+  businessTemplateId: string;
+  maturityStage: 'spark_0_to_01' | 'validate_01_to_1' | 'scale_1_to_10';
+}
+/* ==== /M3.5 ==== */

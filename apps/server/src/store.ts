@@ -1,4 +1,5 @@
 // SQLite 持久化（node:sqlite，无第三方依赖）。事件只追加；裁决后会话快照冻结；预测锁定后不可改。
+import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import {
   calibrateK,
@@ -10,9 +11,9 @@ import {
 import type { Orchestration } from '@arkhe/core-engine/orchestrator';
 import {
   defaultCoreSeats,
-  type AudienceDraft, type BlindVoteBallot, type BusinessTemplateId, type ChatRoomReplyRecord, type CoachNote, type CoachPreference, type DataFeedAttachment, type Edition, type ForkPremise, type GuideTurn, type HumanOpinion, type Locale,
-  type M33ServerEvent, type MidRunNote, type NegotiationRehearsal, type OrcadSessionLink, type PartnerNegotiationProfile, type PersonaCard, type PersonaSeatTier, type Prediction, type RoomChatMessage, type RoomParticipant, type RoomParticipantPermission, type SeatId, type SeatRebuttalRecord,
-  type SeatSpec, type ServerEvent, type SessionMode, type SessionSource, type SessionState, type Verdict,
+  type AudienceDraft, type BlindVoteBallot, type BusinessTemplateId, type ChatRoomReplyRecord, type CoachNote, type CoachPreference, type DataFeedAttachment, type Edition, type ForkPremise, type GuideTurn, type HoldBaseline, type HumanOpinion, type Locale,
+  type M33ServerEvent, type MaturityStage, type MidRunNote, type NegotiationRehearsal, type OrcadSessionLink, type PartnerNegotiationProfile, type PersonaCard, type PersonaSeatTier, type Prediction, type RoomChatMessage, type RoomParticipant, type RoomParticipantPermission, type SeatId, type SeatRebuttalRecord,
+  type SeatSpec, type ServerEvent, type SessionLedgerState, type SessionMode, type SessionSource, type SessionState, type Verdict,
 } from '@arkhe/shared-contracts';
 import type { StoredBlindVoteRound } from '@arkhe/core-engine';
 import type { SeatModelChoice } from '@arkhe/seat-runtime';
@@ -52,12 +53,30 @@ export interface PartnerSurveyRow {
   personaId: string;
   personaName: string;
   token: string;
+  locale?: Locale;
   teamChoices?: Record<string, 0 | 1>;
   answersJson?: string | null;
   divergenceJson?: string | null;
   createdAt: number;
   expiresAt: number;
   submittedAt: number | null;
+}
+
+export interface WorkspaceTokenRow {
+  token: string;
+  workspaceId: string;
+  workspaceCode: string;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export interface ShareBriefRow {
+  id: string;
+  token: string;
+  sessionId: string;
+  maskAmounts: boolean;
+  createdAt: number;
+  expiresAt: number;
 }
 
 export interface PromotedRsiPatchRecord extends RsiCandidatePatch {
@@ -93,8 +112,16 @@ export interface SessionRow {
   groundingBrief: GroundingBrief | null;
   /** 会话发起人身份标识（用于私密心智锦囊服务端身份过滤） */
   initiatorId: string;
-  /** 静默匹配或用户切换的 6 大生意模板 ID */
+  /** 静默匹配或用户切换的 7 大生意模板 ID */
   businessTemplateId: BusinessTemplateId | null;
+  /** M3.5 阶段深度（0->0.1 / 0.1->1 / 1->10） */
+  maturityStage: MaturityStage | null;
+  /** M3.5 「如果不做这事，守好老本行」对照基准 */
+  holdBaseline: HoldBaseline | null;
+  /** M3.5 12 小工具持久化单账本（含多币种与汇率） */
+  ledgerState: SessionLedgerState | null;
+  /** M3.5 所属隔离工作区 ID（默认 'default'） */
+  workspaceId: string;
 }
 
 export interface AudienceCalibrationEntry {
@@ -136,7 +163,9 @@ CREATE TABLE IF NOT EXISTS sessions(
   mode TEXT NOT NULL DEFAULT 'business_pitch', guide_json TEXT NOT NULL DEFAULT '[]',
   parent_id TEXT, premise_json TEXT, human_notes_json TEXT NOT NULL DEFAULT '[]',
   custom_seats INTEGER NOT NULL DEFAULT 0, grounding_json TEXT,
-  initiator_id TEXT NOT NULL DEFAULT 'initiator-local', business_template_id TEXT);
+  initiator_id TEXT NOT NULL DEFAULT 'initiator-local', business_template_id TEXT,
+  maturity_stage TEXT, hold_baseline_json TEXT, ledger_json TEXT,
+  workspace_id TEXT NOT NULL DEFAULT 'default');
 DROP TRIGGER IF EXISTS sessions_frozen;
 CREATE TRIGGER sessions_frozen BEFORE UPDATE OF edition, locale, idea, stop_loss, owner, answers, state, orch, seat_models, source, seats, audience, custom_seats ON sessions WHEN OLD.state = 'issued'
   BEGIN SELECT RAISE(ABORT, 'session issued: snapshot frozen'); END;
@@ -198,11 +227,21 @@ CREATE TABLE IF NOT EXISTS session_data_feeds(
   id TEXT PRIMARY KEY, session_id TEXT NOT NULL, data_json TEXT NOT NULL, uploaded_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS partner_surveys(
   id TEXT PRIMARY KEY, persona_id TEXT NOT NULL, persona_name TEXT NOT NULL, token TEXT UNIQUE NOT NULL,
+  locale TEXT NOT NULL DEFAULT 'zh-CN',
   team_choices_json TEXT, answers_json TEXT, divergence_json TEXT,
   created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, submitted_at INTEGER);
 CREATE TABLE IF NOT EXISTS negotiation_rehearsals(
   id TEXT PRIMARY KEY, session_id TEXT, persona_id TEXT NOT NULL, data_json TEXT NOT NULL,
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS workspaces(
+  id TEXT PRIMARY KEY, code TEXT UNIQUE NOT NULL, passcode_hash TEXT NOT NULL, salt TEXT NOT NULL,
+  created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS workspace_tokens(
+  token TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, workspace_code TEXT NOT NULL,
+  created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS share_briefs(
+  id TEXT PRIMARY KEY, token TEXT UNIQUE NOT NULL, session_id TEXT NOT NULL,
+  mask_amounts INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
 `;
 
 export class Store {
@@ -226,6 +265,11 @@ export class Store {
     try { this.db.exec('ALTER TABLE sessions ADD COLUMN grounding_json TEXT'); } catch {}
     try { this.db.exec("ALTER TABLE sessions ADD COLUMN initiator_id TEXT NOT NULL DEFAULT 'initiator-local'"); } catch {}
     try { this.db.exec('ALTER TABLE sessions ADD COLUMN business_template_id TEXT'); } catch {}
+    try { this.db.exec('ALTER TABLE sessions ADD COLUMN maturity_stage TEXT'); } catch {}
+    try { this.db.exec('ALTER TABLE sessions ADD COLUMN hold_baseline_json TEXT'); } catch {}
+    try { this.db.exec('ALTER TABLE sessions ADD COLUMN ledger_json TEXT'); } catch {}
+    try { this.db.exec("ALTER TABLE sessions ADD COLUMN workspace_id TEXT NOT NULL DEFAULT 'default'"); } catch {}
+    try { this.db.exec("ALTER TABLE partner_surveys ADD COLUMN locale TEXT NOT NULL DEFAULT 'zh-CN'"); } catch {}
     try { this.db.exec("ALTER TABLE audience_calibration ADD COLUMN history TEXT NOT NULL DEFAULT '[]'"); } catch {}
     try { this.db.exec("ALTER TABLE personas ADD COLUMN option_swap_json TEXT NOT NULL DEFAULT '{}'"); } catch {}
     try { this.db.exec('ALTER TABLE personas ADD COLUMN verification_meta_json TEXT'); } catch {}
@@ -238,7 +282,7 @@ export class Store {
   }
 
   create(
-    r: Omit<SessionRow, 'answers' | 'orch' | 'source' | 'seats' | 'audience' | 'humanOpinions' | 'mode' | 'guide' | 'parentId' | 'premise' | 'humanNotes' | 'customSeats' | 'groundingBrief' | 'initiatorId' | 'businessTemplateId'> & {
+    r: Omit<SessionRow, 'answers' | 'orch' | 'source' | 'seats' | 'audience' | 'humanOpinions' | 'mode' | 'guide' | 'parentId' | 'premise' | 'humanNotes' | 'customSeats' | 'groundingBrief' | 'initiatorId' | 'businessTemplateId' | 'maturityStage' | 'holdBaseline' | 'ledgerState' | 'workspaceId'> & {
       source?: SessionSource;
       seats?: SeatSpec[];
       audience?: AudienceDraft | null;
@@ -252,12 +296,16 @@ export class Store {
       groundingBrief?: GroundingBrief | null;
       initiatorId?: string;
       businessTemplateId?: BusinessTemplateId | null;
+      maturityStage?: MaturityStage | null;
+      holdBaseline?: HoldBaseline | null;
+      ledgerState?: SessionLedgerState | null;
+      workspaceId?: string;
     },
     updatedAt = Date.now(),
   ) {
     const seats = r.seats?.length ? r.seats : defaultCoreSeats(r.locale, r.edition);
     this.db.prepare(
-      'INSERT INTO sessions(id, edition, locale, idea, stop_loss, owner, answers, seat_models, updated_at, source, seats, audience, mode, guide_json, parent_id, premise_json, human_notes_json, custom_seats, grounding_json, initiator_id, business_template_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO sessions(id, edition, locale, idea, stop_loss, owner, answers, seat_models, updated_at, source, seats, audience, mode, guide_json, parent_id, premise_json, human_notes_json, custom_seats, grounding_json, initiator_id, business_template_id, maturity_stage, hold_baseline_json, ledger_json, workspace_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
     ).run(
       r.id, r.edition, r.locale, r.idea, r.stopLossCny, r.owner,
       JSON.stringify(r.answers ?? []),
@@ -275,6 +323,10 @@ export class Store {
       r.groundingBrief ? JSON.stringify(r.groundingBrief) : null,
       r.initiatorId?.trim() || 'initiator-local',
       r.businessTemplateId ?? null,
+      r.maturityStage ?? null,
+      r.holdBaseline ? JSON.stringify(r.holdBaseline) : null,
+      r.ledgerState ? JSON.stringify(r.ledgerState) : null,
+      r.workspaceId?.trim() || 'default',
     );
   }
 
@@ -283,8 +335,10 @@ export class Store {
     return Number(row?.count ?? 0);
   }
 
-  list(): SessionSummary[] {
-    const rows = this.db.prepare('SELECT id, idea, state, updated_at, orch, source, mode, parent_id, premise_json FROM sessions ORDER BY updated_at DESC, rowid DESC').all() as {
+  list(workspaceId?: string): SessionSummary[] {
+    const rows = (workspaceId
+      ? this.db.prepare('SELECT id, idea, state, updated_at, orch, source, mode, parent_id, premise_json FROM sessions WHERE workspace_id = ? ORDER BY updated_at DESC, rowid DESC').all(workspaceId)
+      : this.db.prepare('SELECT id, idea, state, updated_at, orch, source, mode, parent_id, premise_json FROM sessions ORDER BY updated_at DESC, rowid DESC').all()) as {
       id: string; idea: string; state: SessionState; updated_at: number; orch: string | null; source: SessionSource;
       mode?: SessionMode; parent_id?: string | null; premise_json?: string | null;
     }[];
@@ -342,6 +396,14 @@ export class Store {
     if (r.grounding_json) {
       try { groundingBrief = JSON.parse(r.grounding_json) as GroundingBrief; } catch {}
     }
+    let holdBaseline: HoldBaseline | null = null;
+    if (r.hold_baseline_json) {
+      try { holdBaseline = JSON.parse(r.hold_baseline_json) as HoldBaseline; } catch {}
+    }
+    let ledgerState: SessionLedgerState | null = null;
+    if (r.ledger_json) {
+      try { ledgerState = JSON.parse(r.ledger_json) as SessionLedgerState; } catch {}
+    }
     return {
       id: r.id, edition: r.edition, locale: r.locale, idea: r.idea, stopLossCny: r.stop_loss, owner: r.owner,
       answers: JSON.parse(r.answers), orch: r.orch ? JSON.parse(r.orch) : null, seatModels: JSON.parse(r.seat_models),
@@ -358,6 +420,10 @@ export class Store {
       groundingBrief,
       initiatorId: typeof r.initiator_id === 'string' && r.initiator_id.trim() ? r.initiator_id.trim() : 'initiator-local',
       businessTemplateId: typeof r.business_template_id === 'string' && r.business_template_id ? (r.business_template_id as BusinessTemplateId) : null,
+      maturityStage: r.maturity_stage === 'spark_0_to_01' || r.maturity_stage === 'validate_01_to_1' || r.maturity_stage === 'scale_1_to_10' ? r.maturity_stage : null,
+      holdBaseline,
+      ledgerState,
+      workspaceId: typeof r.workspace_id === 'string' && r.workspace_id.trim() ? r.workspace_id.trim() : 'default',
     };
   }
 
@@ -1094,9 +1160,9 @@ export class Store {
 
   createPartnerSurvey(s: PartnerSurveyRow): PartnerSurveyRow {
     this.db.prepare(
-      'INSERT INTO partner_surveys(id, persona_id, persona_name, token, team_choices_json, answers_json, divergence_json, created_at, expires_at, submitted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO partner_surveys(id, persona_id, persona_name, token, locale, team_choices_json, answers_json, divergence_json, created_at, expires_at, submitted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
     ).run(
-      s.id, s.personaId, s.personaName, s.token,
+      s.id, s.personaId, s.personaName, s.token, s.locale ?? 'zh-CN',
       s.teamChoices ? JSON.stringify(s.teamChoices) : null,
       s.answersJson ?? null, s.divergenceJson ?? null,
       s.createdAt, s.expiresAt, s.submittedAt,
@@ -1111,11 +1177,13 @@ export class Store {
     if (r.team_choices_json) {
       try { teamChoices = JSON.parse(r.team_choices_json) as Record<string, 0 | 1>; } catch {}
     }
+    const locale: Locale = r.locale === 'en-US' || r.locale === 'zh-TW' ? r.locale : 'zh-CN';
     return {
       id: r.id,
       personaId: r.persona_id,
       personaName: r.persona_name,
       token: r.token,
+      locale,
       ...(teamChoices ? { teamChoices } : {}),
       answersJson: r.answers_json ?? null,
       divergenceJson: r.divergence_json ?? null,
@@ -1161,5 +1229,106 @@ export class Store {
       'SELECT data_json FROM negotiation_rehearsals ORDER BY updated_at DESC, rowid DESC LIMIT 50',
     ).all() as { data_json: string }[];
     return rows.map((r) => JSON.parse(r.data_json) as NegotiationRehearsal);
+  }
+
+  /* ---------- M3.5 单账本持久化 / holdBaseline / 多工作区隔离 / 只读脱敏简报分享 ---------- */
+
+  saveLedgerState(sessionId: string, ledger: SessionLedgerState, updatedAt = Date.now()): SessionLedgerState {
+    const next: SessionLedgerState = { ...ledger, updatedAt };
+    this.db.prepare('UPDATE sessions SET ledger_json = ?, updated_at = ? WHERE id = ?')
+      .run(JSON.stringify(next), updatedAt, sessionId);
+    return next;
+  }
+
+  saveHoldBaselineAndStage(
+    sessionId: string,
+    patch: { holdBaseline?: HoldBaseline | null; maturityStage?: MaturityStage | null },
+    updatedAt = Date.now(),
+  ): void {
+    const cur = this.get(sessionId);
+    if (!cur) return;
+    const nextHb = patch.holdBaseline !== undefined ? patch.holdBaseline : cur.holdBaseline;
+    const nextStage = patch.maturityStage !== undefined ? patch.maturityStage : cur.maturityStage;
+    this.db.prepare('UPDATE sessions SET hold_baseline_json = ?, maturity_stage = ?, updated_at = ? WHERE id = ?')
+      .run(nextHb ? JSON.stringify(nextHb) : null, nextStage ?? null, updatedAt, sessionId);
+  }
+
+  authenticateWorkspace(
+    workspaceCodeRaw: string,
+    passcode: string,
+    nowMs = Date.now(),
+    ttlMs = 7 * 86_400_000,
+  ): { ok: true; tokenRow: WorkspaceTokenRow } | { ok: false; reason: string } {
+    const code = workspaceCodeRaw.trim().toLowerCase();
+    if (!/^[a-z0-9][a-z0-9_-]{1,39}$/.test(code)) {
+      return { ok: false, reason: 'workspaceCode must be 2-40 chars of letters, digits, - or _' };
+    }
+    if (passcode.trim().length < 6) {
+      return { ok: false, reason: 'passcode must be at least 6 characters' };
+    }
+    const existing = this.db.prepare('SELECT id, code, passcode_hash, salt FROM workspaces WHERE code = ?')
+      .get(code) as { id: string; code: string; passcode_hash: string; salt: string } | undefined;
+
+    let workspaceId: string;
+    if (existing) {
+      const derived = scryptSync(passcode, existing.salt, 32);
+      const expected = Buffer.from(existing.passcode_hash, 'hex');
+      if (derived.length !== expected.length || !timingSafeEqual(derived, expected)) {
+        return { ok: false, reason: 'invalid workspace passcode' };
+      }
+      workspaceId = existing.id;
+    } else {
+      workspaceId = `ws-${randomUUID().slice(0, 12)}`;
+      const salt = randomBytes(16).toString('hex');
+      const hash = scryptSync(passcode, salt, 32).toString('hex');
+      this.db.prepare('INSERT INTO workspaces(id, code, passcode_hash, salt, created_at) VALUES (?, ?, ?, ?, ?)')
+        .run(workspaceId, code, hash, salt, nowMs);
+    }
+
+    const token = `arkhe-ws-${randomUUID()}-${randomBytes(12).toString('hex')}`;
+    const tokenRow: WorkspaceTokenRow = {
+      token,
+      workspaceId,
+      workspaceCode: code,
+      createdAt: nowMs,
+      expiresAt: nowMs + ttlMs,
+    };
+    this.db.prepare(
+      'INSERT INTO workspace_tokens(token, workspace_id, workspace_code, created_at, expires_at) VALUES (?, ?, ?, ?, ?)',
+    ).run(tokenRow.token, tokenRow.workspaceId, tokenRow.workspaceCode, tokenRow.createdAt, tokenRow.expiresAt);
+    return { ok: true, tokenRow };
+  }
+
+  getWorkspaceByToken(token: string, nowMs = Date.now()): WorkspaceTokenRow | undefined {
+    const r = this.db.prepare('SELECT * FROM workspace_tokens WHERE token = ? AND expires_at > ?')
+      .get(token, nowMs) as Record<string, any> | undefined;
+    if (!r) return undefined;
+    return {
+      token: String(r.token),
+      workspaceId: String(r.workspace_id),
+      workspaceCode: String(r.workspace_code),
+      createdAt: Number(r.created_at),
+      expiresAt: Number(r.expires_at),
+    };
+  }
+
+  createShareBrief(row: ShareBriefRow): ShareBriefRow {
+    this.db.prepare(
+      'INSERT INTO share_briefs(id, token, session_id, mask_amounts, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)',
+    ).run(row.id, row.token, row.sessionId, row.maskAmounts ? 1 : 0, row.createdAt, row.expiresAt);
+    return row;
+  }
+
+  getShareBriefByToken(token: string): ShareBriefRow | undefined {
+    const r = this.db.prepare('SELECT * FROM share_briefs WHERE token = ?').get(token) as Record<string, any> | undefined;
+    if (!r) return undefined;
+    return {
+      id: String(r.id),
+      token: String(r.token),
+      sessionId: String(r.session_id),
+      maskAmounts: Boolean(r.mask_amounts),
+      createdAt: Number(r.created_at),
+      expiresAt: Number(r.expires_at),
+    };
   }
 }

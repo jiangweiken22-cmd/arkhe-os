@@ -1,0 +1,21 @@
+# Replace arkhe.example.com with your actual domain pointing to this server.
+# Caddy automatically provisions and renews Let's Encrypt HTTPS certificates.
+
+arkhe.example.com {
+	encode gzip zstd
+
+	# Preserve client scheme/host so ArkheOS generates valid HTTPS invite/survey/share links
+	reverse_proxy arkhe-server:8787 {
+		header_up Host {host}
+		header_up X-Forwarded-Proto {scheme}
+		header_up X-Forwarded-Host {host}
+		# Disable buffering for real-time SSE streams (/api/sessions/:id/events)
+		flush_interval -1
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+	}
+}

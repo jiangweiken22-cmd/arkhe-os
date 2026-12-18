@@ -152,3 +152,62 @@ test('M3.2 OllamaChannel + 一键纯本机断网绝密模式：阻断一切云�
   assert.equal(rawConfidential.channel, 'ollama');
   assert.equal(dsh.calls, 0);
 });
+
+test('M3.5 修复豆包通道误标与 recommendedSeatBindings 真实可用通道映射', async () => {
+  const { resolveChannelIdForAnyModel } = await import('./index.js');
+
+  const fakeOrcadReachable: OrcadRuntimeStatus = {
+    reachable: true,
+    state: 'ready',
+    runtimeId: 'rt-doubao',
+    appVersion: '1.4.301',
+    agents: [],
+    bots: [],
+    mcpServers: [],
+    arkheMcpRegistered: true,
+    activeWorkersCount: 0,
+    channels: [],
+    checkedAt: 2000,
+  };
+
+  const report = await scanLocalAgentEcosystem({
+    orcadStatus: fakeOrcadReachable,
+    claudeAgentsDir: '/nonexistent-dir-m35-test',
+    fetchImpl: (async () => new Response('{}', { status: 404 })) as typeof fetch,
+    probeBinary: async (bin) => bin === 'claude' || bin === 'mmx',
+    pathExists: (p) => p.includes('Doubao.app') || p.includes('MiniMax Code.app'),
+    now: () => 2000,
+  });
+
+  const doubaoAgent = report.agents.find((a) => a.id === 'doubao:local');
+  assert.ok(doubaoAgent, '检测到 Doubao.app 时应录入 doubao:local');
+  assert.equal(doubaoAgent.channelId, 'orcad', '豆包绝不能误标为 minimax-api，应映射到 orcad');
+  assert.equal(doubaoAgent.available, true, 'orcad 在线时 doubao:local 才标记为可用');
+
+  const minimaxAgent = report.agents.find((a) => a.id === 'minimax:m4');
+  assert.ok(minimaxAgent);
+  assert.equal(minimaxAgent.channelId, 'minimax-api');
+
+  // orcad 不可达时 doubao:local 应诚实标记为 available: false，不进入推荐配席
+  const reportNoOrcad = await scanLocalAgentEcosystem({
+    orcadStatus: { ...fakeOrcadReachable, reachable: false, state: 'offline' },
+    claudeAgentsDir: '/nonexistent-dir-m35-test',
+    fetchImpl: (async () => new Response('{}', { status: 404 })) as typeof fetch,
+    probeBinary: async (bin) => bin === 'claude',
+    pathExists: (p) => p.includes('Doubao.app'),
+    now: () => 2001,
+  });
+  const doubaoOffline = reportNoOrcad.agents.find((a) => a.id === 'doubao:local');
+  assert.equal(doubaoOffline?.available, false);
+
+  // recommendedSeatBindings 每项均带有真实可用 channelId
+  for (const [role, rec] of Object.entries(report.recommendedSeatBindings)) {
+    assert.ok(rec.channelId && rec.channelId.length > 0, `${role} 必须输出真实 channelId`);
+    assert.ok(rec.primaryModel && rec.primaryModel.length > 0);
+  }
+
+  // resolveChannelIdForAnyModel：doubao 绝不路由到 minimax-api
+  assert.equal(resolveChannelIdForAnyModel('doubao/local', new Set<ChannelId>(['minimax-api', 'orcad', 'dsh'])), 'orcad');
+  assert.equal(resolveChannelIdForAnyModel('doubao/seed', new Set<ChannelId>(['minimax-api', 'dsh'])), 'dsh');
+  assert.equal(resolveChannelIdForAnyModel('minimax/MiniMax-M2.5', new Set<ChannelId>(['minimax-api', 'orcad'])), 'minimax-api');
+});

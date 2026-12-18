@@ -161,31 +161,55 @@ export function buildChatMentionCall(input: {
   unredact: (s: string) => string;
 } {
   const { row, seatId, message, newEvidence, author, prior } = input;
+  const isEn = row.locale === 'en-US';
   const seatSpec = row.seats.find((s) => s.id === seatId);
   const baseSystem = systemPrompt(seatId, row.locale, row.edition, seatSpec)
-    + '\n【群聊点名发言纪律】你正在源策多专家群聊中被用户直接 @点名 发言。请以本席位专业视角回应，绝不阿谀奉承；若此前已给出 oppose 或 veto，在用户未提供可核验的新数字/合同/实测证据前，严禁软化立场或撤销否决。只输出一个合法 JSON 对象，包含字段：stance（support/oppose/conditional）、claim、evidence（字符串数组）、flipCondition、confidence（0-1）；若仍有否决权生效须保留 veto。';
+    + (isEn
+      ? '\n[Direct Group Mention Discipline] You were @mentioned directly in the ArkheOS group discussion. Respond in plain everyday English from your role without flattering the user. If you previously opposed or issued a veto, never soften your stance or lift the veto unless verifiable new numbers, contracts, or real test proof are shown. Output ONLY a valid JSON object: {stance, claim, evidence, flipCondition, confidence, veto?}.'
+      : '\n【群聊点名发言纪律】你正在源策多专家群聊中被用户直接 @点名 发言。请以本席位专业视角回应，绝不阿谀奉承；若此前已给出 oppose 或 veto，在用户未提供可核验的新数字/合同/实测证据前，严禁软化立场或撤销否决。只输出一个合法 JSON 对象，包含字段：stance（support/oppose/conditional）、claim、evidence（字符串数组）、flipCondition、confidence（0-1）；若仍有否决权生效须保留 veto。');
 
   const latestGuide = row.guide.at(-1);
-  const rawLines = [
-    '【群聊点名发言】',
-    `当前会话议题：${row.idea}`,
-    `会话阶段：${row.orch?.state ?? 'grilling'}`,
-    ...(latestGuide?.diagnosis ? [`总管最新诊断：${latestGuide.diagnosis}`] : []),
-    ...(prior
-      ? [
-          '【你此前的正式发言】',
-          `原立场：${prior.stance}`,
-          `原否决权：${prior.veto ? `是（规则：${prior.veto.ruleIds.join('、')}；原因：${prior.veto.reason}）` : '否'}`,
-          `原结论：${prior.claim}`,
-          `原证据：${prior.evidence.join('；')}`,
-          `原改判条件：${prior.flipCondition}`,
-        ]
-      : ['【你此前的正式发言】暂无历史裁决发言，请基于议题与用户提问直接给出本席位独立判断。']),
-    `提问者：${author}`,
-    '【用户本条发言】',
-    message,
-    ...(newEvidence ? ['【新增事实证据】', newEvidence] : []),
-  ];
+  const rawLines = isEn
+    ? [
+        '[Direct Group Mention]',
+        `Decision topic: ${row.idea}`,
+        `Session stage: ${row.orch?.state ?? 'grilling'}`,
+        ...(latestGuide?.diagnosis ? [`Chief of Staff note: ${latestGuide.diagnosis}`] : []),
+        ...(prior
+          ? [
+              '[Your prior statement]',
+              `Prior stance: ${prior.stance}`,
+              `Prior veto: ${prior.veto ? `Yes (rules: ${prior.veto.ruleIds.join(', ')}; reason: ${prior.veto.reason})` : 'No'}`,
+              `Prior claim: ${prior.claim}`,
+              `Prior evidence: ${prior.evidence.join('; ')}`,
+              `Prior flip condition: ${prior.flipCondition}`,
+            ]
+          : ['[Your prior statement] None yet—give your independent plain-spoken call based on the topic and question.']),
+        `Asked by: ${author}`,
+        '[User message]',
+        message,
+        ...(newEvidence ? ['[New factual evidence]', newEvidence] : []),
+      ]
+    : [
+        '【群聊点名发言】',
+        `当前会话议题：${row.idea}`,
+        `会话阶段：${row.orch?.state ?? 'grilling'}`,
+        ...(latestGuide?.diagnosis ? [`总管最新诊断：${latestGuide.diagnosis}`] : []),
+        ...(prior
+          ? [
+              '【你此前的正式发言】',
+              `原立场：${prior.stance}`,
+              `原否决权：${prior.veto ? `是（规则：${prior.veto.ruleIds.join('、')}；原因：${prior.veto.reason}）` : '否'}`,
+              `原结论：${prior.claim}`,
+              `原证据：${prior.evidence.join('；')}`,
+              `原改判条件：${prior.flipCondition}`,
+            ]
+          : ['【你此前的正式发言】暂无历史裁决发言，请基于议题与用户提问直接给出本席位独立判断。']),
+        `提问者：${author}`,
+        '【用户本条发言】',
+        message,
+        ...(newEvidence ? ['【新增事实证据】', newEvidence] : []),
+      ];
 
   const redacted = redact(rawLines.join('\n'));
   return {

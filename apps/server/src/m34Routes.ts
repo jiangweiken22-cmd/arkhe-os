@@ -15,6 +15,7 @@ import {
   type OrcadRuntimeClient,
 } from '@arkhe/seat-runtime';
 import type {
+  Locale,
   M34BotDispatchPreview,
   M34BotDispatchRecord,
   Prediction,
@@ -327,6 +328,8 @@ function collectBranchFamily(store: Store, sessionId: string): {
       utterances: row.orch?.utterances ?? [],
       order: row.orch?.order ?? null,
       audit: row.orch?.audit ?? null,
+      holdBaseline: row.holdBaseline ?? row.guide.at(-1)?.holdBaseline ?? null,
+      ledgerState: row.ledgerState ?? null,
       updatedAt: updatedAtOf.get(id) ?? 0,
     });
   }
@@ -334,7 +337,7 @@ function collectBranchFamily(store: Store, sessionId: string): {
   return { rootSessionId: rootId, sessions };
 }
 
-function queryCrossProjectCalibration(store: Store, nowMs: number) {
+export function queryCrossProjectCalibration(store: Store, nowMs: number, locale: Locale = 'zh-CN') {
   const rows = store.db.prepare(
     `SELECT p.id, p.session_id, p.seat, p.statement, p.prob, p.locked_at, p.due_at, p.outcome, p.resolved_at,
             COALESCE(s.idea, '') AS session_idea
@@ -356,7 +359,7 @@ function queryCrossProjectCalibration(store: Store, nowMs: number) {
     ...(p.resolved_at !== null && p.resolved_at !== undefined ? { resolvedAt: Number(p.resolved_at) } : {}),
   }));
 
-  return computeCrossProjectCalibration({ predictions, now: nowMs });
+  return computeCrossProjectCalibration({ predictions, now: nowMs, locale });
 }
 
 function listDispatches(store: Store, sessionId: string): M34BotDispatchRecord[] {
@@ -392,10 +395,13 @@ export async function handleM34Routes(ctx: M34RouteContext): Promise<boolean> {
       return true;
     }
     const { rootSessionId, sessions } = collectBranchFamily(store, sid);
+    const reqLocale = url.searchParams.get('locale');
+    const locale: Locale = reqLocale === 'en-US' || reqLocale === 'zh-TW' || reqLocale === 'zh-CN' ? reqLocale : row.locale;
     const table = buildFiveColumnCompareTable({
       rootSessionId,
       currentSessionId: sid,
       sessions,
+      locale,
       now: now(),
     });
     json(200, table);
@@ -404,7 +410,9 @@ export async function handleM34Routes(ctx: M34RouteContext): Promise<boolean> {
 
   // 2) 跨项目历史预测准头校准
   if (req.method === 'GET' && pathname === '/api/m34/calibration') {
-    json(200, queryCrossProjectCalibration(store, now()));
+    const reqLocale = url.searchParams.get('locale');
+    const locale: Locale = reqLocale === 'en-US' || reqLocale === 'zh-TW' ? reqLocale : 'zh-CN';
+    json(200, queryCrossProjectCalibration(store, now(), locale));
     return true;
   }
 

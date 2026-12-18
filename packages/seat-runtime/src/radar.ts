@@ -159,40 +159,56 @@ function buildRecommendedSeatBindings(
   agents: readonly DiscoveredLocalAgent[],
   offlineConfidentialMode: boolean,
   activeOfflineModel: string | null,
-): Record<string, { primaryModel: string; fallbackModel: string; reason: string }> {
-  const pool = offlineConfidentialMode ? agents.filter((a) => a.isOfflineLocal) : agents;
-  const pick = (specialty: LocalAgentSpecialty, fallback: string): string => {
-    if (offlineConfidentialMode && activeOfflineModel) return activeOfflineModel;
-    return pool.find((a) => a.specialty === specialty)?.modelId ?? pool[0]?.modelId ?? fallback;
+): Record<string, { primaryModel: string; fallbackModel: string; channelId?: ChannelId; reason: string }> {
+  const usable = agents.filter((a) => a.available);
+  const pool = offlineConfidentialMode ? usable.filter((a) => a.isOfflineLocal) : usable;
+  const pickAgent = (specialty: LocalAgentSpecialty, fallbackModelId: string, fallbackChannel: ChannelId): { modelId: string; channelId: ChannelId } => {
+    if (offlineConfidentialMode && activeOfflineModel) {
+      return { modelId: activeOfflineModel, channelId: 'ollama' };
+    }
+    const found = pool.find((a) => a.specialty === specialty) ?? pool[0];
+    if (found) return { modelId: found.modelId, channelId: found.channelId };
+    return { modelId: fallbackModelId, channelId: fallbackChannel };
   };
   const fallbackModel = offlineConfidentialMode
     ? (activeOfflineModel ?? pool[0]?.modelId ?? 'ollama/qwen3:8b')
     : (pool.find((a) => a.specialty === 'high_concurrency')?.modelId ?? 'deepseek-account/deepseek-flash');
 
+  const costPick = pickAgent('math_finance', 'claude-opus-5-5', 'claude-cli');
+  const stewardPick = pickAgent('strategy_deep', 'gemini-carbon-max', 'gemini-web');
+  const ctoPick = pickAgent('coding_execution', 'gemini-4-neon', 'orcad');
+  const coachPick = pickAgent('mind_coach', 'claude-opus-5-5', 'claude-cli');
+  const audPick = pickAgent('high_concurrency', 'deepseek-account/deepseek-flash', 'dsh');
+
   return {
     cost_analyst: {
-      primaryModel: pick('math_finance', 'claude-opus-5-5'),
+      primaryModel: costPick.modelId,
       fallbackModel,
+      channelId: costPick.channelId,
       reason: '算账和现金流测算优先交给推理更稳的帮手',
     },
     steward: {
-      primaryModel: pick('strategy_deep', 'gemini-carbon-max'),
+      primaryModel: stewardPick.modelId,
       fallbackModel,
+      channelId: stewardPick.channelId,
       reason: '汇总分歧和收口判断交给统筹力强的帮手',
     },
     cto: {
-      primaryModel: pick('coding_execution', 'gemini-4-neon'),
+      primaryModel: ctoPick.modelId,
       fallbackModel,
+      channelId: ctoPick.channelId,
       reason: '看技术方案和交付工期交给工程强的帮手',
     },
     coach: {
-      primaryModel: pick('mind_coach', 'claude-opus-5-5'),
+      primaryModel: coachPick.modelId,
       fallbackModel,
+      channelId: coachPick.channelId,
       reason: '私密定心锦囊交给分寸感和表达更稳的帮手',
     },
     audience: {
-      primaryModel: pick('high_concurrency', 'deepseek-account/deepseek-flash'),
+      primaryModel: audPick.modelId,
       fallbackModel,
+      channelId: audPick.channelId,
       reason: '多人测价和快速访谈交给高并发快帮手',
     },
   };
@@ -380,17 +396,20 @@ export async function scanLocalAgentEcosystem(opts: LocalRadarScanOptions = {}):
     });
   }
   if (hasDoubao) {
+    const orcadReachable = Boolean(opts.orcadStatus?.reachable);
     push({
       id: 'doubao:local',
       name: '豆包本地帮手',
       modelId: 'doubao/local',
-      channelId: 'minimax-api',
+      channelId: 'orcad',
       source: 'doubao_minimax',
-      summary: '高情商沟通、内容与多模态辅助',
+      summary: orcadReachable
+        ? '高情商沟通、内容与多模态辅助（经本机 Orca 桥接）'
+        : '已检测到本机豆包桌面端（需连接本机 Orca 桥接后调用）',
       specialty: 'mind_coach',
       recommendedSeats: ['steward', 'hrd'],
       isOfflineLocal: false,
-      available: true,
+      available: orcadReachable,
     });
   }
 
@@ -459,9 +478,14 @@ export function resolveChannelIdForAnyModel(
   if (lower.startsWith('deepseek') || lower.startsWith('dsh/') || lower.includes('/deepseek')) {
     return registeredChannels.has('dsh') ? 'dsh' : undefined;
   }
-  if (lower.startsWith('minimax') || lower.startsWith('doubao')) {
+  if (lower.startsWith('minimax')) {
     if (registeredChannels.has('minimax-api')) return 'minimax-api';
     if (registeredChannels.has('orcad')) return 'orcad';
+    return undefined;
+  }
+  if (lower.startsWith('doubao')) {
+    if (registeredChannels.has('orcad')) return 'orcad';
+    if (registeredChannels.has('dsh')) return 'dsh';
     return undefined;
   }
   if (lower.startsWith('gemini-4-neon')) {

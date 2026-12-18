@@ -235,8 +235,10 @@ test('M3.3 合伙人分身三源蒸馏（聊天记录 + 3 分钟手机二选一�
   assert.equal(distilled.negotiationProfile.sources?.chatHistory.imported, true);
   assert.equal(distilled.negotiationProfile.sources?.chatHistory.messageCount, 2);
   assert.ok(!JSON.stringify(distilled.card).includes('13811112222'), '蒸馏卡必须隐去聊天记录中的手机号');
-  const baseFidelity = distilled.negotiationProfile.estimatedFidelityPct!;
-  assert.ok(baseFidelity >= 72 && baseFidelity <= 92);
+  const baseCoverage = distilled.negotiationProfile.materialCoveragePct!;
+  assert.ok(baseCoverage >= 15 && baseCoverage <= 60, '未做 10 题盲测前素材覆盖度应诚实反映样本量，不虚标 92%');
+  assert.equal(distilled.negotiationProfile.verifiedFidelityPct, null, '未通过盲测/本人核验前 verifiedFidelityPct 必须为 null');
+  assert.equal(distilled.negotiationProfile.estimatedFidelityPct, baseCoverage);
 
   // 源 2：3 分钟手机二选一问卷 + 团队分歧对照卡融合回同一分身
   const surveyAnswers = PARTNER_MOBILE_SURVEY_QUESTIONS.map((q, idx) => ({
@@ -255,10 +257,10 @@ test('M3.3 合伙人分身三源蒸馏（聊天记录 + 3 分钟手机二选一�
   assert.equal(merged.divergenceCard.divergentCount, 2);
   assert.equal(merged.divergenceCard.alignmentPct, 67);
   assert.equal(merged.negotiationProfile.sources?.mobileSurvey.completed, true);
-  assert.ok(merged.estimatedFidelityPct >= baseFidelity, '补齐手机问卷后一致率估算应提升');
+  assert.ok(merged.estimatedFidelityPct > baseCoverage, '补齐手机问卷后素材覆盖度应诚实提升');
   assert.equal(
     estimatePartnerFidelityPct({ quoteCount: 4, mobileSurveyCount: 6, rehearsalRounds: 2 }),
-    Math.min(96, 68 + 16 + 6 + 3),
+    Math.min(100, 20 + 25 + 6),
   );
 
   // 源 3：1v1 谈判练手 + 倒带换话术重来 + 上桌备忘卡

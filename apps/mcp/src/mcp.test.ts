@@ -138,7 +138,10 @@ test('MCP stdio：工具说明防宿主代答 + start_decision → 5 次 answer 
     await ctoHit;
     const progressText = getText(await h.client.callTool({ name: 'get_result', arguments: { id } }));
     assert.match(progressText, /推演中：/);
-    assert.match(progressText, /\/9 位/);
+    const countMatch = /(\d+)\/(\d+) 位/.exec(progressText);
+    assert.ok(countMatch, `期望进度含 N/M 位，实际：${progressText}`);
+    assert.ok(Number(countMatch[1]) <= Number(countMatch[2]), '已完成席位数不得大于总席位数');
+    assert.ok(Number(countMatch[2]) >= 9);
     assert.match(progressText, new RegExp(`${h.baseUrl}/#s=${id}`));
     assert.ok(!progressText.includes('# 源策裁决卡'));
 

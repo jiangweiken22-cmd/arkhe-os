@@ -22,11 +22,41 @@ export interface GuideQuestion {
   quickOptions: string[];
 }
 
+export type MaturityStage = 'spark_0_to_01' | 'validate_01_to_1' | 'scale_1_to_10';
+export type CurrencyCode = 'CNY' | 'USD' | 'EUR' | 'GBP' | 'SGD';
+
+export interface HoldBaseline {
+  summary: string;
+  monthlyCashCny?: number | null;
+  opportunityCostNote?: string;
+}
+
+export interface SessionLedgerState {
+  currency: CurrencyCode;
+  fxRate: number;
+  initialInvest?: number | null;
+  monthlyRevenue?: number | null;
+  monthlyCost?: number | null;
+  grossMarginPct?: number | null;
+  unitPrice?: number | null;
+  unitCost?: number | null;
+  cac?: number | null;
+  paybackMonths?: number | null;
+  stopLossAmount?: number | null;
+  safetyMarginPct?: number | null;
+  weeklyHoursCap?: number | null;
+  customTools?: Record<string, Record<string, unknown>>;
+  extractedFromFileId?: string;
+  updatedAt: number;
+}
+
 export interface GuideTurn {
   id: string;
   turn: number;
   kind: InquiryKind;
   topicLabel: string;
+  maturityStage?: MaturityStage;
+  holdBaseline?: HoldBaseline;
   restated: string;
   preliminaryTake?: string;
   diagnosis: string;
@@ -121,7 +151,8 @@ export type BusinessTemplateId =
   | 'ecommerce_consumer'
   | 'offline_store'
   | 'education_training'
-  | 'hardware_overseas';
+  | 'hardware_overseas'
+  | 'solo_crossborder';
 
 export type LocalAgentSourceKind =
   | 'orca_bot'
@@ -161,7 +192,7 @@ export interface LocalAgentRadarReport {
   countsBySource: Record<LocalAgentSourceKind, number>;
   ollamaReachable: boolean;
   ollamaModels: string[];
-  recommendedSeatBindings: Record<string, { primaryModel: string; fallbackModel: string; reason: string }>;
+  recommendedSeatBindings: Record<string, { primaryModel: string; fallbackModel: string; channelId?: ChannelId; reason: string }>;
 }
 
 export type CoachTriggerReason =
@@ -280,10 +311,20 @@ export interface SessionSnapshot<S extends SeatId = SeatId> {
   orcadLink?: OrcadSessionLink | null;
   /** M3.2 发起人私密心智锦囊：服务端按发起人身份过滤，非发起人绝不下发。 */
   coachNotes?: CoachNote[];
-  /** M3.2 自动匹配或用户切换的 6 大白话生意模板 ID */
+  /** M3.2 自动匹配或用户切换的白话生意模板 ID */
   businessTemplateId?: BusinessTemplateId;
   /** M3.2 当前隐私保护模式 */
   privacyMode?: PrivacyMode;
+  /** M3.5 自动推断的阶段深度（0->0.1 / 0.1->1 / 1->10） */
+  maturityStage?: MaturityStage;
+  /** M3.5 「如果不做这事，守好老本行」对照基准 */
+  holdBaseline?: HoldBaseline | null;
+  /** M3.5 12 小工具持久化单账本（含多币种与汇率） */
+  ledgerState?: SessionLedgerState | null;
+  /** M3.5 跨项目校准建议安全余量百分比（供前端自动回灌账本） */
+  recommendedSafetyMarginPct?: number | null;
+  /** M3.5 所属隔离工作区 ID */
+  workspaceId?: string;
 }
 export const CORE_SEATS = [
   'steward', 'ceo', 'hrd', 'cost_analyst',

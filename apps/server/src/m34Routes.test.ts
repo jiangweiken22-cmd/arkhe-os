@@ -97,9 +97,12 @@ test('M3.4 HTTP：平行分支 + 五列并排对照表，缺失账本数字严�
     assert.equal(cmp.data.rootSessionId, rootId);
     assert.equal(cmp.data.currentSessionId, branchId);
     assert.deepEqual(cmp.data.columns, [...M34_COMPARE_COLUMNS]);
-    assert.equal(cmp.data.rows.length, 2);
+    // M3.5：第 0 行为「守好老本行（不做这事）」默认对照基准，第 1/2 行为主方案与分支
+    assert.equal(cmp.data.rows.length, 3);
+    assert.equal(cmp.data.rows[0].isHoldBaseline, true);
+    assert.equal(cmp.data.rows[0].investCny, 0);
 
-    for (const row of cmp.data.rows) {
+    for (const row of cmp.data.rows.slice(1)) {
       assert.equal(row.investCny, null);
       assert.equal(row.investDisplay, M34_UNCOMPUTED_LABEL);
       assert.equal(row.worstLossCny, null);

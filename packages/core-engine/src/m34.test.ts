@@ -105,10 +105,14 @@ test('M3.4 五列并排对照表：数字取不到时绝不编造，一律返回
 
   assert.deepEqual([...table.columns], ['投多少钱', '最坏亏多少', '多久回本', '谁反对', '48 小时第一步']);
   assert.equal(table.columns, M34_COMPARE_COLUMNS);
-  assert.equal(table.rows.length, 2);
+  // M3.5：第 0 行默认为「守好老本行（不做这事）」对照基准，随后是根会话与分支
+  assert.equal(table.rows.length, 3);
+  assert.equal(table.rows[0].isHoldBaseline, true);
+  assert.equal(table.rows[0].investCny, 0);
+  assert.equal(table.rows[0].worstLossCny, 0);
 
   // 未开聊的根会话：五列全部诚实返回「这项还没算出来」，绝不编造任何假数
-  const r0 = table.rows[0];
+  const r0 = table.rows[1];
   assert.equal(r0.investCny, null);
   assert.equal(r0.investDisplay, M34_UNCOMPUTED_LABEL);
   assert.equal(r0.worstLossCny, null);
@@ -121,7 +125,7 @@ test('M3.4 五列并排对照表：数字取不到时绝不编造，一律返回
   assert.equal(r0.firstStep48hDisplay, M34_UNCOMPUTED_LABEL);
 
   // 已出结论但没有现金流和止损线的分支：投入/最坏亏多少/多久回本依然严格为 null + 「这项还没算出来」
-  const r1 = table.rows[1];
+  const r1 = table.rows[2];
   assert.equal(r1.investCny, null);
   assert.equal(r1.investDisplay, M34_UNCOMPUTED_LABEL);
   assert.equal(r1.worstLossCny, null);
@@ -190,7 +194,8 @@ test('M3.4 五列并排对照表：从真实账本精确算投入/最坏亏损/�
     currentSessionId: 'root-real',
     sessions: [s],
   });
-  const row = table.rows[0];
+  assert.equal(table.rows[0].isHoldBaseline, true);
+  const row = table.rows[1];
   assert.equal(row.investCny, 60_000);
   assert.equal(row.investDisplay, '¥6万');
   assert.equal(row.worstLossCny, 85_000);

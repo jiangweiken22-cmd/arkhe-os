@@ -515,11 +515,13 @@ test('M1.7 席位契约 API：列席 >3 拒 400、核心席位禁换人设/删�
     });
     assert.equal(droppedCore.status, 400);
 
-    // 4) 默认会话快照返回 9 个核心席位
+    // 4) M3.5：默认会话按识别到的业态自动装配匹配的白话顾问班子（含一线列席顾问）
     const defCreated = await s.api('POST', '/api/sessions', { edition: 'executive', locale: 'zh-CN', idea: f.idea });
     assert.equal(defCreated.status, 201);
     const defSnap = await s.api('GET', `/api/sessions/${defCreated.body.id}`);
-    assert.equal(defSnap.body.seats.length, 9);
+    assert.ok(defSnap.body.businessTemplateId, '默认会话应记录自动识别的业态模板');
+    assert.ok(defSnap.body.seats.length >= 6 && defSnap.body.seats.length <= 12);
+    assert.ok(defSnap.body.seats.some((st: any) => String(st.id).startsWith('guest:')), '应自动配齐一线列席顾问');
 
     // 5) 带 coreFocus + 1 位列席顾问创建并跑通全链路
     const created = await s.api('POST', '/api/sessions', {
@@ -2013,11 +2015,12 @@ test('M3.2 端到端闭环：6 套白话模板 + 本机雷达与断网绝密模�
   const base = `http://127.0.0.1:${(s.app.address() as AddressInfo).port}`;
 
   try {
-    // 1) 6 套白话业态模板查询与切换
+    // 1) 7 套白话业态模板查询与切换（含 M3.5 solo_crossborder）
     const tplList = await s.api('GET', '/api/templates');
     assert.equal(tplList.status, 200);
-    assert.equal(tplList.body.length, 6);
+    assert.equal(tplList.body.length, 7);
     assert.ok(tplList.body.some((t: any) => t.label === '开店做餐饮'));
+    assert.ok(tplList.body.some((t: any) => t.id === 'solo_crossborder' && t.label === '独立主理人与跨区业务'));
 
     const created = await s.api('POST', '/api/sessions', {
       edition: 'executive',

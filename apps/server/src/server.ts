@@ -24,23 +24,36 @@ import {
   classifyInquiryTopic,
   DEFAULT_BLIND_VOTE_DURATION_SEC,
   deriveAudienceDraft,
+  deriveDefaultHoldBaseline,
+  deriveFirstStep48hFromSession,
   detectBusinessTemplate,
+  detectMaturityStage,
   distillPartnerTwinProfile,
+  distillPartnerTwinWithLlm,
   estimatePartnerFidelityPct,
+  estimatePartnerMaterialCoveragePct,
   evaluateHoldoutBaseline,
   evaluateNegotiationReply,
   evaluateProblemCharter,
   extractJson,
+  extractLedgerInitialValuesFromFeeds,
   filterCoachNotesForViewer,
   formatDataFeedsForPrompt,
+  formatPlainCny,
   generatePrivateCoachNote,
+  getLocalizedBusinessTemplate,
+  getPartnerMobileSurveyQuestions,
+  getPartnerQuestionnaire3Min,
   groundInformationGaps,
+  isAsyncBlindVoteRound,
+  isBlindVoteExpired,
   isSkipOrIrrelevant,
   isStartNowCommand,
   isValidDedicatedOwner,
   matchKnowledgeForInquiry,
   MAX_BLIND_VOTE_DURATION_SEC,
   MAX_DATA_FEED_BYTES,
+  maxTurnsForMaturityStage,
   mergeMobileSurveyIntoPartner,
   MIN_BLIND_VOTE_DURATION_SEC,
   parseGuideReply,
@@ -63,6 +76,7 @@ import {
   type CoachModelCaller,
   type GroundingBrief,
   type MatchedFrameworkSummary,
+  type PartnerLlmCaller,
   type ReferenceCaseSummary,
   type RsiCandidatePatch,
   type RsiHoldoutBaselineSummary,
@@ -82,6 +96,7 @@ import {
   MAX_SEAT_FOCUS_LEN,
   personaTextLength,
   seatDisplayName,
+  verdictDisplayName,
   type AudienceDraft,
   type AudienceMode,
   type AudiencePanelSummary,
@@ -90,10 +105,12 @@ import {
   type BlindVoteRoundView,
   type BlindVoteStance,
   type BusinessTemplateId,
+  type CampImportResponse,
   type ChannelBinding,
   type ChannelId,
   type ChatRoomReplyRecord,
   type CoreSeat,
+  type CurrencyCode,
   type DataFeedAttachment,
   type DecisionMap,
   type Edition,
@@ -102,8 +119,10 @@ import {
   type ForkPremise,
   type GuestId,
   type GuideTurn,
+  type HoldBaseline,
   type HumanOpinion,
   type Locale,
+  type MaturityStage,
   type MidRunNote,
   type NegotiationDifficulty,
   type NegotiationRehearsal,
@@ -133,9 +152,13 @@ import {
   type SeatRole,
   type SeatSpec,
   type ServerEvent,
+  type SessionLedgerState,
   type SessionMode,
   type SessionSource,
+  type ShareBriefCreated,
+  type ShareBriefView,
   type Stance,
+  type WorkspaceAuthResponse,
 } from '@arkhe/shared-contracts';
 import {
   AllChannelsDownError,
@@ -176,9 +199,12 @@ import {
   detectLanIpv4,
   isAllowedHostHeader,
   isAllowedOriginHeader,
+  normalizePublicOrigin,
   resolveMixedMentionTargets,
+  resolvePublicBaseUrl,
   resolveSafeBindHost,
 } from './m33Collab.js';
+import { queryCrossProjectCalibration } from './m34Routes.js';
 import { Store, type ExtendedServerEvent, type RoomInviteRow, type RoomParticipantRow, type SessionRow } from './store.js';
 
 export type {
@@ -248,11 +274,24 @@ export interface AppOptions {
   allowLan?: boolean;
   /** M3.3 可选覆盖局域网 IPv4（单测可确定性注入） */
   lanIp?: string;
+  /** M3.5 远程部署公网基址（如 https://arkhe.example.com），用于邀请短链/二维码/手机问卷/简报分享 */
+  publicOrigin?: string;
+  /** M3.5 可选注入合伙人真 LLM 蒸馏调用器（单测可零外部依赖覆盖） */
+  partnerLlmCaller?: PartnerLlmCaller;
 }
 
 type AuthContext =
-  | { kind: 'host' }
+  | { kind: 'host'; workspaceId: string; workspaceCode?: string; isWorkspaceScoped?: boolean }
   | { kind: 'guest'; sessionId: string; participant: RoomParticipantRow };
+
+const ALLOWED_CURRENCIES: readonly CurrencyCode[] = ['CNY', 'USD', 'EUR', 'GBP', 'SGD'];
+const DEFAULT_CURRENCY_FX: Record<CurrencyCode, number> = {
+  CNY: 1,
+  USD: 7.2,
+  EUR: 7.8,
+  GBP: 9.1,
+  SGD: 5.4,
+};
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -448,7 +487,34 @@ export function createApp(o: AppOptions): Server {
     return { text: res.text, model: res.model, channel: res.channel };
   };
 
-  async function maybeDeliverCoachNote(sid: string, opts: { round?: number; extraUserText?: string } = {}) {
+  const defaultPartnerLlmCaller: PartnerLlmCaller | null = o.partnerLlmCaller
+    ?? (async ({ system, prompt }) => {
+      const live = router.channelRuntimeInfo();
+      const avail = router.availableChannelIds();
+      const nonReplay = live.find((c) => !c.isReplay && c.state !== 'open' && avail.includes(c.id));
+      if (!nonReplay) throw new Error('no live channel for partner distillation');
+      const res = await router.rawCall(
+        nonReplay.id,
+        { seat: 'guest:partner-distill', system, prompt, timeoutMs: 25_000, round: 1, attempt: 0 },
+        abort.signal,
+      );
+      return { text: res.text, model: res.model, channel: res.channel };
+    });
+
+  function resolveClientHour(req: IncomingMessage, bodyObj?: Record<string, unknown>): number | undefined {
+    const fromBody = bodyObj?.clientHour;
+    if (typeof fromBody === 'number' && Number.isInteger(fromBody) && fromBody >= 0 && fromBody <= 23) {
+      return fromBody;
+    }
+    const headerRaw = req.headers['x-arkhe-client-hour'];
+    if (typeof headerRaw === 'string' && /^\d{1,2}$/.test(headerRaw.trim())) {
+      const n = Number(headerRaw.trim());
+      if (n >= 0 && n <= 23) return n;
+    }
+    return undefined;
+  }
+
+  async function maybeDeliverCoachNote(sid: string, opts: { round?: number; extraUserText?: string; clientHour?: number } = {}) {
     if (inFlightCoach.has(sid)) return null;
     const r = store.get(sid);
     if (!r) return null;
@@ -469,16 +535,21 @@ export function createApp(o: AppOptions): Server {
       const recentSetbackCount7d = store.countRecentSetbacks(r.initiatorId, now() - REPEATED_SETBACK_WINDOW_MS);
       const currentRound = opts.round ?? Math.max(1, r.orch?.audit?.rounds ?? r.guide.length ?? 1);
       const vetoReason = r.orch?.audit?.vetoes?.[0]?.reason ?? null;
+      // 深夜 23:00–05:00 判定优先使用前端上报的 clientHour（浏览器本地时区），其次注入的 localHour，最后回退服务器时区
+      const resolvedLocalHour = opts.clientHour !== undefined
+        ? opts.clientHour
+        : (o.localHour ? o.localHour() : new Date(now()).getHours());
       const note = await generatePrivateCoachNote(
         {
           sessionId: sid,
           initiatorId: r.initiatorId,
           idea: r.idea,
+          locale: r.locale,
           verdict,
           opposeCount,
           userTexts,
           recentSetbackCount7d,
-          localHour: o.localHour ? o.localHour() : new Date(now()).getHours(),
+          localHour: resolvedLocalHour,
           stopLossCny: r.stopLossCny,
           existingNotes,
           currentRound,
@@ -764,6 +835,12 @@ export function createApp(o: AppOptions): Server {
   ): Promise<{ turn: GuideTurn; autoStarted: boolean }> {
     const r = session(sessionId);
     const rsiCfg = getActiveRsiConfig();
+    const dataFeeds = store.listDataFeeds(r.id);
+    const dataFeedBlock = formatDataFeedsForPrompt(dataFeeds, 1400, r.locale);
+    const maturityStage = r.maturityStage
+      ?? r.guide.at(-1)?.maturityStage
+      ?? detectMaturityStage(r.idea, [...r.guide, ...(userInput ? [{ userInput }] : [])], r.edition);
+    const maxTurns = maxTurnsForMaturityStage(maturityStage);
     const runtimeOpts = {
       knowledgeOptions: {
         topK: Math.max(2, rsiCfg.knowledgeTopK),
@@ -774,6 +851,9 @@ export function createApp(o: AppOptions): Server {
       },
       tightenSeatRouting: rsiCfg.tightenSeatRouting,
       boostAntiSycophancyPrompt: rsiCfg.boostAntiSycophancyPrompt,
+      edition: r.edition,
+      maturityStage,
+      ...(dataFeedBlock ? { dataFeedBlock } : {}),
     };
     const turnNum = r.guide.length + 1;
     const rt = computeRuntimeInfo();
@@ -783,7 +863,7 @@ export function createApp(o: AppOptions): Server {
     const hardStop = Boolean(
       (userInput && isStartNowCommand(userInput))
       || nextSkipStreak >= 2
-      || turnNum >= 4,
+      || turnNum >= maxTurns,
     );
 
     let turn: GuideTurn | null = null;
@@ -796,6 +876,8 @@ export function createApp(o: AppOptions): Server {
         userInput,
         history: r.guide,
         runtimeOpts,
+        locale: r.locale,
+        edition: r.edition,
       }).turn;
     } else if (targetCh) {
       let rewriteReason: string | undefined;
@@ -826,6 +908,8 @@ export function createApp(o: AppOptions): Server {
             userInput,
             history: r.guide,
             runtimeOpts,
+            locale: r.locale,
+            edition: r.edition,
           });
           if (parsed.termGatePassed || attempt === 1) {
             turn = parsed.turn;
@@ -847,6 +931,8 @@ export function createApp(o: AppOptions): Server {
         userInput,
         history: r.guide,
         runtimeOpts,
+        locale: r.locale,
+        edition: r.edition,
       });
     }
 
@@ -857,7 +943,29 @@ export function createApp(o: AppOptions): Server {
     }
     const nextGuide = [...fresh.guide, bridgedTurn];
     store.saveGuide(fresh.id, nextGuide, now());
-    if (fresh.mode === 'open_inquiry' && !fresh.customSeats && (bridgedTurn.selectedSeats.length > 0 || (bridgedTurn.suggestedGuests?.length ?? 0) > 0)) {
+    if (bridgedTurn.holdBaseline || bridgedTurn.maturityStage) {
+      store.saveHoldBaselineAndStage(
+        fresh.id,
+        {
+          ...(bridgedTurn.holdBaseline ? { holdBaseline: bridgedTurn.holdBaseline } : {}),
+          ...(bridgedTurn.maturityStage ? { maturityStage: bridgedTurn.maturityStage } : {}),
+        },
+        now(),
+      );
+    }
+    const modelSelectedSeats = bridgedTurn.liveModel || bridgedTurn.channelUsed === 'offline-replay';
+    const keepBusinessTemplateSeats =
+      bridgedTurn.kind !== 'personal'
+      && bridgedTurn.kind !== 'other'
+      && Boolean(fresh.businessTemplateId)
+      && !(bridgedTurn.suggestedGuests && bridgedTurn.suggestedGuests.length > 0);
+    if (
+      fresh.mode === 'open_inquiry'
+      && !fresh.customSeats
+      && modelSelectedSeats
+      && !keepBusinessTemplateSeats
+      && (bridgedTurn.selectedSeats.length > 0 || (bridgedTurn.suggestedGuests?.length ?? 0) > 0)
+    ) {
       const dynamicSeats = buildSeatsFromGuideTurn(bridgedTurn, fresh.locale, fresh.edition);
       // 系统自动分诊保存动态席位时保持 customSeats = false，不锁死后续分诊更新
       store.saveSeats(fresh.id, dynamicSeats, fresh.seatModels, now());
@@ -955,13 +1063,13 @@ export function createApp(o: AppOptions): Server {
   ): BlindVoteRoundView {
     let cur = round;
     const ballots = store.listBlindVoteBallots(round.id);
-    if (cur.status === 'open' && t >= cur.endsAt) {
+    if (cur.status === 'open' && isBlindVoteExpired(cur, t)) {
       cur = store.markBlindVoteRevealed(cur.id, cur.endsAt) ?? { ...cur, status: 'revealed', revealedAt: cur.endsAt };
       syncRevealedBallotsToHumanOpinions(r, cur, ballots);
-      const revealedForBroadcast = buildBlindVoteView(cur, ballots, null, t, r.orch?.utterances);
+      const revealedForBroadcast = buildBlindVoteView(cur, ballots, null, t, r.orch?.utterances, r.locale);
       record(r.id, { type: 'blind_vote.update', round: revealedForBroadcast });
     }
-    return buildBlindVoteView(cur, ballots, viewerId, t, r.orch?.utterances);
+    return buildBlindVoteView(cur, ballots, viewerId, t, r.orch?.utterances, r.locale);
   }
 
   function buildSnapshot(r: SessionRow, viewerId?: string | null, isGuest = false) {
@@ -994,6 +1102,10 @@ export function createApp(o: AppOptions): Server {
     const roomParticipants = getSessionParticipantsWithHost(r);
     const roomMessages = store.listRoomMessages(r.id);
     const negotiations = isGuest ? undefined : store.listNegotiationRehearsals({ sessionId: r.id });
+    const calibration = queryCrossProjectCalibration(store, t, r.locale);
+    const recommendedSafetyMarginPct = calibration.recommendedSafetyMarginPct;
+    const maturityStage = r.maturityStage ?? r.guide.at(-1)?.maturityStage ?? detectMaturityStage(r.idea, r.guide, r.edition);
+    const holdBaseline = r.holdBaseline ?? r.guide.at(-1)?.holdBaseline ?? deriveDefaultHoldBaseline(r.idea, r.locale);
     return {
       id: r.id,
       edition: r.edition,
@@ -1023,6 +1135,11 @@ export function createApp(o: AppOptions): Server {
       orcadLink: store.getOrcadLink(r.id),
       businessTemplateId: r.businessTemplateId ?? detectBusinessTemplate(r.idea, r.answers).id,
       privacyMode,
+      maturityStage,
+      holdBaseline,
+      ledgerState: r.ledgerState,
+      recommendedSafetyMarginPct,
+      workspaceId: r.workspaceId,
       roomParticipants,
       roomMessages,
       activeBlindVote,
@@ -1171,7 +1288,10 @@ export function createApp(o: AppOptions): Server {
     concession?: string;
     evidence?: string;
     round: number;
+    locale?: Locale;
   }): Promise<NegotiationTurn> {
+    const linkedSession = input.rehearsal.sessionId ? store.get(input.rehearsal.sessionId) : undefined;
+    const locale: Locale = input.locale ?? linkedSession?.locale ?? 'zh-CN';
     const fallback = buildFallbackNegotiationReply({
       personaName: input.personaName,
       card: input.card,
@@ -1181,8 +1301,9 @@ export function createApp(o: AppOptions): Server {
       concession: input.concession,
       evidence: input.evidence,
       round: input.round,
+      locale,
     });
-    const { system, prompt, unredact } = buildNegotiationTurnPrompt(input);
+    const { system, prompt, unredact } = buildNegotiationTurnPrompt({ ...input, locale });
     let evaluated = fallback;
     let model = 'offline-twin';
     let channel = 'local';
@@ -1204,6 +1325,7 @@ export function createApp(o: AppOptions): Server {
           concession: input.concession,
           evidence: input.evidence,
           myBottomLine: input.rehearsal.myBottomLine,
+          locale,
         });
         model = res.model;
         channel = res.channel;
@@ -1249,11 +1371,14 @@ export function createApp(o: AppOptions): Server {
         rewindCount,
       },
     };
-    const estimatedFidelityPct = estimatePartnerFidelityPct({
+    const materialCoveragePct = estimatePartnerMaterialCoveragePct({
       quoteCount: Math.max(curProfile?.chatSampleCount ?? 0, curProfile?.catchphrases.length ?? 0),
       mobileSurveyCount: nextSources.mobileSurvey.answeredCount,
       rehearsalRounds: totalRounds,
     });
+    const verifiedFidelityPct = existing.verified
+      ? (existing.fidelityPct ?? curProfile?.verifiedFidelityPct ?? null)
+      : (curProfile?.verifiedFidelityPct ?? null);
     const nextProfile: PartnerNegotiationProfile = {
       ...(curProfile ?? {
         chatSampleCount: 0,
@@ -1267,13 +1392,15 @@ export function createApp(o: AppOptions): Server {
         openingStyle: '先核对底线与核心分歧',
       }),
       sources: nextSources,
-      estimatedFidelityPct,
+      materialCoveragePct,
+      verifiedFidelityPct,
+      estimatedFidelityPct: verifiedFidelityPct ?? materialCoveragePct,
     };
     store.updatePersonaProfile(
       personaId,
       {
         negotiationProfile: nextProfile,
-        ...(existing.verified ? {} : { fidelityPct: estimatedFidelityPct }),
+        ...(existing.verified ? {} : { fidelityPct: materialCoveragePct }),
       },
       now(),
     );
@@ -1299,6 +1426,12 @@ export function createApp(o: AppOptions): Server {
       if (auth.kind === 'guest' && auth.sessionId !== sid) {
         throw new HttpError(403, 'forbidden: 来宾令牌仅限受邀房间使用');
       }
+      if (auth.kind === 'host') {
+        const row = store.get(sid);
+        if (row && row.workspaceId !== auth.workspaceId) {
+          throw new HttpError(403, 'forbidden: 该会话属于其他隔离工作区');
+        }
+      }
     };
     const assertCanSpeak = (sid: string) => {
       assertSessionAccess(sid);
@@ -1308,8 +1441,9 @@ export function createApp(o: AppOptions): Server {
     };
 
     const resolveViewerId = (fallback: string): string => {
-      // M3.3 安全红线：来宾身份由服务端令牌强制锁定，绝不信任客户端伪造的 x-arkhe-viewer-id
+      // M3.3 / M3.5 安全红线：来宾与隔离工作区身份由服务端令牌强制锁定
       if (auth.kind === 'guest') return auth.participant.id;
+      if (auth.isWorkspaceScoped) return `ws:${auth.workspaceId}`;
       const header = req.headers['x-arkhe-viewer-id'];
       if (typeof header === 'string' && header.trim()) return header.trim().slice(0, 80);
       const param = url.searchParams.get('viewer');
@@ -1319,7 +1453,7 @@ export function createApp(o: AppOptions): Server {
 
     if (req.method === 'GET' && url.pathname === '/api/sessions') {
       assertHost();
-      return json(200, store.list());
+      return json(200, store.list(auth.kind === 'host' ? auth.workspaceId : undefined));
     }
     if (req.method === 'GET' && (g = m(/^\/api\/sessions\/([\w-]+)$/))) {
       assertSessionAccess(g[1]);
@@ -1335,18 +1469,34 @@ export function createApp(o: AppOptions): Server {
       const mode: SessionMode = b.mode === undefined ? 'business_pitch' : b.mode;
       if (!SESSION_MODES.includes(mode)) throw new HttpError(400, 'mode must be open_inquiry | business_pitch');
       const idea = text(b.idea, 'idea');
-      const initiatorId = typeof b.initiatorId === 'string' && b.initiatorId.trim()
-        ? b.initiatorId.trim().slice(0, 80)
-        : resolveViewerId('initiator-local');
+      const workspaceId = auth.kind === 'host' ? auth.workspaceId : 'default';
+      const initiatorId = auth.kind === 'host' && auth.isWorkspaceScoped
+        ? `ws:${workspaceId}`
+        : (typeof b.initiatorId === 'string' && b.initiatorId.trim()
+          ? b.initiatorId.trim().slice(0, 80)
+          : resolveViewerId('initiator-local'));
       const detectedTemplate = detectBusinessTemplate(idea);
-      const requestedTemplateId = typeof b.businessTemplateId === 'string' && BUSINESS_TEMPLATES.some((t) => t.id === b.businessTemplateId)
+      const explicitTemplateRequested = typeof b.businessTemplateId === 'string' && BUSINESS_TEMPLATES.some((t) => t.id === b.businessTemplateId);
+      const requestedTemplateId: BusinessTemplateId = explicitTemplateRequested
         ? (b.businessTemplateId as BusinessTemplateId)
         : detectedTemplate.id;
       const hasCustomSeats = b.seats !== undefined || b.guests !== undefined || b.coreFocus !== undefined || b.corePersonas !== undefined;
-      const { seats: parsedSeats, guestModels } = hasCustomSeats || mode === 'business_pitch'
+      // M3.5 P0 真断链修复：新建会话未显式传 customSeats 时，自动按识别到的业态装配对应白话顾问班子
+      const { seats: parsedSeats, guestModels } = hasCustomSeats
         ? parseSessionSeats(b, b.locale, b.edition, store)
-        : { seats: buildDynamicSeatsForInquiry(idea, b.locale, b.edition), guestModels: {} };
+        : {
+            seats: buildSeatsForBusinessTemplate(requestedTemplateId, b.locale, b.edition),
+            guestModels: {},
+          };
       const seatModels = { ...parseSeatModels(b.seatModels, parsedSeats), ...guestModels };
+      const maturityStage: MaturityStage = detectMaturityStage(idea, [], b.edition);
+      const holdBaseline: HoldBaseline = b.holdBaseline && typeof b.holdBaseline === 'object' && typeof b.holdBaseline.summary === 'string' && b.holdBaseline.summary.trim()
+        ? {
+            summary: b.holdBaseline.summary.trim().slice(0, 200),
+            ...(typeof b.holdBaseline.monthlyCashCny === 'number' && Number.isFinite(b.holdBaseline.monthlyCashCny) ? { monthlyCashCny: Math.round(b.holdBaseline.monthlyCashCny) } : { monthlyCashCny: 0 }),
+            ...(typeof b.holdBaseline.opportunityCostNote === 'string' && b.holdBaseline.opportunityCostNote.trim() ? { opportunityCostNote: b.holdBaseline.opportunityCostNote.trim().slice(0, 160) } : {}),
+          }
+        : deriveDefaultHoldBaseline(idea, b.locale);
       const id = randomUUID();
       store.create({
         id,
@@ -1359,34 +1509,43 @@ export function createApp(o: AppOptions): Server {
         source,
         seats: parsedSeats,
         mode,
-        customSeats: hasCustomSeats,
+        customSeats: hasCustomSeats || explicitTemplateRequested,
         initiatorId,
         businessTemplateId: requestedTemplateId,
+        maturityStage,
+        holdBaseline,
+        workspaceId,
       }, now());
+      const clientHour = resolveClientHour(req, b);
       if (mode === 'open_inquiry') {
         if (b.asyncGuide === true) {
           const row0 = store.get(id)!;
           const groundingBrief = bridgeGroundingBrief(await computeAndSaveLocalGrounding(row0));
           const { matchedFrameworks, referenceCases } = computeSessionKnowledge(row0);
           void generateGuideTurn(id, undefined);
-          return json(201, { id, state: 'grilling', source, seats: parsedSeats, mode, guide: [], groundingBrief, matchedFrameworks, referenceCases, runtimeInfo: computeRuntimeInfo() });
+          return json(201, { id, state: 'grilling', source, seats: parsedSeats, mode, businessTemplateId: requestedTemplateId, maturityStage, holdBaseline, guide: [], groundingBrief, matchedFrameworks, referenceCases, runtimeInfo: computeRuntimeInfo() });
         }
         await generateGuideTurn(id, undefined);
         const freshAfterGuide = store.get(id)!;
         const groundingBrief = bridgeGroundingBrief(await computeAndSaveLocalGrounding(freshAfterGuide));
         const fresh = store.get(id)!;
         const { matchedFrameworks, referenceCases } = computeSessionKnowledge(fresh);
-        return json(201, { id, state: 'grilling', source, seats: fresh.seats, mode, guide: fresh.guide.map(bridgeGuideTurn), groundingBrief, matchedFrameworks, referenceCases, runtimeInfo: computeRuntimeInfo() });
+        if (clientHour !== undefined) {
+          void maybeDeliverCoachNote(id, { round: 1, clientHour });
+        }
+        return json(201, { id, state: 'grilling', source, seats: fresh.seats, mode, businessTemplateId: requestedTemplateId, maturityStage: fresh.maturityStage ?? maturityStage, holdBaseline: fresh.holdBaseline ?? holdBaseline, guide: fresh.guide.map(bridgeGuideTurn), groundingBrief, matchedFrameworks, referenceCases, runtimeInfo: computeRuntimeInfo() });
       }
-      return json(201, { id, state: 'grilling', source, seats: parsedSeats });
+      return json(201, { id, state: 'grilling', source, seats: parsedSeats, businessTemplateId: requestedTemplateId, maturityStage, holdBaseline });
     }
     if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/guide$/))) {
       assertHost();
+      assertSessionAccess(g[1]);
       const b = await body(req);
       const r = session(g[1]);
       if (r.orch) throw new HttpError(409, 'guide closed: session already running');
       if (inFlightGuides.has(r.id)) throw new HttpError(409, 'guide turn already in progress');
       const message = text(b.message, 'message');
+      const clientHour = resolveClientHour(req, b);
       inFlightGuides.add(r.id);
       try {
         const { turn, autoStarted } = await generateGuideTurn(r.id, message);
@@ -1394,7 +1553,7 @@ export function createApp(o: AppOptions): Server {
         const groundingBrief = bridgeGroundingBrief(await computeAndSaveLocalGrounding(freshAfterGuide));
         const fresh = store.get(r.id)!;
         const viewerId = resolveViewerId(fresh.initiatorId);
-        void maybeDeliverCoachNote(r.id, { round: Math.max(1, fresh.guide.length), extraUserText: message });
+        await maybeDeliverCoachNote(r.id, { round: Math.max(1, fresh.guide.length), extraUserText: message, clientHour });
         const snap = buildSnapshot(fresh, viewerId);
         return json(200, {
           turn,
@@ -1407,6 +1566,7 @@ export function createApp(o: AppOptions): Server {
           matchedFrameworks: snap.matchedFrameworks,
           referenceCases: snap.referenceCases,
           runtimeInfo: snap.runtimeInfo,
+          ...(snap.coachNotes ? { coachNotes: snap.coachNotes } : {}),
         });
       } finally {
         inFlightGuides.delete(r.id);
@@ -1506,11 +1666,190 @@ export function createApp(o: AppOptions): Server {
       } else {
         record(r.id, { type: 'human.note', note });
       }
-      void maybeDeliverCoachNote(r.id, { extraUserText: rawText });
+      const clientHour = resolveClientHour(req, b);
+      await maybeDeliverCoachNote(r.id, { extraUserText: rawText, clientHour });
       return json(201, { note, humanNotes });
+    }
+    if (req.method === 'GET' && (g = m(/^\/api\/sessions\/([\w-]+)\/ledger$/))) {
+      assertSessionAccess(g[1]);
+      const r = session(g[1]);
+      const cal = queryCrossProjectCalibration(store, now(), r.locale);
+      const defaultCurrency: CurrencyCode = r.locale === 'en-US' ? 'USD' : 'CNY';
+      const ledgerState: SessionLedgerState = r.ledgerState ?? {
+        currency: defaultCurrency,
+        fxRate: DEFAULT_CURRENCY_FX[defaultCurrency],
+        safetyMarginPct: cal.recommendedSafetyMarginPct ?? null,
+        updatedAt: now(),
+      };
+      return json(200, {
+        ledgerState,
+        recommendedSafetyMarginPct: cal.recommendedSafetyMarginPct,
+      });
+    }
+    if (req.method === 'PUT' && (g = m(/^\/api\/sessions\/([\w-]+)\/ledger$/))) {
+      assertCanSpeak(g[1]);
+      const r = session(g[1]);
+      const b = await body(req);
+      const rawCurrency = typeof b.currency === 'string' ? b.currency.trim().toUpperCase() : (r.ledgerState?.currency ?? (r.locale === 'en-US' ? 'USD' : 'CNY'));
+      if (!ALLOWED_CURRENCIES.includes(rawCurrency as CurrencyCode)) {
+        throw new HttpError(400, 'currency must be CNY | USD | EUR | GBP | SGD');
+      }
+      const currency = rawCurrency as CurrencyCode;
+      const fxRate = typeof b.fxRate === 'number' && Number.isFinite(b.fxRate) && b.fxRate > 0
+        ? b.fxRate
+        : (r.ledgerState?.currency === currency && r.ledgerState?.fxRate > 0 ? r.ledgerState.fxRate : DEFAULT_CURRENCY_FX[currency]);
+      const optNum = (v: unknown, prev?: number | null): number | null => {
+        if (v === undefined) return prev ?? null;
+        if (v === null) return null;
+        if (typeof v !== 'number' || !Number.isFinite(v)) throw new HttpError(400, 'ledger numeric field must be finite number or null');
+        return v;
+      };
+      const cal = queryCrossProjectCalibration(store, now(), r.locale);
+      const nextLedger: SessionLedgerState = {
+        currency,
+        fxRate,
+        initialInvest: optNum(b.initialInvest, r.ledgerState?.initialInvest),
+        monthlyRevenue: optNum(b.monthlyRevenue, r.ledgerState?.monthlyRevenue),
+        monthlyCost: optNum(b.monthlyCost, r.ledgerState?.monthlyCost),
+        grossMarginPct: optNum(b.grossMarginPct, r.ledgerState?.grossMarginPct),
+        unitPrice: optNum(b.unitPrice, r.ledgerState?.unitPrice),
+        unitCost: optNum(b.unitCost, r.ledgerState?.unitCost),
+        cac: optNum(b.cac, r.ledgerState?.cac),
+        paybackMonths: optNum(b.paybackMonths, r.ledgerState?.paybackMonths),
+        stopLossAmount: optNum(b.stopLossAmount, r.ledgerState?.stopLossAmount),
+        safetyMarginPct: b.safetyMarginPct !== undefined
+          ? optNum(b.safetyMarginPct, r.ledgerState?.safetyMarginPct)
+          : (r.ledgerState?.safetyMarginPct ?? cal.recommendedSafetyMarginPct ?? null),
+        weeklyHoursCap: optNum(b.weeklyHoursCap, r.ledgerState?.weeklyHoursCap),
+        ...(b.customTools && typeof b.customTools === 'object' && !Array.isArray(b.customTools)
+          ? { customTools: b.customTools as Record<string, Record<string, unknown>> }
+          : (r.ledgerState?.customTools ? { customTools: r.ledgerState.customTools } : {})),
+        ...(r.ledgerState?.extractedFromFileId ? { extractedFromFileId: r.ledgerState.extractedFromFileId } : {}),
+        updatedAt: now(),
+      };
+      const saved = store.saveLedgerState(r.id, nextLedger, now());
+      return json(200, { ledgerState: saved, recommendedSafetyMarginPct: cal.recommendedSafetyMarginPct });
+    }
+    if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/share-brief$/))) {
+      assertHost();
+      assertSessionAccess(g[1]);
+      const r = session(g[1]);
+      const b = await body(req);
+      const maskAmounts = Boolean(b.maskAmounts);
+      const expiresHours = typeof b.expiresInHours === 'number' && Number.isFinite(b.expiresInHours)
+        ? Math.max(1, Math.min(168, Math.floor(b.expiresInHours)))
+        : 24;
+      const t = now();
+      const shareToken = `${randomUUID()}-${randomBytes(8).toString('hex')}`;
+      const createdRow = store.createShareBrief({
+        id: randomUUID(),
+        token: shareToken,
+        sessionId: r.id,
+        maskAmounts,
+        createdAt: t,
+        expiresAt: t + expiresHours * 3_600_000,
+      });
+      const publicBase = resolvePublicBaseUrl(req, port, resolveLanIp(), o.publicOrigin);
+      const payload: ShareBriefCreated = {
+        id: createdRow.id,
+        token: shareToken,
+        sessionId: r.id,
+        shareUrl: `${publicBase}/#share=${shareToken}`,
+        localShareUrl: `http://127.0.0.1:${port}/#share=${shareToken}`,
+        maskAmounts,
+        createdAt: t,
+        expiresAt: createdRow.expiresAt,
+      };
+      return json(201, payload);
+    }
+    if (req.method === 'POST' && url.pathname === '/api/bridge/camp-import') {
+      assertHost();
+      const b = await body(req);
+      const projectName = text(b.projectName, 'projectName', 160);
+      const summary = text(b.summary, 'summary', 2000);
+      const edition: Edition = b.edition === 'executive' ? 'executive' : 'spark';
+      const locale: Locale = b.locale === 'en-US' || b.locale === 'zh-TW' ? b.locale : 'zh-CN';
+      const owner = typeof b.owner === 'string' && b.owner.trim() ? b.owner.trim().slice(0, 60) : '';
+      const idea = `${projectName}：${summary}`;
+      const detected = detectBusinessTemplate(idea);
+      const seats = buildSeatsForBusinessTemplate(detected.id, locale, edition);
+      const maturityStage = detectMaturityStage(idea, [], edition);
+      const holdBaseline: HoldBaseline = b.holdBaseline && typeof b.holdBaseline === 'object' && typeof b.holdBaseline.summary === 'string' && b.holdBaseline.summary.trim()
+        ? {
+            summary: b.holdBaseline.summary.trim().slice(0, 200),
+            ...(typeof b.holdBaseline.monthlyCashCny === 'number' && Number.isFinite(b.holdBaseline.monthlyCashCny) ? { monthlyCashCny: Math.round(b.holdBaseline.monthlyCashCny) } : { monthlyCashCny: 0 }),
+            ...(typeof b.holdBaseline.opportunityCostNote === 'string' && b.holdBaseline.opportunityCostNote.trim() ? { opportunityCostNote: b.holdBaseline.opportunityCostNote.trim().slice(0, 160) } : {}),
+          }
+        : deriveDefaultHoldBaseline(idea, locale);
+
+      const cf = b.cashflow && typeof b.cashflow === 'object' && !Array.isArray(b.cashflow) ? b.cashflow as Record<string, any> : null;
+      const rawCur = typeof cf?.currency === 'string' ? cf.currency.trim().toUpperCase() : (locale === 'en-US' ? 'USD' : 'CNY');
+      const currency: CurrencyCode = ALLOWED_CURRENCIES.includes(rawCur as CurrencyCode) ? (rawCur as CurrencyCode) : 'CNY';
+      const fxRate = typeof cf?.fxRate === 'number' && Number.isFinite(cf.fxRate) && cf.fxRate > 0 ? cf.fxRate : DEFAULT_CURRENCY_FX[currency];
+      const stopLossAmount = typeof cf?.stopLossAmount === 'number' && Number.isFinite(cf.stopLossAmount) && cf.stopLossAmount >= 0
+        ? Math.round(cf.stopLossAmount)
+        : 0;
+      const ledgerState: SessionLedgerState | null = cf
+        ? {
+            currency,
+            fxRate,
+            initialInvest: typeof cf.initialInvest === 'number' && Number.isFinite(cf.initialInvest) ? cf.initialInvest : null,
+            monthlyRevenue: typeof cf.monthlyRevenue === 'number' && Number.isFinite(cf.monthlyRevenue) ? cf.monthlyRevenue : null,
+            monthlyCost: typeof cf.monthlyCost === 'number' && Number.isFinite(cf.monthlyCost) ? cf.monthlyCost : null,
+            stopLossAmount,
+            customTools: {
+              campCashflow: {
+                ...(Array.isArray(cf.optimistic) ? { optimistic: cf.optimistic } : {}),
+                ...(Array.isArray(cf.base) ? { base: cf.base } : {}),
+                ...(Array.isArray(cf.pessimistic) ? { pessimistic: cf.pessimistic } : {}),
+                ...(typeof b.sourceStage === 'string' ? { sourceStage: b.sourceStage } : {}),
+              },
+            },
+            updatedAt: now(),
+          }
+        : null;
+
+      const assumptions = Array.isArray(b.assumptions)
+        ? b.assumptions.filter((x: unknown): x is string => typeof x === 'string' && x.trim().length > 0).map((x: string) => x.trim().slice(0, 300)).slice(0, 6)
+        : [];
+      const workspaceId = auth.kind === 'host' ? auth.workspaceId : 'default';
+      const initiatorId = auth.kind === 'host' && auth.isWorkspaceScoped ? `ws:${workspaceId}` : resolveViewerId('initiator-local');
+      const id = randomUUID();
+      store.create({
+        id,
+        edition,
+        locale,
+        idea,
+        stopLossCny: Math.round(stopLossAmount * fxRate),
+        owner,
+        answers: assumptions,
+        seatModels: {},
+        source: 'web',
+        seats,
+        mode: 'open_inquiry',
+        customSeats: false,
+        initiatorId,
+        businessTemplateId: detected.id,
+        maturityStage,
+        holdBaseline,
+        ledgerState,
+        workspaceId,
+      }, now());
+      const publicBase = resolvePublicBaseUrl(req, port, resolveLanIp(), o.publicOrigin);
+      const resp: CampImportResponse = {
+        sessionId: id,
+        edition,
+        locale,
+        sessionUrl: `${publicBase}/#s=${id}`,
+        localSessionUrl: `http://127.0.0.1:${port}/#s=${id}`,
+        businessTemplateId: detected.id,
+        maturityStage,
+      };
+      return json(201, { ...resp, ledgerState, holdBaseline, seats });
     }
     if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/fork$/))) {
       assertHost();
+      assertSessionAccess(g[1]);
       const b = await body(req);
       const r = session(g[1]);
       if (!b.premise || typeof b.premise !== 'object' || Array.isArray(b.premise)) {
@@ -1546,6 +1885,12 @@ export function createApp(o: AppOptions): Server {
         humanNotes: [],
         customSeats: r.customSeats,
         groundingBrief: r.groundingBrief,
+        initiatorId: r.initiatorId,
+        businessTemplateId: r.businessTemplateId,
+        maturityStage: r.maturityStage,
+        holdBaseline: r.holdBaseline,
+        ledgerState: r.ledgerState,
+        workspaceId: r.workspaceId,
       }, now());
       const forked = store.get(newId)!;
       const shouldRun = b.autoRun !== false;
@@ -1913,9 +2258,12 @@ export function createApp(o: AppOptions): Server {
     }
     if (req.method === 'GET' && url.pathname === '/api/personas/questionnaire') {
       assertHost();
+      const reqLocale = url.searchParams.get('locale');
+      const locale: Locale = reqLocale === 'en-US' || reqLocale === 'zh-TW' ? reqLocale : 'zh-CN';
       return json(200, {
-        questionnaire: PARTNER_QUESTIONNAIRE_3MIN,
-        mobileSurveyQuestions: PARTNER_MOBILE_SURVEY_QUESTIONS,
+        locale,
+        questionnaire: getPartnerQuestionnaire3Min(locale),
+        mobileSurveyQuestions: getPartnerMobileSurveyQuestions(locale),
       });
     }
     if (req.method === 'GET' && (g = m(/^\/api\/personas\/([\w-]+)$/))) {
@@ -1945,9 +2293,10 @@ export function createApp(o: AppOptions): Server {
             }))
         : undefined;
       const t = now();
+      const reqLocale: Locale = b.locale === 'en-US' || b.locale === 'zh-TW' ? b.locale : 'zh-CN';
       const { persona, optionSwapMap } = distillPersonaFromMaterials({ id: randomUUID(), name, notes, quotes, preferences, consentConfirmed, now: t });
       if (chatTranscript || (questionnaire && questionnaire.length > 0) || targetSpeaker || roleTitle) {
-        const enriched = distillPartnerTwinProfile({
+        const enriched = await distillPartnerTwinWithLlm({
           name,
           roleTitle,
           notes,
@@ -1956,10 +2305,11 @@ export function createApp(o: AppOptions): Server {
           chatTranscript,
           targetSpeaker,
           questionnaire,
-        });
+          locale: reqLocale,
+        }, defaultPartnerLlmCaller);
         persona.card = enriched.card;
-        if (enriched.negotiationProfile.estimatedFidelityPct !== undefined) {
-          persona.fidelityPct = enriched.negotiationProfile.estimatedFidelityPct;
+        if (enriched.negotiationProfile.materialCoveragePct !== undefined) {
+          persona.fidelityPct = enriched.negotiationProfile.materialCoveragePct;
         }
         store.savePersona(persona, optionSwapMap);
         const updated = store.updatePersonaProfile(
@@ -1983,16 +2333,24 @@ export function createApp(o: AppOptions): Server {
       const b = await body(req);
       const chatTranscript = text(b.chatTranscript, 'chatTranscript', 48_000);
       const targetSpeaker = typeof b.targetSpeaker === 'string' ? b.targetSpeaker.trim().slice(0, 40) : undefined;
-      const enriched = distillPartnerTwinProfile({
+      const reqLocale: Locale = b.locale === 'en-US' || b.locale === 'zh-TW' ? b.locale : 'zh-CN';
+      const enriched = await distillPartnerTwinWithLlm({
         name: existing.name,
         roleTitle: existing.negotiationProfile?.roleTitle,
         notes: existing.card.mentalModel,
         quotes: existing.negotiationProfile?.catchphrases ?? [],
         chatTranscript,
         targetSpeaker,
-      });
+        locale: reqLocale,
+      }, defaultPartnerLlmCaller);
       const prevSurvey = existing.negotiationProfile?.sources?.mobileSurvey;
       const prevReh = existing.negotiationProfile?.sources?.negotiationRehearsal;
+      const materialCoveragePct = estimatePartnerMaterialCoveragePct({
+        quoteCount: Math.max(enriched.negotiationProfile.chatSampleCount, enriched.extractedQuotes.length),
+        mobileSurveyCount: prevSurvey?.answeredCount ?? 0,
+        rehearsalRounds: prevReh?.totalRounds ?? 0,
+      });
+      const verifiedFidelityPct = existing.verified ? (existing.fidelityPct ?? null) : (existing.negotiationProfile?.verifiedFidelityPct ?? null);
       const mergedProfile: PartnerNegotiationProfile = {
         ...enriched.negotiationProfile,
         ...(existing.negotiationProfile?.teamDivergenceCard ? { teamDivergenceCard: existing.negotiationProfile.teamDivergenceCard } : {}),
@@ -2001,18 +2359,16 @@ export function createApp(o: AppOptions): Server {
           mobileSurvey: prevSurvey ?? { completed: false, answeredCount: 0 },
           negotiationRehearsal: prevReh ?? { practiced: false, rehearsalCount: 0, totalRounds: 0, rewindCount: 0 },
         },
-        estimatedFidelityPct: estimatePartnerFidelityPct({
-          quoteCount: Math.max(enriched.negotiationProfile.chatSampleCount, enriched.extractedQuotes.length),
-          mobileSurveyCount: prevSurvey?.answeredCount ?? 0,
-          rehearsalRounds: prevReh?.totalRounds ?? 0,
-        }),
+        materialCoveragePct,
+        verifiedFidelityPct,
+        estimatedFidelityPct: verifiedFidelityPct ?? materialCoveragePct,
       };
       const updated = store.updatePersonaProfile(
         existing.id,
         {
           card: enriched.card,
           negotiationProfile: mergedProfile,
-          ...(existing.verified ? {} : { fidelityPct: mergedProfile.estimatedFidelityPct }),
+          ...(existing.verified ? {} : { fidelityPct: materialCoveragePct }),
         },
         now(),
       )!;
@@ -2030,27 +2386,31 @@ export function createApp(o: AppOptions): Server {
       const expiresHours = typeof b.expiresInHours === 'number' && Number.isFinite(b.expiresInHours)
         ? Math.max(1, Math.min(72, Math.floor(b.expiresInHours)))
         : 24;
+      const surveyLocale: Locale = b.locale === 'en-US' || b.locale === 'zh-TW' ? b.locale : 'zh-CN';
+      const rawHostChoices = b.hostChoices ?? b.teamChoices;
       let teamChoices: Record<string, 0 | 1> | undefined;
-      if (b.teamChoices && typeof b.teamChoices === 'object' && !Array.isArray(b.teamChoices)) {
+      if (rawHostChoices && typeof rawHostChoices === 'object' && !Array.isArray(rawHostChoices)) {
         teamChoices = {};
-        for (const [k, v] of Object.entries(b.teamChoices as Record<string, unknown>)) {
+        for (const [k, v] of Object.entries(rawHostChoices as Record<string, unknown>)) {
           if (v === 0 || v === 1) teamChoices[k] = v;
         }
       }
       const t = now();
       const surveyToken = `${randomUUID()}-${randomBytes(6).toString('hex')}`;
       const lanIp = resolveLanIp();
+      const publicBase = resolvePublicBaseUrl(req, port, lanIp, o.publicOrigin);
       const surveyRow = store.createPartnerSurvey({
         id: randomUUID(),
         personaId: existing.id,
         personaName: existing.name,
         token: surveyToken,
+        locale: surveyLocale,
         ...(teamChoices ? { teamChoices } : {}),
         createdAt: t,
         expiresAt: t + expiresHours * 3_600_000,
         submittedAt: null,
       });
-      const surveyUrl = `http://${lanIp}:${port}/#survey=${surveyToken}`;
+      const surveyUrl = `${publicBase}/#survey=${surveyToken}`;
       const localSurveyUrl = `http://127.0.0.1:${port}/#survey=${surveyToken}`;
       const link: PartnerMobileSurveyLink = {
         id: surveyRow.id,
@@ -2064,7 +2424,7 @@ export function createApp(o: AppOptions): Server {
         expiresAt: surveyRow.expiresAt,
         submittedAt: null,
       };
-      return json(201, { ...link, qrSvg: renderQrSvg(surveyUrl) });
+      return json(201, { ...link, locale: surveyLocale, hostChoices: teamChoices, qrSvg: renderQrSvg(surveyUrl) });
     }
     if (req.method === 'POST' && (g = m(/^\/api\/personas\/([\w-]+)\/verify$/))) {
       assertHost();
@@ -2123,7 +2483,17 @@ export function createApp(o: AppOptions): Server {
         return pred;
       });
       const verification = evaluateHoldoutVerification(humanAnswers, predictedAnswers);
-      const updated = store.updatePersonaVerification(existing.id, updatedQuestions, verification, now())!;
+      const ts = now();
+      const updated = store.updatePersonaVerification(existing.id, updatedQuestions, verification, ts)! as ServerStoredPersona & { negotiationProfile?: PartnerNegotiationProfile };
+      if (updated.negotiationProfile) {
+        const nextProfile: PartnerNegotiationProfile = {
+          ...updated.negotiationProfile,
+          verifiedFidelityPct: verification.fidelityPct,
+          estimatedFidelityPct: verification.fidelityPct,
+        };
+        const synced = store.updatePersonaProfile(existing.id, { negotiationProfile: nextProfile, fidelityPct: verification.fidelityPct }, ts)!;
+        return json(200, sanitizePersonaResponse(synced));
+      }
       return json(200, sanitizePersonaForHttp(updated));
     }
     if (req.method === 'GET' && url.pathname === '/api/rsi/status') {
@@ -2245,16 +2615,13 @@ export function createApp(o: AppOptions): Server {
       });
     }
     if (req.method === 'GET' && url.pathname === '/api/templates') {
-      return json(200, BUSINESS_TEMPLATES.map((t) => ({
-        id: t.id,
-        label: t.label,
-        summary: t.summary,
-        coreSeats: t.coreSeats,
-        frontlineGuests: t.frontlineGuests.map((g) => ({ id: g.id, name: g.name, tagline: g.tagline, focus: g.focus })),
-      })));
+      const reqLocale = url.searchParams.get('locale');
+      const locale: Locale = reqLocale === 'en-US' || reqLocale === 'zh-TW' ? reqLocale : 'zh-CN';
+      return json(200, BUSINESS_TEMPLATES.map((t) => getLocalizedBusinessTemplate(t, locale)));
     }
     if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/template$/))) {
       assertHost();
+      assertSessionAccess(g[1]);
       const b = await body(req);
       const r = session(g[1]);
       if (r.orch) throw new HttpError(409, 'seats locked: session already running');
@@ -2273,6 +2640,7 @@ export function createApp(o: AppOptions): Server {
     }
     if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/coach\/dismiss$/))) {
       assertHost();
+      assertSessionAccess(g[1]);
       const r = session(g[1]);
       const viewerId = resolveViewerId(r.initiatorId);
       if (viewerId !== r.initiatorId) {
@@ -2283,6 +2651,7 @@ export function createApp(o: AppOptions): Server {
     }
     if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/coach\/evaluate$/))) {
       assertHost();
+      assertSessionAccess(g[1]);
       const b = await body(req);
       const r = session(g[1]);
       const viewerId = resolveViewerId(r.initiatorId);
@@ -2291,7 +2660,8 @@ export function createApp(o: AppOptions): Server {
       }
       const extraUserText = typeof b.extraUserText === 'string' ? b.extraUserText.slice(0, MAX_TEXT) : undefined;
       const round = typeof b.round === 'number' && Number.isFinite(b.round) ? Math.max(1, Math.floor(b.round)) : undefined;
-      const note = await maybeDeliverCoachNote(r.id, { extraUserText, round });
+      const clientHour = resolveClientHour(req, b);
+      const note = await maybeDeliverCoachNote(r.id, { extraUserText, round, clientHour });
       return json(200, { delivered: Boolean(note), note });
     }
     if (req.method === 'GET' && url.pathname === '/api/coach/preference') {
@@ -2309,6 +2679,7 @@ export function createApp(o: AppOptions): Server {
     /* ---------- M3.3 局域网一次性邀请、来宾权限放行、30 秒盲投、本地喂数、1v1 谈判预演 ---------- */
     if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/invites$/))) {
       assertHost();
+      assertSessionAccess(g[1]);
       const r = session(g[1]);
       const b = await body(req);
       const label = typeof b.label === 'string' && b.label.trim() ? b.label.trim().slice(0, 40) : undefined;
@@ -2321,6 +2692,7 @@ export function createApp(o: AppOptions): Server {
       const inviteToken = `${randomUUID()}-${randomBytes(8).toString('hex')}`;
       const shortCode = inviteToken.slice(0, 8);
       const lanIp = resolveLanIp();
+      const publicBase = resolvePublicBaseUrl(req, port, lanIp, o.publicOrigin);
       const inv = store.createRoomInvite({
         id: randomUUID(),
         sessionId: r.id,
@@ -2335,8 +2707,8 @@ export function createApp(o: AppOptions): Server {
         usedByName: null,
         revokedAt: null,
       });
-      const joinUrl = `http://${lanIp}:${port}/#join=${inviteToken}&s=${r.id}`;
-      const shortUrl = `http://${lanIp}:${port}/#j=${inviteToken}`;
+      const joinUrl = `${publicBase}/#join=${inviteToken}&s=${r.id}`;
+      const shortUrl = `${publicBase}/#j=${inviteToken}`;
       const localJoinUrl = `http://127.0.0.1:${port}/#join=${inviteToken}&s=${r.id}`;
       const created: RoomInviteCreated & { qrSvg: string } = {
         ...formatInviteSummary(inv, t),
@@ -2434,12 +2806,17 @@ export function createApp(o: AppOptions): Server {
     }
     if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/blind-vote\/start$/))) {
       assertHost();
+      assertSessionAccess(g[1]);
       const r = session(g[1]);
       const b = await body(req);
       const question = typeof b.question === 'string' && b.question.trim() ? b.question.trim().slice(0, 300) : r.idea.slice(0, 300);
-      const durationSec = typeof b.durationSec === 'number' && Number.isFinite(b.durationSec)
-        ? Math.max(MIN_BLIND_VOTE_DURATION_SEC, Math.min(MAX_BLIND_VOTE_DURATION_SEC, Math.floor(b.durationSec)))
-        : DEFAULT_BLIND_VOTE_DURATION_SEC;
+      const rawDuration = b.durationSeconds !== undefined ? b.durationSeconds : b.durationSec;
+      const isAsyncRequested = rawDuration === 0;
+      const durationSec = isAsyncRequested
+        ? 0
+        : typeof rawDuration === 'number' && Number.isFinite(rawDuration)
+          ? Math.max(MIN_BLIND_VOTE_DURATION_SEC, Math.min(MAX_BLIND_VOTE_DURATION_SEC, Math.floor(rawDuration)))
+          : DEFAULT_BLIND_VOTE_DURATION_SEC;
       const anonymous = b.anonymous !== false;
       const t = now();
       const round = store.createBlindVoteRound({
@@ -2450,13 +2827,13 @@ export function createApp(o: AppOptions): Server {
         anonymous,
         status: 'open',
         startedAt: t,
-        endsAt: t + durationSec * 1000,
+        endsAt: durationSec === 0 ? 0 : t + durationSec * 1000,
         revealedAt: null,
         createdBy: resolveViewerId(r.initiatorId),
       });
-      const broadcastView = buildBlindVoteView(round, [], null, t, r.orch?.utterances);
+      const broadcastView = buildBlindVoteView(round, [], null, t, r.orch?.utterances, r.locale);
       record(r.id, { type: 'blind_vote.update', round: broadcastView });
-      return json(201, { round: buildBlindVoteView(round, [], resolveViewerId(r.initiatorId), t, r.orch?.utterances) });
+      return json(201, { round: buildBlindVoteView(round, [], resolveViewerId(r.initiatorId), t, r.orch?.utterances, r.locale) });
     }
     if (req.method === 'GET' && (g = m(/^\/api\/sessions\/([\w-]+)\/blind-vote$/))) {
       assertSessionAccess(g[1]);
@@ -2476,10 +2853,10 @@ export function createApp(o: AppOptions): Server {
       if (!round || round.sessionId !== r.id) throw new HttpError(404, 'blind vote round not found');
       const b = await body(req);
       const t = now();
-      if (round.status === 'revealed' || t >= round.endsAt) {
+      if (round.status === 'revealed' || isBlindVoteExpired(round, t)) {
         // 到点自动揭晓并拒绝迟交投票
         resolveBlindVoteRoundView(r, round, resolveViewerId(r.initiatorId), t);
-        throw new HttpError(409, '本轮 30 秒盲投已截止揭晓，无法再修改或补投');
+        throw new HttpError(409, '本轮盲投已截止揭晓，无法再修改或补投');
       }
       const allowed: readonly BlindVoteStance[] = ['support', 'conditional', 'oppose'];
       if (typeof b.stance !== 'string' || !allowed.includes(b.stance as BlindVoteStance)) {
@@ -2505,13 +2882,26 @@ export function createApp(o: AppOptions): Server {
         confidence,
         submittedAt: t,
       });
+      // 跨时区异步盲投（durationSec === 0）：若房间内全部成员（≥2 人）均已投票，自动开票揭晓
+      const participants = getSessionParticipantsWithHost(r);
+      const allParticipantsVoted = isAsyncBlindVoteRound(round)
+        && participants.length >= 2
+        && participants.every((p) => ballots.some((bl) => bl.voterId === p.id));
+      if (allParticipantsVoted) {
+        const revealed = store.markBlindVoteRevealed(round.id, t) ?? { ...round, status: 'revealed' as const, revealedAt: t };
+        syncRevealedBallotsToHumanOpinions(r, revealed, ballots);
+        const fullView = buildBlindVoteView(revealed, ballots, null, t, r.orch?.utterances, r.locale);
+        record(r.id, { type: 'blind_vote.update', round: fullView });
+        return json(200, { round: buildBlindVoteView(revealed, ballots, voterId, t, r.orch?.utterances, r.locale) });
+      }
       // 广播仅含提交人数与已锁票人 ID，严格不泄露他人 stance / reason
-      const broadcastView = buildBlindVoteView(round, ballots, null, t, r.orch?.utterances);
+      const broadcastView = buildBlindVoteView(round, ballots, null, t, r.orch?.utterances, r.locale);
       publish(r.id, null, { type: 'blind_vote.update', round: broadcastView });
-      return json(200, { round: buildBlindVoteView(round, ballots, voterId, t, r.orch?.utterances) });
+      return json(200, { round: buildBlindVoteView(round, ballots, voterId, t, r.orch?.utterances, r.locale) });
     }
     if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/blind-vote\/([\w-]+)\/reveal$/))) {
       assertHost();
+      assertSessionAccess(g[1]);
       const r = session(g[1]);
       const round = store.getBlindVoteRound(g[2]);
       if (!round || round.sessionId !== r.id) throw new HttpError(404, 'blind vote round not found');
@@ -2583,7 +2973,32 @@ export function createApp(o: AppOptions): Server {
       }
       const files = store.insertDataFeed(attachment);
       record(r.id, { type: 'data_feed.added', attachment });
-      return json(201, { attachment, files });
+      // 从上传 CSV/XLSX 自动提取单账本初值并预填持久化（不覆盖用户已手填的字段）
+      const extracted = extractLedgerInitialValuesFromFeeds([attachment], now());
+      let ledgerState = r.ledgerState;
+      if (extracted) {
+        const cal = queryCrossProjectCalibration(store, now(), r.locale);
+        const mergedLedger: SessionLedgerState = {
+          currency: r.ledgerState?.currency ?? extracted.currency ?? 'CNY',
+          fxRate: r.ledgerState?.fxRate ?? extracted.fxRate ?? 1,
+          initialInvest: r.ledgerState?.initialInvest ?? extracted.initialInvest ?? null,
+          monthlyRevenue: r.ledgerState?.monthlyRevenue ?? extracted.monthlyRevenue ?? null,
+          monthlyCost: r.ledgerState?.monthlyCost ?? extracted.monthlyCost ?? null,
+          grossMarginPct: r.ledgerState?.grossMarginPct ?? extracted.grossMarginPct ?? null,
+          unitPrice: r.ledgerState?.unitPrice ?? extracted.unitPrice ?? null,
+          unitCost: r.ledgerState?.unitCost ?? extracted.unitCost ?? null,
+          cac: r.ledgerState?.cac ?? extracted.cac ?? null,
+          paybackMonths: r.ledgerState?.paybackMonths ?? null,
+          stopLossAmount: r.ledgerState?.stopLossAmount ?? null,
+          safetyMarginPct: r.ledgerState?.safetyMarginPct ?? cal.recommendedSafetyMarginPct ?? null,
+          weeklyHoursCap: r.ledgerState?.weeklyHoursCap ?? null,
+          ...(r.ledgerState?.customTools ? { customTools: r.ledgerState.customTools } : {}),
+          extractedFromFileId: extracted.extractedFromFileId,
+          updatedAt: now(),
+        };
+        ledgerState = store.saveLedgerState(r.id, mergedLedger, now());
+      }
+      return json(201, { attachment, files, ...(ledgerState ? { ledgerState } : {}) });
     }
     if (req.method === 'DELETE' && (g = m(/^\/api\/sessions\/([\w-]+)\/files\/([\w-]+)$/))) {
       assertHost();
@@ -2814,6 +3229,7 @@ export function createApp(o: AppOptions): Server {
           dataFeeds: store.listDataFeeds(r.id),
           roomMessages: store.listRoomMessages(r.id),
           participants,
+          locale: r.locale,
         });
         const mergedEvidence = [newEvidence, extraCollabContext].filter(Boolean).join('\n') || undefined;
 
@@ -2904,6 +3320,8 @@ export function createApp(o: AppOptions): Server {
             failedSeats,
           });
         }
+        const clientHour = resolveClientHour(req, b);
+        void maybeDeliverCoachNote(r.id, { extraUserText: message, clientHour });
         return json(200, { userNote, roomMessage, mentionedHumans: resolved.mentionedHumans, replies, failedSeats });
       } finally {
         inFlightMentions.delete(r.id);
@@ -2981,6 +3399,108 @@ export function createApp(o: AppOptions): Server {
   async function handlePublicCollabRoute(req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
     const json = (status: number, v: unknown) => { res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(v)); };
 
+    // 0) M3.5 轻量多工作区隔离认证（工作区码 + 口令签发作用域令牌，各空间会话与私密教练互不可见）
+    if (req.method === 'POST' && url.pathname === '/api/workspaces/auth') {
+      const b = await body(req);
+      const workspaceCode = text(b.workspaceCode, 'workspaceCode', 40);
+      const passcode = text(b.passcode, 'passcode', 120);
+      const authRes = store.authenticateWorkspace(workspaceCode, passcode, now());
+      if (!authRes.ok) {
+        const status = authRes.reason === 'invalid workspace passcode' ? 401 : 400;
+        throw new HttpError(status, authRes.reason);
+      }
+      const resp: WorkspaceAuthResponse = {
+        workspaceId: authRes.tokenRow.workspaceId,
+        workspaceCode: authRes.tokenRow.workspaceCode,
+        workspaceToken: authRes.tokenRow.token,
+        expiresAt: authRes.tokenRow.expiresAt,
+        role: 'workspace_owner',
+      };
+      json(200, resp);
+      return true;
+    }
+
+    // 0.5) M3.5 只读脱敏简报公开访问（严格剥离私密心智教练与谈判预演，支持可选金额打码脱敏）
+    let shMatch: RegExpExecArray | null;
+    if (req.method === 'GET' && (shMatch = /^\/api\/shared\/([\w-]+)$/.exec(url.pathname))) {
+      const share = store.getShareBriefByToken(shMatch[1]);
+      if (!share) throw new HttpError(404, '分享链接不存在');
+      const t = now();
+      if (t >= share.expiresAt) throw new HttpError(410, '该分享链接已过期');
+      const r = store.get(share.sessionId);
+      if (!r) throw new HttpError(404, '对应会话不存在');
+      const isEn = r.locale === 'en-US';
+      const maskText = (s: string): string => {
+        if (!share.maskAmounts) return s;
+        return s.replace(
+          /(?:[¥￥$€£]|RMB|CNY|USD|EUR|GBP|SGD)?\s*\d+(?:[.,]\d+)?\s*(?:亿|万|千|元|块|美元|美金|欧元|英镑|新币|k|m|K|M)\b|(?:[¥￥$€£])\s*\d+(?:[.,]\d+)?/g,
+          isEn ? '[Amount Redacted]' : '[金额已脱敏]',
+        );
+      };
+      const order = r.orch?.order ?? null;
+      const audit = r.orch?.audit ?? null;
+      const verdict = order?.verdict ?? null;
+      const verdictLabel = verdict
+        ? verdictDisplayName(verdict, r.locale)
+        : (isEn ? 'In discussion' : '讨论中');
+      const stopLossCny = order?.stopLossCny ?? r.stopLossCny;
+      const stopLossDisplay = share.maskAmounts
+        ? (isEn ? '[Amount Redacted]' : '[金额已脱敏]')
+        : (stopLossCny > 0 ? formatPlainCny(stopLossCny, r.locale) : (isEn ? 'Not set' : '未设上限'));
+      const summaryPoints = (audit?.conclusion ?? []).map((c) => maskText(c.sentence));
+      if (summaryPoints.length === 0 && r.guide.at(-1)?.preliminaryTake) {
+        summaryPoints.push(maskText(r.guide.at(-1)!.preliminaryTake!));
+      }
+      const opponents = [
+        ...(audit?.vetoes ?? []).map((v) => ({
+          seatName: seatDisplayName(v.seat, r.locale, r.edition, r.seats),
+          veto: true,
+          claim: maskText(v.reason),
+        })),
+        ...(audit?.dissents ?? []).map((d) => ({
+          seatName: seatDisplayName(d.seat, r.locale, r.edition, r.seats),
+          veto: false,
+          claim: maskText(d.claim),
+        })),
+      ];
+      const firstStep = deriveFirstStep48hFromSession({
+        id: r.id,
+        idea: r.idea,
+        edition: r.edition,
+        locale: r.locale,
+        parentId: r.parentId,
+        premise: r.premise,
+        state: r.orch?.state ?? 'grilling',
+        stopLossCny: r.stopLossCny,
+        owner: r.owner,
+        seats: r.seats,
+        utterances: r.orch?.utterances ?? [],
+        order,
+        audit,
+        updatedAt: t,
+      });
+      const briefView: ShareBriefView = {
+        id: share.id,
+        sessionId: r.id,
+        idea: maskText(r.idea),
+        edition: r.edition,
+        locale: r.locale,
+        state: r.orch?.state ?? 'grilling',
+        verdict,
+        verdictLabel,
+        maskAmounts: share.maskAmounts,
+        stopLossDisplay,
+        owner: order?.owner || r.owner || (isEn ? 'TBD' : '待定'),
+        summaryPoints,
+        opponents,
+        firstStep48h: firstStep ? maskText(firstStep) : null,
+        createdAt: share.createdAt,
+        expiresAt: share.expiresAt,
+      };
+      json(200, briefView);
+      return true;
+    }
+
     // 1) 局域网一次性入房令牌核销（无需房主令牌，核销一次立即失效；默认只读旁听权限）
     if (req.method === 'POST' && url.pathname === '/api/invites/redeem') {
       const b = await body(req);
@@ -3054,13 +3574,16 @@ export function createApp(o: AppOptions): Server {
       if (survey.divergenceJson) {
         try { divergenceCard = JSON.parse(survey.divergenceJson); } catch {}
       }
+      const surveyLocale: Locale = survey.locale ?? 'zh-CN';
+      const surveyQuestions = getPartnerMobileSurveyQuestions(surveyLocale);
       const view: PartnerMobileSurveyView = {
         personaId: survey.personaId,
         personaName: survey.personaName,
         ...(persona?.negotiationProfile?.roleTitle ? { roleTitle: persona.negotiationProfile.roleTitle } : {}),
+        locale: surveyLocale,
         status,
         expiresAt: survey.expiresAt,
-        questions: [...PARTNER_MOBILE_SURVEY_QUESTIONS],
+        questions: [...surveyQuestions],
         ...(divergenceCard ? { divergenceCard } : {}),
       };
       json(200, view);
@@ -3077,7 +3600,9 @@ export function createApp(o: AppOptions): Server {
       if (!Array.isArray(b.answers) || b.answers.length === 0) {
         throw new HttpError(400, 'answers must be a non-empty array');
       }
-      const validIds = new Set(PARTNER_MOBILE_SURVEY_QUESTIONS.map((q) => q.id));
+      const surveyLocale: Locale = survey.locale ?? 'zh-CN';
+      const surveyQuestions = getPartnerMobileSurveyQuestions(surveyLocale);
+      const validIds = new Set(surveyQuestions.map((q) => q.id));
       const answers: PartnerMobileSurveyAnswer[] = [];
       for (const item of b.answers) {
         if (!item || typeof item !== 'object') throw new HttpError(400, 'invalid answer');
@@ -3095,7 +3620,8 @@ export function createApp(o: AppOptions): Server {
         card: existing.card,
         profile: existing.negotiationProfile,
         answers,
-        teamChoices: survey.teamChoices,
+        hostChoices: survey.teamChoices,
+        locale: surveyLocale,
         now: t,
       });
       const ok = store.submitPartnerSurvey(survey.token, JSON.stringify(answers), JSON.stringify(merged.divergenceCard), t);
@@ -3105,13 +3631,15 @@ export function createApp(o: AppOptions): Server {
         {
           card: merged.card,
           negotiationProfile: merged.negotiationProfile,
-          ...(existing.verified ? {} : { fidelityPct: merged.estimatedFidelityPct }),
+          ...(existing.verified ? {} : { fidelityPct: merged.materialCoveragePct }),
         },
         t,
       )!;
       json(200, {
         persona: sanitizePersonaResponse(updated),
         divergenceCard: merged.divergenceCard,
+        materialCoveragePct: merged.materialCoveragePct,
+        verifiedFidelityPct: merged.verifiedFidelityPct,
         estimatedFidelityPct: merged.estimatedFidelityPct,
       });
       return true;
@@ -3124,18 +3652,19 @@ export function createApp(o: AppOptions): Server {
     const port = (server.address() as AddressInfo).port;
     const origin = req.headers.origin;
     const allowLanActive = Boolean(o.allowLan) || store.hasAnyActiveLanInviteOrSurvey(now());
+    const publicOrigin = normalizePublicOrigin(o.publicOrigin);
     try {
-      // 防 DNS rebinding：只认本机与受控局域网私有 IPv4，严禁 0.0.0.0 与公网域名
-      if (!isAllowedHostHeader(req.headers.host, port, allowLanActive)) throw new HttpError(403, 'bad host');
+      // 防 DNS rebinding：认本机、受控局域网私有 IPv4 与显式配置的远程 publicOrigin，严禁未授权公网域名
+      if (!isAllowedHostHeader(req.headers.host, port, allowLanActive, publicOrigin)) throw new HttpError(403, 'bad host');
       if (origin !== undefined) {
-        if (!isAllowedOriginHeader(origin, port, origins, allowLanActive)) throw new HttpError(403, 'bad origin');
+        if (!isAllowedOriginHeader(origin, port, origins, allowLanActive, publicOrigin)) throw new HttpError(403, 'bad origin');
         res.setHeader('access-control-allow-origin', origin);
         res.setHeader('vary', 'origin');
       }
       if (req.method === 'OPTIONS') {
         res.writeHead(204, {
           'access-control-allow-methods': 'GET, POST, PUT, DELETE',
-          'access-control-allow-headers': 'content-type, x-arkhe-token, x-arkhe-viewer-id, x-arkhe-filename, last-event-id',
+          'access-control-allow-headers': 'content-type, x-arkhe-token, x-arkhe-viewer-id, x-arkhe-client-hour, x-arkhe-filename, last-event-id',
           'access-control-max-age': '600',
         });
         return res.end();
@@ -3152,11 +3681,16 @@ export function createApp(o: AppOptions): Server {
       if (typeof given !== 'string' || !given) throw new HttpError(401, 'bad token');
       let auth: AuthContext;
       if (safeEqual(given, token)) {
-        auth = { kind: 'host' };
+        auth = { kind: 'host', workspaceId: 'default' };
       } else {
-        const participant = store.getParticipantByAccessToken(given);
-        if (!participant) throw new HttpError(401, 'bad token');
-        auth = { kind: 'guest', sessionId: participant.sessionId, participant };
+        const wsToken = store.getWorkspaceByToken(given, now());
+        if (wsToken) {
+          auth = { kind: 'host', workspaceId: wsToken.workspaceId, workspaceCode: wsToken.workspaceCode, isWorkspaceScoped: true };
+        } else {
+          const participant = store.getParticipantByAccessToken(given);
+          if (!participant) throw new HttpError(401, 'bad token');
+          auth = { kind: 'guest', sessionId: participant.sessionId, participant };
+        }
       }
       await route(req, res, url, auth, port);
     } catch (e: any) {
@@ -3649,8 +4183,17 @@ export function resolveOrCreateServerToken(
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const port = Number(process.env.ARKHE_PORT ?? process.env.PORT ?? 8787);
   const lanEnabled = process.env.ARKHE_LAN === '1';
-  const bindHost = resolveSafeBindHost(process.env.ARKHE_BIND_HOST, lanEnabled);
   mkdirSync('.arkhe', { recursive: true, mode: 0o700 });
+  const envRemoteSecret = process.env.ARKHE_ACCESS_SECRET?.trim();
+  const token = resolveOrCreateServerToken('.arkhe/token', envRemoteSecret || process.env.ARKHE_TOKEN);
+  const rawBindHost = process.env.ARKHE_BIND_HOST?.trim();
+  // 远程模式（ARKHE_BIND_HOST=0.0.0.0）：强制有 ≥16 位强密钥（优先 ARKHE_ACCESS_SECRET，否则自动生成强 64 位口令），绝不无鉴权暴露公网
+  const bindHost = resolveSafeBindHost(
+    rawBindHost,
+    lanEnabled,
+    rawBindHost === '0.0.0.0' ? { remoteAccessSecret: envRemoteSecret || token } : undefined,
+  );
+  const publicOrigin = normalizePublicOrigin(process.env.ARKHE_PUBLIC_ORIGIN);
   const channels = new Map<ChannelId, SeatChannel>();
   if (process.env.ARKHE_CASSETTE) {
     const repoRoot = fileURLToPath(new URL('../../..', import.meta.url));
@@ -3666,7 +4209,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     channels.set('ollama', new OllamaChannel());
     channels.set('codex-cli', new CodexCliChannel());
   }
-  const token = resolveOrCreateServerToken('.arkhe/token');
   const defaultStatic = fileURLToPath(new URL('../../workbench/dist', import.meta.url));
   const staticDir = process.env.ARKHE_STATIC_DIR ?? (existsSync(defaultStatic) ? defaultStatic : undefined);
   const orcadClient = process.env.ARKHE_CASSETTE
@@ -3679,14 +4221,16 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     store: new Store('.arkhe/arkhe.db'), router: new Router(channels, DEFAULT_BINDINGS), token,
     rsiDataDir: '.arkhe/rsi',
     allowLan: lanEnabled || bindHost !== '127.0.0.1',
-    ...(bindHost !== '127.0.0.1' ? { lanIp: bindHost } : {}),
+    ...(bindHost !== '127.0.0.1' && bindHost !== '0.0.0.0' ? { lanIp: bindHost } : {}),
+    ...(publicOrigin ? { publicOrigin } : {}),
     ...(orcadClient ? { orcadClient } : {}),
     ...(staticDir ? { staticDir } : {}),
     ...(process.env.ARKHE_ORIGINS ? { origins: process.env.ARKHE_ORIGINS.split(',') } : {}),
   });
   app.listen(port, bindHost, () => {
-    const url = `http://${bindHost}:${port}/#t=${token}`;
-    console.log(`arkhe server ${url}  token → .arkhe/token`);
-    if (process.env.ARKHE_NO_OPEN !== '1') openBrowser(url);
+    const displayBase = publicOrigin ?? `http://${bindHost === '0.0.0.0' ? detectLanIpv4() : bindHost}:${port}`;
+    const url = `${displayBase}/#t=${token}`;
+    console.log(`arkhe server listening on ${bindHost}:${port}  url=${url}  token → .arkhe/token`);
+    if (process.env.ARKHE_NO_OPEN !== '1' && bindHost !== '0.0.0.0') openBrowser(url);
   });
 }

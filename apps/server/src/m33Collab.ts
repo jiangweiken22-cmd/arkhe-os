@@ -1,9 +1,11 @@
 // M3.3 服务端辅助模块：局域网安全绑定与 Host 校验（严禁 0.0.0.0）、@混编（真人 + AI 顾问 + 合伙人分身）路由解析。
+import type { IncomingMessage } from 'node:http';
 import { networkInterfaces } from 'node:os';
 import {
   CORE_SEATS,
   type DataFeedAttachment,
   type GuideTurn,
+  type Locale,
   type RoomChatMessage,
   type RoomParticipant,
   type SeatId,
@@ -43,12 +45,25 @@ export function detectLanIpv4(): string {
   return candidates[0] ?? '127.0.0.1';
 }
 
-/** 校验监听绑定地址：只允许 127.0.0.1 / localhost 或本机明确私有局域网 IPv4，硬拒绝 0.0.0.0 / :: 裸奔。 */
-export function resolveSafeBindHost(rawHost?: string, lanEnabled = false): string {
+export interface RemoteBindOptions {
+  /** 显式远程安全模式所需的强访问口令（≥16 字符），绝不允许无鉴权暴露 0.0.0.0 */
+  remoteAccessSecret?: string;
+}
+
+/**
+ * 校验监听绑定地址：
+ * - 默认只允许 127.0.0.1 / localhost 或明确私有局域网 IPv4，硬拒绝无鉴权 0.0.0.0 / :: 裸奔；
+ * - M3.5 远程部署模式：显式设置 ARKHE_BIND_HOST=0.0.0.0 且提供强访问密钥（≥16 字符）时允许绑定 0.0.0.0。
+ */
+export function resolveSafeBindHost(rawHost?: string, lanEnabled = false, opts?: RemoteBindOptions): string {
   const host = rawHost?.trim();
   if (host) {
     if (host === '0.0.0.0' || host === '::' || host === '*') {
-      throw new Error('安全红线：禁止绑定 0.0.0.0 / :: 全网卡，请绑定 127.0.0.1 或明确的局域网私有 IPv4 地址');
+      const secret = opts?.remoteAccessSecret?.trim() ?? '';
+      if (host === '0.0.0.0' && secret.length >= 16) {
+        return '0.0.0.0';
+      }
+      throw new Error('安全红线：禁止无鉴权绑定 0.0.0.0 / :: 全网卡，请绑定 127.0.0.1 / 私有局域网 IPv4，或配置 ≥16 位强 ARKHE_ACCESS_SECRET 开启远程模式');
     }
     if (host === '127.0.0.1' || host === 'localhost' || isPrivateLanIpv4(host)) {
       return host;
@@ -58,20 +73,70 @@ export function resolveSafeBindHost(rawHost?: string, lanEnabled = false): strin
   return lanEnabled ? detectLanIpv4() : '127.0.0.1';
 }
 
+export function normalizePublicOrigin(rawOrigin?: string): string | undefined {
+  const trimmed = rawOrigin?.trim();
+  if (!trimmed) return undefined;
+  try {
+    const u = new URL(trimmed);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return undefined;
+    return u.origin;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * 解析面向公网/局域网分享链接与二维码的外部基址：
+ * 1) 优先显式环境变量 ARKHE_PUBLIC_ORIGIN (https://...)
+ * 2) 其次兼容反向代理头 X-Forwarded-Proto + X-Forwarded-Host（安全字符白名单校验）
+ * 3) 回退本机私有局域网地址 http://<lanIp>:<port>
+ */
+export function resolvePublicBaseUrl(
+  req: Pick<IncomingMessage, 'headers'> | undefined,
+  port: number,
+  lanIp: string,
+  publicOrigin?: string,
+): string {
+  const explicit = normalizePublicOrigin(publicOrigin);
+  if (explicit) return explicit;
+  if (req) {
+    const xfHostRaw = req.headers['x-forwarded-host'];
+    const xfProtoRaw = req.headers['x-forwarded-proto'];
+    const xfHost = typeof xfHostRaw === 'string' ? xfHostRaw.split(',')[0].trim() : '';
+    const xfProto = typeof xfProtoRaw === 'string' ? xfProtoRaw.split(',')[0].trim().toLowerCase() : '';
+    if (xfHost && /^[a-z0-9.-]+(?::\d{1,5})?$/i.test(xfHost) && xfHost !== '0.0.0.0' && (xfProto === 'http' || xfProto === 'https')) {
+      return `${xfProto}://${xfHost}`;
+    }
+  }
+  return `http://${lanIp}:${port}`;
+}
+
 /**
  * 校验 HTTP Host 头（防 DNS rebinding）：
  * - 始终放行 127.0.0.1:<port> / localhost:<port>
- * - 当局域网协作开启或传入明确局域网 IP 时，仅放行 RFC1918 私有 IPv4:<port> 与 *.local:<port>
- * - 严格拒绝外部公网域名、公网 IP 与 0.0.0.0
+ * - 当局域网协作开启时，放行 RFC1918 私有 IPv4:<port> 与 *.local:<port>
+ * - 当远程模式配置了 publicOrigin（如 https://arkhe.example.com）时，放行匹配该公网域名（含带/不带端口与反代内网直连）
+ * - 严格拒绝未授权公网域名与 0.0.0.0
  */
 export function isAllowedHostHeader(
   hostHeader: string | undefined,
   port: number,
   allowLan: boolean,
+  publicOrigin?: string,
 ): boolean {
   if (!hostHeader) return false;
   if (hostHeader === `127.0.0.1:${port}` || hostHeader === `localhost:${port}` || hostHeader === `[::1]:${port}`) {
     return true;
+  }
+  const normalizedPub = normalizePublicOrigin(publicOrigin);
+  if (normalizedPub) {
+    try {
+      const pubUrl = new URL(normalizedPub);
+      const lower = hostHeader.toLowerCase();
+      if (lower === pubUrl.host.toLowerCase() || lower === pubUrl.hostname.toLowerCase() || lower === `${pubUrl.hostname.toLowerCase()}:${port}`) {
+        return true;
+      }
+    } catch {}
   }
   if (!allowLan) return false;
   const suffix = `:${port}`;
@@ -81,15 +146,18 @@ export function isAllowedHostHeader(
   return isPrivateLanIpv4(hostname) || MDNS_LOCAL_RE.test(hostname);
 }
 
-/** 校验 Origin 头（支持本机与局域网同端口前端源） */
+/** 校验 Origin 头（支持本机、局域网与显式配置的远程 publicOrigin） */
 export function isAllowedOriginHeader(
   origin: string,
   port: number,
   extraOrigins: ReadonlySet<string>,
   allowLan: boolean,
+  publicOrigin?: string,
 ): boolean {
   if (extraOrigins.has(origin)) return true;
   if (origin === `http://127.0.0.1:${port}` || origin === `http://localhost:${port}`) return true;
+  const normalizedPub = normalizePublicOrigin(publicOrigin);
+  if (normalizedPub && origin === normalizedPub) return true;
   if (!allowLan) return false;
   try {
     const u = new URL(origin);
@@ -188,8 +256,10 @@ export function resolveMixedMentionTargets(input: {
     return { targetSeats: [], mentionedHumans, error: 'targetSeats must be an array of seat ids' };
   }
 
-  // 4) 如果显式传了空数组 targetSeats: [] 且命中了真人 → 纯真人点名，不调 AI
-  if (Array.isArray(targetSeats) && targetSeats.length === 0 && mentionedHumans.length > 0) {
+  const hasExplicitTargetHumans = Array.isArray(targetHumanIds) && targetHumanIds.some((x) => typeof x === 'string' && x.trim().length > 0);
+
+  // 4) 若请求含 targetHumanIds 且 targetSeats 为空数组（或命中真人且 targetSeats 为空数组）→ 纯真人点名，严格绝不触发 AI 抢答
+  if (Array.isArray(targetSeats) && targetSeats.length === 0 && (mentionedHumans.length > 0 || hasExplicitTargetHumans)) {
     return { targetSeats: [], mentionedHumans };
   }
 
@@ -197,8 +267,8 @@ export function resolveMixedMentionTargets(input: {
   const hasExplicitAiAll = MENTION_EVERYONE_MIXED_RE.test(message) || MENTION_ALL_AI_RE.test(strippedForAi);
   const stillHasAt = /@[^\s,，。！!？?:：;；]+/.test(strippedForAi.replace(MENTION_ALL_HUMANS_RE, ''));
 
-  if (mentionedHumans.length > 0 && !hasExplicitAiAll && !stillHasAt) {
-    // 纯点名真人（如 `@老周 帮我看下上月房租`），不强行调用 AI 顾问
+  if ((mentionedHumans.length > 0 || hasExplicitTargetHumans) && !hasExplicitAiAll && !stillHasAt) {
+    // 纯点名真人（如 `@老周 帮我看下上月房租` 或显式传 targetHumanIds 且未点名 AI），绝不触发 AI 抢答
     return { targetSeats: [], mentionedHumans };
   }
 
@@ -227,18 +297,22 @@ export function buildCollabExtraContext(input: {
   dataFeeds?: readonly DataFeedAttachment[];
   roomMessages?: readonly RoomChatMessage[];
   participants?: readonly RoomParticipant[];
+  locale?: Locale;
 }): string {
+  const isEn = input.locale === 'en-US';
   const parts: string[] = [];
-  const feedBlock = formatDataFeedsForPrompt(input.dataFeeds, 1400);
+  const feedBlock = formatDataFeedsForPrompt(input.dataFeeds, 1400, input.locale ?? 'zh-CN');
   if (feedBlock) parts.push(feedBlock);
   if (input.participants && input.participants.length > 1) {
     parts.push(
-      `【当前同房真人参与者】${input.participants.map((p) => `${p.displayName}${p.roleTitle ? `（${p.roleTitle}）` : ''}`).join('、')}`,
+      isEn
+        ? `[Human participants in room] ${input.participants.map((p) => `${p.displayName}${p.roleTitle ? ` (${p.roleTitle})` : ''}`).join(', ')}`
+        : `【当前同房真人参与者】${input.participants.map((p) => `${p.displayName}${p.roleTitle ? `（${p.roleTitle}）` : ''}`).join('、')}`,
     );
   }
   if (input.roomMessages && input.roomMessages.length > 0) {
-    const recent = input.roomMessages.slice(-5).map((m) => `- ${m.senderName}：${m.text.slice(0, 140)}`);
-    parts.push(`【房间近期真人讨论】\n${recent.join('\n')}`);
+    const recent = input.roomMessages.slice(-5).map((m) => `- ${m.senderName}: ${m.text.slice(0, 140)}`);
+    parts.push(isEn ? `[Recent room discussion]\n${recent.join('\n')}` : `【房间近期真人讨论】\n${recent.join('\n')}`);
   }
   return parts.join('\n');
 }

@@ -1,5 +1,6 @@
 // M3.3 聊天记录 + 3 分钟问卷蒸馏合伙人分身 & 谈判预演纯逻辑引擎（本机 redact 隐私保护，支持真实模型与离线兜底）。
 import type {
+  Locale,
   NegotiationDifficulty,
   NegotiationRehearsal,
   NegotiationStance,
@@ -83,6 +84,74 @@ export const PARTNER_QUESTIONNAIRE_3MIN: readonly PartnerQuestionnaireItem[] = [
     ],
   },
 ] as const;
+
+export const PARTNER_QUESTIONNAIRE_3MIN_EN: readonly PartnerQuestionnaireItem[] = [
+  {
+    id: 'risk_appetite',
+    title: 'How They Bet',
+    prompt: 'When a new opportunity has both upside and risk, how does this partner usually decide?',
+    options: [
+      { value: 'pilot_first', label: 'Run a tiny 2-week paid pilot first; scale only after real cash lands', signal: 'small paid tests first' },
+      { value: 'window_first', label: 'Set a hard max-loss cap and move fast to grab the timing window', signal: 'speed with a loss cap' },
+      { value: 'cash_safe', label: 'Insist on airtight payback math and cash buffer before touching it', signal: 'cash safety first' },
+    ],
+  },
+  {
+    id: 'conflict_style',
+    title: 'Handling Disagreement',
+    prompt: 'When the team disagrees, what does this partner usually do?',
+    options: [
+      { value: 'direct_numbers', label: 'Voice objections openly and walk through the ledger line by line', signal: 'direct, numbers-driven' },
+      { value: 'written_criteria', label: 'Write down clear pass/fail criteria and let a small test settle it', signal: 'test-settled criteria' },
+      { value: 'owner_decides', label: 'Air all risks clearly, then let the single owner decide and own the outcome', signal: 'clear single-owner accountability' },
+    ],
+  },
+  {
+    id: 'bottom_line',
+    title: 'Hard Red Line',
+    prompt: 'What makes this partner walk away or veto a deal immediately?',
+    options: [
+      { value: 'cash_bleed', label: 'Long payment terms, open-ended cash outlay, or cashflow crunch', signal: 'protects cashflow strictly' },
+      { value: 'equity_control', label: 'Unfair equity split, vague exit terms, or blurred decision rights', signal: 'protects equity & governance' },
+      { value: 'compliance_trust', label: 'Grey-area compliance shortcuts or overpromising to customers', signal: 'protects compliance & trust' },
+      { value: 'execution_drift', label: 'Big talk with no full-time owner or blurred accountability', signal: 'demands clear execution ownership' },
+    ],
+  },
+  {
+    id: 'negotiation_posture',
+    title: 'Negotiation Style',
+    prompt: 'At the table on price, splits, or terms, which style fits them best?',
+    options: [
+      { value: 'firm_anchor', label: 'Set a firm anchor early, press for proof, and rarely budge on price', signal: 'firm anchor, press for proof' },
+      { value: 'conditional_swap', label: 'Never give free concessions—every give must trade for a concrete get', signal: 'strict give-and-get trades' },
+      { value: 'long_term_win', label: 'Willing to yield small points upfront to lock in a larger long-term win', signal: 'long-term partnership focus' },
+    ],
+  },
+  {
+    id: 'concession_trigger',
+    title: 'What Makes Them Move',
+    prompt: 'What concrete proof actually convinces this partner to say yes?',
+    options: [
+      { value: 'cash_deposit', label: 'Upfront deposit, prepayments, or shorter payment terms', signal: 'cash upfront & faster payback' },
+      { value: 'real_proof', label: 'Real repeat orders, signed contracts, or verified customer bills', signal: 'verified customer proof' },
+      { value: 'exit_clause', label: 'Written milestones, vesting/exit clauses, and a hard stop-loss floor', signal: 'written milestones & downside cap' },
+    ],
+  },
+  {
+    id: 'speaking_tone',
+    title: 'How They Talk',
+    prompt: 'How do they typically sound in group chats or meetings?',
+    options: [
+      { value: 'sharp_direct', label: 'Blunt and straight to the riskiest flaw with sharp follow-up questions', signal: 'blunt and razor-sharp' },
+      { value: 'calm_data', label: 'Calm and methodical—breaks down unit math and brings counterexamples', signal: 'calm, math-focused' },
+      { value: 'pragmatic_warm', label: 'Acknowledges what works first, then calmly flags the gap and offers a middle ground', signal: 'pragmatic and constructive' },
+    ],
+  },
+] as const;
+
+export function getPartnerQuestionnaire3Min(locale: Locale = 'zh-CN'): readonly PartnerQuestionnaireItem[] {
+  return locale === 'en-US' ? PARTNER_QUESTIONNAIRE_3MIN_EN : PARTNER_QUESTIONNAIRE_3MIN;
+}
 
 export interface ParsedChatMessage {
   speaker: string;
@@ -393,6 +462,13 @@ export function distillPartnerTwinProfile(input: {
           : '先核对双方投入与风险分担再报价',
   };
 
+  const materialCoveragePct = estimatePartnerMaterialCoveragePct({
+    quoteCount: safeQuotes.length,
+    questionnaireCount: input.questionnaire?.length ?? 0,
+    mobileSurveyCount: 0,
+    rehearsalRounds: 0,
+  });
+
   return {
     card,
     negotiationProfile: {
@@ -415,16 +491,111 @@ export function distillPartnerTwinProfile(input: {
           rewindCount: 0,
         },
       },
-      estimatedFidelityPct: estimatePartnerFidelityPct({
-        quoteCount: safeQuotes.length,
-        questionnaireCount: input.questionnaire?.length ?? 0,
-        mobileSurveyCount: 0,
-        rehearsalRounds: 0,
-      }),
+      materialCoveragePct,
+      verifiedFidelityPct: null,
+      distilledByLlm: false,
+      estimatedFidelityPct: materialCoveragePct,
     },
     extractedQuotes: safeQuotes.slice(0, 6),
     speakers: parsedChat?.speakers ?? [],
   };
+}
+
+export type PartnerLlmCaller = (args: {
+  system: string;
+  prompt: string;
+}) => Promise<{ text: string; model?: string; channel?: string }>;
+
+/**
+ * M3.5 真 LLM 合伙人三源蒸馏：
+ * - 强制先过本机 redact() 脱敏（原始手机号/邮箱/金额/身份证绝不外发）；
+ * - 在线模型可用时提炼五层真实决策画像与高频口头禅；
+ * - 离线/超时/输出非法 JSON 时自动无感降级回正则兜底，绝不报错中断。
+ */
+export async function distillPartnerTwinWithLlm(
+  input: Parameters<typeof distillPartnerTwinProfile>[0] & { locale?: Locale },
+  callModel?: PartnerLlmCaller | null,
+): Promise<ReturnType<typeof distillPartnerTwinProfile>> {
+  const base = distillPartnerTwinProfile(input);
+  if (!callModel) return base;
+  const hasMaterial = base.extractedQuotes.length > 0 || Boolean(input.notes?.trim()) || Boolean(input.chatTranscript?.trim());
+  if (!hasMaterial) return base;
+
+  const isEn = input.locale === 'en-US';
+  const redactedNotes = input.notes ? redact(input.notes).text.slice(0, 800) : '';
+  const redactedQuotes = base.extractedQuotes.slice(0, 10).map((q) => redact(q).text);
+  const redactedPrefs = (input.preferences ?? []).slice(0, 8).map((p) => redact(p).text);
+
+  const system = isEn
+    ? [
+        'You distill a real partner decision profile from already-redacted chat quotes and notes.',
+        'Output ONLY one JSON object, no extra text:',
+        '{"mentalModel":"core decision lens (<=120 chars)","heuristics":"habitual decision rules (<=120 chars)","redLines":"non-negotiable red lines (<=120 chars)","tone":"how they speak (<=100 chars)","blindSpots":"likely blind spots (<=100 chars)","catchphrases":["up to 3 short recurring phrases"],"riskAppetite":"short label","conflictStyle":"short label","bottomLine":"short label","negotiationPosture":"short label","concessionTrigger":"short label","openingStyle":"short label"}',
+        'Ground every field strictly in the provided redacted excerpts; never invent facts.',
+      ].join('\n')
+    : [
+        '你要从已本地脱敏的微信/飞书聊天记录与备注中，提炼这位合伙人的五层真实决策画像与高频口头禅。',
+        '严格只输出一个 JSON 对象，不要附加解释：',
+        '{"mentalModel":"核心决策逻辑（≤100字）","heuristics":"习惯性判断与松口规则（≤100字）","redLines":"不可碰红线（≤100字）","tone":"真实说话风格与节奏（≤80字）","blindSpots":"可能存在的盲区（≤80字）","catchphrases":["最多3条真实高频口头禅/短句"],"riskAppetite":"出手风格","conflictStyle":"分歧处理","bottomLine":"红线底牌","negotiationPosture":"谈判姿态","concessionTrigger":"松口开关","openingStyle":"开场习惯"}',
+        '要求：所有判断必须严格基于下方脱敏原话，说人话不用黑话，严禁编造原话里没有的经历。',
+      ].join('\n');
+
+  const promptLines = [
+    isEn ? `Partner: ${redact(input.name).text}${input.roleTitle ? ` (${redact(input.roleTitle).text})` : ''}` : `合伙人：${redact(input.name).text}${input.roleTitle ? `（${redact(input.roleTitle).text}）` : ''}`,
+    ...(redactedNotes ? [isEn ? `Notes: ${redactedNotes}` : `补充背景：${redactedNotes}`] : []),
+    ...(redactedPrefs.length ? [isEn ? `Preferences: ${redactedPrefs.join('; ')}` : `已知偏好：${redactedPrefs.join('；')}`] : []),
+    ...(redactedQuotes.length
+      ? [isEn ? 'Redacted chat excerpts:' : '脱敏聊天原话：', ...redactedQuotes.map((q, i) => `${i + 1}. ${q}`)]
+      : []),
+  ];
+
+  try {
+    const res = await callModel({ system, prompt: promptLines.join('\n') });
+    const parsed = extractJson(res.text) as Record<string, unknown> | undefined;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return base;
+
+    const str = (k: string, fallback: string, max: number) =>
+      typeof parsed[k] === 'string' && (parsed[k] as string).trim().length >= 3
+        ? redact((parsed[k] as string).trim()).text.slice(0, max)
+        : fallback;
+
+    const llmCard = sanitizePersona({
+      mentalModel: str('mentalModel', base.card.mentalModel, 160),
+      heuristics: str('heuristics', base.card.heuristics, 160),
+      redLines: str('redLines', base.card.redLines, 140),
+      tone: str('tone', base.card.tone, 140),
+      blindSpots: str('blindSpots', base.card.blindSpots, 120),
+      simulatedDisclaimer: true,
+    }) ?? base.card;
+
+    const llmCatchphrases = Array.isArray(parsed.catchphrases)
+      ? parsed.catchphrases
+          .filter((x): x is string => typeof x === 'string' && x.trim().length >= 3)
+          .map((x) => redact(x.trim()).text.slice(0, 48))
+          .slice(0, 3)
+      : [];
+
+    const nextProfile: PartnerNegotiationProfile = {
+      ...base.negotiationProfile,
+      catchphrases: llmCatchphrases.length > 0 ? llmCatchphrases : base.negotiationProfile.catchphrases,
+      riskAppetite: str('riskAppetite', base.negotiationProfile.riskAppetite, 100),
+      conflictStyle: str('conflictStyle', base.negotiationProfile.conflictStyle, 100),
+      bottomLine: str('bottomLine', base.negotiationProfile.bottomLine, 120),
+      negotiationPosture: str('negotiationPosture', base.negotiationProfile.negotiationPosture, 100),
+      concessionTrigger: str('concessionTrigger', base.negotiationProfile.concessionTrigger, 120),
+      speakingTone: llmCard.tone,
+      openingStyle: str('openingStyle', base.negotiationProfile.openingStyle, 100),
+      distilledByLlm: true,
+    };
+
+    return {
+      ...base,
+      card: llmCard,
+      negotiationProfile: nextProfile,
+    };
+  } catch {
+    return base;
+  }
 }
 
 /** 3 分钟手机二选一情境问卷题库（6 道真实生意二选一情境，发给合伙人本人手机填写并生成团队分歧对照卡） */
@@ -479,9 +650,84 @@ export const PARTNER_MOBILE_SURVEY_QUESTIONS: readonly PartnerMobileSurveyQuesti
   },
 ] as const;
 
+export const PARTNER_MOBILE_SURVEY_QUESTIONS_EN: readonly PartnerMobileSurveyQuestion[] = [
+  {
+    id: 'ms-1',
+    dimension: 'Launch Pace',
+    scenario: 'You do not have your first 10 paid orders yet, but a rival may launch next month. You prefer:',
+    optionA: 'Spend 2 weeks taking real deposits on a minimal offer before spending real budget',
+    optionB: 'Cap the max loss and launch right away to claim the market window first',
+    teamBaselineChoice: 0,
+  },
+  {
+    id: 'ms-2',
+    dimension: 'Cash & Payment Terms',
+    scenario: 'A big client offers a high-margin order but insists on net-90 payment, requiring upfront cash. You prefer:',
+    optionA: 'Require a prepayment or shrink the order size—never squeeze cashflow',
+    optionB: 'Take the flagship deal first if the contract and client reputation are solid',
+    teamBaselineChoice: 0,
+  },
+  {
+    id: 'ms-3',
+    dimension: 'Pricing & Margin',
+    scenario: 'Early buyers say "looks good, a bit pricey" and conversion is half your target. Your first move:',
+    optionA: 'Hold the price floor, dig into real objections, and sharpen the value/offer first',
+    optionB: 'Run a limited intro discount to pull in early volume and win back margin on repeats',
+    teamBaselineChoice: 0,
+  },
+  {
+    id: 'ms-4',
+    dimension: 'Co-Founder Deadlock',
+    scenario: 'Two partners strongly disagree on direction and neither can convince the other. You prefer:',
+    optionA: 'Write down clear pass/fail metrics and run a 2-week small test to settle it',
+    optionB: 'Let the single lead for that area make the call and own the result',
+    teamBaselineChoice: 0,
+  },
+  {
+    id: 'ms-5',
+    dimension: 'Equity & Vesting',
+    scenario: 'Bringing on a key teammate with ownership upside. Which setup do you prefer:',
+    optionA: 'Start with profit-sharing and milestones; vest real equity after 1 year of delivery',
+    optionB: 'Grant clear equity upfront to lock in full commitment from day one',
+    teamBaselineChoice: 0,
+  },
+  {
+    id: 'ms-6',
+    dimension: 'Stop-Loss Discipline',
+    scenario: 'Three months in, half the budget is spent and repeat rates miss target, yet the team wants to keep pushing. You:',
+    optionA: 'Honor the pre-agreed stop-loss line immediately and save remaining cash to pivot',
+    optionB: 'Change the core playbook once and allow one final 30-day test before shutting down',
+    teamBaselineChoice: 0,
+  },
+] as const;
+
+export function getPartnerMobileSurveyQuestions(locale: Locale = 'zh-CN'): readonly PartnerMobileSurveyQuestion[] {
+  return locale === 'en-US' ? PARTNER_MOBILE_SURVEY_QUESTIONS_EN : PARTNER_MOBILE_SURVEY_QUESTIONS;
+}
+
 /**
- * 沿用既有 distillPersonaLocal 一致率口径（基础 68 + 每条语录 +4，单源封顶 92），
- * 当三源（① 聊天记录 + ② 3 分钟手机问卷 + ③ 1v1 谈判练手）汇合时给出诚实的一致率估算（上限 96%）。
+ * 诚实计算「素材覆盖度」materialCoveragePct（0..100）：
+ * 绝不把“贴 6 句话”虚标为 92% 一致率！
+ * - 聊天/语录素材：最高 45%（每条 +5%，6 条仅 30%）
+ * - 发起人 6 题侧写问卷：最高 20%
+ * - 合伙人本人 3 分钟手机问卷：最高 25%
+ * - 1v1 谈判练手迭代：最高 10%
+ */
+export function estimatePartnerMaterialCoveragePct(input: {
+  quoteCount: number;
+  questionnaireCount?: number;
+  mobileSurveyCount?: number;
+  rehearsalRounds?: number;
+}): number {
+  const quoteScore = Math.min(45, Math.max(0, input.quoteCount) * 5);
+  const qScore = Math.min(20, Math.round((Math.min(6, Math.max(0, input.questionnaireCount ?? 0)) / 6) * 20));
+  const surveyScore = Math.min(25, Math.round((Math.min(6, Math.max(0, input.mobileSurveyCount ?? 0)) / 6) * 25));
+  const rehearsalScore = Math.min(10, Math.max(0, input.rehearsalRounds ?? 0) * 3);
+  return Math.max(0, Math.min(100, quoteScore + qScore + surveyScore + rehearsalScore));
+}
+
+/**
+ * 兼容旧函数名：返回诚实素材覆盖度（未做 10 题盲测/实测前绝不虚标 92% 一致率）。
  */
 export function estimatePartnerFidelityPct(input: {
   quoteCount: number;
@@ -489,31 +735,33 @@ export function estimatePartnerFidelityPct(input: {
   mobileSurveyCount?: number;
   rehearsalRounds?: number;
 }): number {
-  const quoteBase = Math.min(92, 68 + Math.min(Math.max(0, input.quoteCount), 6) * 4);
-  const qBonus = Math.min(4, Math.floor((input.questionnaireCount ?? 0) / 2));
-  const surveyBonus = input.mobileSurveyCount && input.mobileSurveyCount >= 4 ? 6 : Math.min(4, input.mobileSurveyCount ?? 0);
-  const rehearsalBonus = input.rehearsalRounds && input.rehearsalRounds >= 2 ? 3 : input.rehearsalRounds ? 1 : 0;
-  const total = quoteBase + qBonus + surveyBonus + rehearsalBonus;
-  const cap = (input.mobileSurveyCount ?? 0) >= 4 ? 96 : 92;
-  return Math.max(55, Math.min(cap, Math.round(total)));
+  return estimatePartnerMaterialCoveragePct(input);
 }
 
-/** 对比合伙人手机问卷答案与团队预设基线，生成「团队分歧对照卡」 */
+/** 对比合伙人手机问卷答案与房主立场基线（hostChoices / teamChoices），生成真实的「你 vs 合伙人」团队分歧对照卡 */
 export function buildTeamDivergenceCard(input: {
   partnerName: string;
   answers: readonly PartnerMobileSurveyAnswer[];
   questions?: readonly PartnerMobileSurveyQuestion[];
+  hostChoices?: Readonly<Record<string, 0 | 1>>;
   teamChoices?: Readonly<Record<string, 0 | 1>>;
+  locale?: Locale;
   now?: number;
 }): TeamDivergenceCard {
-  const questions = input.questions ?? PARTNER_MOBILE_SURVEY_QUESTIONS;
+  const locale = input.locale ?? 'zh-CN';
+  const isEn = locale === 'en-US';
+  const questions = input.questions ?? getPartnerMobileSurveyQuestions(locale);
+  const baselineChoices = input.hostChoices && Object.keys(input.hostChoices).length > 0
+    ? input.hostChoices
+    : input.teamChoices;
+  const hasHostBaseline = Boolean(baselineChoices && Object.keys(baselineChoices).length > 0);
   const ansMap = new Map(input.answers.map((a) => [a.questionId, a.choice]));
   const items: TeamDivergenceItem[] = [];
 
   for (const q of questions) {
     const partnerChoice = ansMap.get(q.id);
     if (partnerChoice === undefined) continue;
-    const teamChoice = input.teamChoices?.[q.id] ?? q.teamBaselineChoice;
+    const teamChoice = baselineChoices?.[q.id] ?? q.teamBaselineChoice;
     const aligned = partnerChoice === teamChoice;
     const partnerChoiceLabel = partnerChoice === 0 ? q.optionA : q.optionB;
     const teamChoiceLabel = teamChoice === 0 ? q.optionA : q.optionB;
@@ -524,9 +772,13 @@ export function buildTeamDivergenceCard(input: {
       partnerChoiceLabel,
       teamChoiceLabel,
       aligned,
-      coachingNote: aligned
-        ? `双方在「${q.dimension}」上看法一致，可直接按此默契推进`
-        : `双方在「${q.dimension}」存在明显分歧，建议正式拍板前先就这一项对齐底线`,
+      coachingNote: isEn
+        ? (aligned
+          ? `You and ${input.partnerName} agree on "${q.dimension}"—easy to align here.`
+          : `Clear gap between you and ${input.partnerName} on "${q.dimension}"—settle this before committing.`)
+        : (aligned
+          ? `你和${input.partnerName}在「${q.dimension}」上看法一致，可直接按此默契推进`
+          : `你和${input.partnerName}在「${q.dimension}」存在明显分歧，建议正式拍板前先就这一项对齐底线`),
     });
   }
 
@@ -534,12 +786,17 @@ export function buildTeamDivergenceCard(input: {
   const alignedCount = items.filter((i) => i.aligned).length;
   const divergentCount = totalQuestions - alignedCount;
   const alignmentPct = totalQuestions > 0 ? Math.round((alignedCount / totalQuestions) * 100) : 0;
-  const headline =
-    totalQuestions === 0
+  const headline = isEn
+    ? (totalQuestions === 0
+      ? 'Waiting for partner responses'
+      : divergentCount === 0
+        ? `100% aligned between you and ${input.partnerName} (${alignedCount}/${totalQuestions})`
+        : `${divergentCount}/${totalQuestions} key disagreements between you and ${input.partnerName} (${alignmentPct}% aligned)—talk these through first`)
+    : (totalQuestions === 0
       ? '尚未收到合伙人问卷作答'
       : divergentCount === 0
-        ? `与团队基线 100% 同步（${alignedCount}/${totalQuestions} 题一致）`
-        : `共 ${divergentCount}/${totalQuestions} 个关键维度有分歧（一致率 ${alignmentPct}%），建议先谈分歧项`;
+        ? `你与${input.partnerName}立场 100% 同步（${alignedCount}/${totalQuestions} 题一致）`
+        : `你与${input.partnerName}在 ${divergentCount}/${totalQuestions} 个关键维度有分歧（一致率 ${alignmentPct}%），建议先谈分歧项`);
 
   return {
     partnerName: input.partnerName,
@@ -547,6 +804,7 @@ export function buildTeamDivergenceCard(input: {
     alignedCount,
     divergentCount,
     alignmentPct,
+    hasHostBaseline,
     headline,
     items,
     generatedAt: input.now ?? Date.now(),
@@ -559,18 +817,25 @@ export function mergeMobileSurveyIntoPartner(input: {
   card: PersonaCard;
   profile?: PartnerNegotiationProfile;
   answers: readonly PartnerMobileSurveyAnswer[];
+  hostChoices?: Readonly<Record<string, 0 | 1>>;
   teamChoices?: Readonly<Record<string, 0 | 1>>;
+  locale?: Locale;
   now?: number;
 }): {
   card: PersonaCard;
   negotiationProfile: PartnerNegotiationProfile;
   divergenceCard: TeamDivergenceCard;
+  materialCoveragePct: number;
+  verifiedFidelityPct: number | null;
   estimatedFidelityPct: number;
 } {
+  const locale = input.locale ?? 'zh-CN';
   const divergenceCard = buildTeamDivergenceCard({
     partnerName: input.partnerName,
     answers: input.answers,
+    hostChoices: input.hostChoices,
     teamChoices: input.teamChoices,
+    locale,
     now: input.now,
   });
 
@@ -583,19 +848,20 @@ export function mergeMobileSurveyIntoPartner(input: {
   const prefersStrictStopLoss = ansMap.get('ms-6') === 0;
 
   const extraHeuristics: string[] = [];
-  if (prefersSpeed) extraHeuristics.push('窗口期敢设上限抢先上线');
-  else if (ansMap.has('ms-1')) extraHeuristics.push('坚持先收首批真实定金再放大');
-  if (prefersHoldPrice) extraHeuristics.push('宁可打磨卖点也不轻易降价');
-  if (prefersMilestoneEquity) extraHeuristics.push('股权按阶段实绩兑现');
+  if (prefersSpeed) extraHeuristics.push(locale === 'en-US' ? 'Willing to move fast with a hard loss cap' : '窗口期敢设上限抢先上线');
+  else if (ansMap.has('ms-1')) extraHeuristics.push(locale === 'en-US' ? 'Insists on real upfront deposits before scaling' : '坚持先收首批真实定金再放大');
+  if (prefersHoldPrice) extraHeuristics.push(locale === 'en-US' ? 'Holds price floor and sharpens value first' : '宁可打磨卖点也不轻易降价');
+  if (prefersMilestoneEquity) extraHeuristics.push(locale === 'en-US' ? 'Vests equity on delivered milestones' : '股权按阶段实绩兑现');
 
   const extraRedLines: string[] = [];
-  if (prefersCashSafe) extraRedLines.push('不接受无预付款的长账期垫资');
-  if (prefersStrictStopLoss) extraRedLines.push('触及止损红线必须果断收口');
+  if (prefersCashSafe) extraRedLines.push(locale === 'en-US' ? 'Rejects long net-90 payment terms without deposits' : '不接受无预付款的长账期垫资');
+  if (prefersStrictStopLoss) extraRedLines.push(locale === 'en-US' ? 'Cuts losses immediately when stop-loss line hits' : '触及止损红线必须果断收口');
 
+  const sep = locale === 'en-US' ? '; ' : '；';
   const nextCard = sanitizePersona({
     ...input.card,
-    heuristics: [input.card.heuristics, ...extraHeuristics].filter(Boolean).join('；').slice(0, 180),
-    redLines: [input.card.redLines, ...extraRedLines].filter(Boolean).join('；').slice(0, 150),
+    heuristics: [input.card.heuristics, ...extraHeuristics].filter(Boolean).join(sep).slice(0, 180),
+    redLines: [input.card.redLines, ...extraRedLines].filter(Boolean).join(sep).slice(0, 150),
     simulatedDisclaimer: true,
   })!;
 
@@ -615,11 +881,12 @@ export function mergeMobileSurveyIntoPartner(input: {
     },
   };
 
-  const estimatedFidelityPct = estimatePartnerFidelityPct({
+  const materialCoveragePct = estimatePartnerMaterialCoveragePct({
     quoteCount: Math.max(input.profile?.chatSampleCount ?? 0, input.profile?.catchphrases.length ?? 0),
     mobileSurveyCount: input.answers.length,
     rehearsalRounds: nextSources.negotiationRehearsal.totalRounds,
   });
+  const verifiedFidelityPct = input.profile?.verifiedFidelityPct ?? null;
 
   const nextProfile: PartnerNegotiationProfile = {
     ...(input.profile ?? {
@@ -634,7 +901,9 @@ export function mergeMobileSurveyIntoPartner(input: {
       openingStyle: '先核对底线与核心分歧再谈细节',
     }),
     sources: nextSources,
-    estimatedFidelityPct,
+    materialCoveragePct,
+    verifiedFidelityPct,
+    estimatedFidelityPct: verifiedFidelityPct ?? materialCoveragePct,
     teamDivergenceCard: divergenceCard,
   };
 
@@ -642,7 +911,9 @@ export function mergeMobileSurveyIntoPartner(input: {
     card: nextCard,
     negotiationProfile: nextProfile,
     divergenceCard,
-    estimatedFidelityPct,
+    materialCoveragePct,
+    verifiedFidelityPct,
+    estimatedFidelityPct: verifiedFidelityPct ?? materialCoveragePct,
   };
 }
 
@@ -666,7 +937,61 @@ export function buildNegotiationTurnPrompt(input: {
   concession?: string;
   evidence?: string;
   round: number;
+  locale?: Locale;
 }): { system: string; prompt: string; unredact: (s: string) => string } {
+  const isEn = input.locale === 'en-US';
+  if (isEn) {
+    const diffNoteEn =
+      input.rehearsal.difficulty === 'tough'
+        ? 'Mode: Tough — hold your red lines tightly, never concede easily, and test the other side for weak spots.'
+        : input.rehearsal.difficulty === 'cooperative'
+          ? 'Mode: Constructive — protect your core red lines, but proactively suggest fair give-and-get trades.'
+          : 'Mode: Realistic — react strictly like this partner; do not soften without real proof or a fair trade.';
+    const system = [
+      `You are role-playing partner twin "${input.personaName}" in a 1-on-1 pre-table negotiation rehearsal.`,
+      diffNoteEn,
+      `Mental model: ${input.card.mentalModel}`,
+      `Decision habits: ${input.card.heuristics}`,
+      `Red lines: ${input.card.redLines}`,
+      `Speaking tone: ${input.card.tone}`,
+      `Blind spots: ${input.card.blindSpots}`,
+      ...(input.profile
+        ? [
+            `Negotiation posture: ${input.profile.negotiationPosture}`,
+            `Concession trigger: ${input.profile.concessionTrigger}`,
+            ...(input.profile.catchphrases.length
+              ? [`Recurring phrases: ${input.profile.catchphrases.join(' / ')}`]
+              : []),
+          ]
+        : []),
+      'Output ONLY a single JSON object in plain everyday English (no MBA buzzwords):',
+      '{"reply":"in-character spoken reply (40-120 words)","stance":"firm|probing|conditional|agree|walkaway","pressureTactic":"tactic used (<=12 words)","unspokenConcern":"what worries you beneath the surface (<=25 words)","concessionCondition":"exact condition needed for you to say yes (<=25 words)","dealProbability":0-100 integer}',
+    ].join('\n');
+
+    const historyLines = input.rehearsal.turns.slice(-6).map((t) =>
+      t.speaker === 'user'
+        ? `Round ${t.round} Them: ${t.message}${t.evidence ? ` (Evidence: ${t.evidence})` : ''}`
+        : `Round ${t.round} ${input.personaName} twin (${t.stance ?? 'probing'}): ${t.message}`,
+    );
+
+    const rawPrompt = [
+      `Topic: ${input.rehearsal.topic}`,
+      ...(input.rehearsal.openingOffer ? [`Opening offer: ${input.rehearsal.openingOffer}`] : []),
+      ...(historyLines.length ? ['Prior exchanges:', ...historyLines] : []),
+      `Round ${input.round} — what they just said to you:`,
+      input.userMessage,
+      ...(input.concession ? [`Concession offered: ${input.concession}`] : []),
+      ...(input.evidence ? [`Concrete evidence shown: ${input.evidence}`] : []),
+    ].join('\n');
+
+    const red = redact(rawPrompt);
+    return {
+      system,
+      prompt: red.text,
+      unredact: (s: string) => restore(s, red.map),
+    };
+  }
+
   const diffNote =
     input.rehearsal.difficulty === 'tough'
       ? '本次演练为「高压强硬模式」：严守底线，绝不轻易让步，专门测试对方的谈判软肋。'
@@ -739,7 +1064,23 @@ export function buildNegotiationCoachTip(input: {
   concession?: string;
   evidence?: string;
   myBottomLine: string;
+  locale?: Locale;
 }): string {
+  if (input.locale === 'en-US') {
+    if (input.stance === 'walkaway') {
+      return `You crossed their red line. Stop pushing and bring it back to "${input.concessionCondition}" while holding your own floor (${input.myBottomLine.slice(0, 48)}).`;
+    }
+    if (input.stance === 'agree') {
+      return 'They are ready to agree. Lock down the written timeline, sign-off dates, and milestone checks next.';
+    }
+    if (input.concession && !input.evidence) {
+      return `Careful: you gave ground without trading for anything back. Next turn say "if we give this, we need ${input.concessionCondition}".`;
+    }
+    if (!input.evidence) {
+      return `Their real worry is "${input.unspokenConcern}". Next turn show real numbers, a draft contract, or staged milestones instead of arguing.`;
+    }
+    return `Good momentum. Use their condition ("${input.concessionCondition}") to propose a 30-day pilot that unlocks the rest once targets hit.`;
+  }
   if (input.stance === 'walkaway') {
     return `踩到对方红线了。先别继续加码，立刻把焦点拉回「${input.concessionCondition}」，同时守住你的底线（${input.myBottomLine.slice(0, 32)}）。`;
   }
@@ -764,11 +1105,13 @@ export function buildFallbackNegotiationReply(input: {
   concession?: string;
   evidence?: string;
   round: number;
+  locale?: Locale;
 }): EvaluatedNegotiationReply {
+  const isEn = input.locale === 'en-US';
   const msg = `${input.userMessage} ${input.concession ?? ''} ${input.evidence ?? ''}`;
-  const hasConcreteProof = /\d/.test(msg) && /(?:合同|定金|预付|复购|账单|试点|成熟期|分期|里程碑|数据|毛利|现金|止损|条款)/.test(msg);
-  const hasSwap = Boolean(input.concession?.trim()) || /(?:换|条件|如果|前提|分期|对赌|里程碑|成熟期)/.test(msg);
-  const hitsRedLine = /(?:全垫资|无上限|先口头|不用签|120天|半年账期|全听我的|不设退出)/.test(msg);
+  const hasConcreteProof = /\d/.test(msg) && /(?:合同|定金|预付|复购|账单|试点|成熟期|分期|里程碑|数据|毛利|现金|止损|条款|contract|deposit|prepay|repeat|invoice|pilot|vesting|milestone|margin|cash|stop[- ]loss|clause)/i.test(msg);
+  const hasSwap = Boolean(input.concession?.trim()) || /(?:换|条件|如果|前提|分期|对赌|里程碑|成熟期|if|trade|condition|milestone|vesting|pilot)/i.test(msg);
+  const hitsRedLine = /(?:全垫资|无上限|先口头|不用签|120天|半年账期|全听我的|不设退出|no cap|verbal only|no contract|net[- ]?120|120[- ]?days?|180 days|full credit|no exit)/i.test(msg);
 
   const prevProb = input.rehearsal.turns
     .slice()
@@ -776,8 +1119,10 @@ export function buildFallbackNegotiationReply(input: {
     .find((t) => t.speaker === 'partner_twin' && typeof t.dealProbability === 'number')
     ?.dealProbability ?? (input.rehearsal.difficulty === 'tough' ? 28 : input.rehearsal.difficulty === 'cooperative' ? 52 : 38);
 
-  const quoteHint = input.profile?.catchphrases[0] ? `我平时就说过“${input.profile.catchphrases[0]}”。` : '';
-  const concessionCond = input.profile?.concessionTrigger ?? '看到真实预付款、复购实测或写明阶段退出与兜底条款';
+  const quoteHint = input.profile?.catchphrases[0]
+    ? (isEn ? `Like I always say: "${input.profile.catchphrases[0]}". ` : `我平时就说过“${input.profile.catchphrases[0]}”。`)
+    : '';
+  const concessionCond = input.profile?.concessionTrigger ?? (isEn ? 'upfront deposit, verified repeat sales, or written exit milestones' : '看到真实预付款、复购实测或写明阶段退出与兜底条款');
   const redLine = input.profile?.bottomLine ?? input.card.redLines;
 
   let stance: NegotiationStance;
@@ -789,29 +1134,39 @@ export function buildFallbackNegotiationReply(input: {
   if (hitsRedLine) {
     stance = 'walkaway';
     dealProbability = Math.max(10, prevProb - 22);
-    pressureTactic = '亮明底线准备离场';
-    unspokenConcern = `担心突破「${redLine.slice(0, 36)}」导致后续不可收拾`;
-    reply = `${quoteHint}这条我真接不了，已经碰到我的底线（${redLine.slice(0, 42)}）。如果不能把退出线和兜底机制写清楚，今天这个方案我宁可先不签。`;
+    pressureTactic = isEn ? 'Signals walk-away on red line' : '亮明底线准备离场';
+    unspokenConcern = isEn ? `Crossing "${redLine.slice(0, 48)}" creates unrecoverable risk` : `担心突破「${redLine.slice(0, 36)}」导致后续不可收拾`;
+    reply = isEn
+      ? `${quoteHint}I cannot sign off on this—it crosses my hard line (${redLine.slice(0, 56)}). Without a written exit cap and clear downside protection, I would rather walk away.`
+      : `${quoteHint}这条我真接不了，已经碰到我的底线（${redLine.slice(0, 42)}）。如果不能把退出线和兜底机制写清楚，今天这个方案我宁可先不签。`;
   } else if (hasConcreteProof && hasSwap && (input.round >= 2 || input.rehearsal.difficulty === 'cooperative')) {
     stance = input.round >= 3 || input.rehearsal.difficulty === 'cooperative' ? 'agree' : 'conditional';
     dealProbability = Math.min(88, prevProb + 24);
-    pressureTactic = '顺势锁定书面里程碑';
-    unspokenConcern = '担心执行走样后缺少可落地的考核抓手';
+    pressureTactic = isEn ? 'Locks in written milestones' : '顺势锁定书面里程碑';
+    unspokenConcern = isEn ? 'Wants measurable checkpoints so execution does not drift' : '担心执行走样后缺少可落地的考核抓手';
     reply = stance === 'agree'
-      ? `${quoteHint}你把数字和交换条件摊到桌面上，这个思路我可以接。按你说的里程碑写进协议，达到第一阶段目标就按约定兑现。`
-      : `${quoteHint}有具体数据和条件就好聊多了。这个方向我原则上可以谈，但必须把「${concessionCond.slice(0, 36)}」作为前置条款写死。`;
+      ? (isEn
+        ? `${quoteHint}Putting real numbers and a fair trade on the table works for me. Put those milestones in writing and we can move forward.`
+        : `${quoteHint}你把数字和交换条件摊到桌面上，这个思路我可以接。按你说的里程碑写进协议，达到第一阶段目标就按约定兑现。`)
+      : (isEn
+        ? `${quoteHint}With concrete numbers and a trade, we can talk. Put "${concessionCond.slice(0, 48)}" in writing as a precondition.`
+        : `${quoteHint}有具体数据和条件就好聊多了。这个方向我原则上可以谈，但必须把「${concessionCond.slice(0, 36)}」作为前置条款写死。`);
   } else if (hasConcreteProof || hasSwap) {
     stance = 'conditional';
     dealProbability = Math.min(72, prevProb + 14);
-    pressureTactic = '用等价交换条件试探底牌';
-    unspokenConcern = `还没确认「${concessionCond.slice(0, 36)}」能否真正兑现`;
-    reply = `${quoteHint}你提的这部分我听进去了，但光这一步还不够让我马上拍板。围绕「${input.rehearsal.topic.slice(0, 26)}」，我需要看到「${concessionCond.slice(0, 38)}」，我们再往下谈比例和节奏。`;
+    pressureTactic = isEn ? 'Tests for a fair trade' : '用等价交换条件试探底牌';
+    unspokenConcern = isEn ? `Not yet sure "${concessionCond.slice(0, 48)}" will actually hold` : `还没确认「${concessionCond.slice(0, 36)}」能否真正兑现`;
+    reply = isEn
+      ? `${quoteHint}I hear that part, but it is not enough for a yes yet. On "${input.rehearsal.topic.slice(0, 36)}", show me "${concessionCond.slice(0, 48)}" first and then we can talk splits.`
+      : `${quoteHint}你提的这部分我听进去了，但光这一步还不够让我马上拍板。围绕「${input.rehearsal.topic.slice(0, 26)}」，我需要看到「${concessionCond.slice(0, 38)}」，我们再往下谈比例和节奏。`;
   } else {
     stance = input.rehearsal.difficulty === 'tough' ? 'firm' : 'probing';
     dealProbability = Math.max(18, Math.min(55, prevProb + (input.round === 1 ? 0 : -4)));
-    pressureTactic = '追问实证与风险分担';
-    unspokenConcern = `怕口头承诺落不了地，最后风险全压在「${redLine.slice(0, 30)}」上`;
-    reply = `${quoteHint}先别急着让我点头。关于「${input.rehearsal.topic.slice(0, 26)}」，你现在给的更像预期，没看到硬数据也没说清楚如果跑偏怎么收场。给我一个能核验的数字或分阶段方案，我们再往下聊。`;
+    pressureTactic = isEn ? 'Presses for proof & risk sharing' : '追问实证与风险分担';
+    unspokenConcern = isEn ? `Worries verbal promises will leave the downside on "${redLine.slice(0, 44)}"` : `怕口头承诺落不了地，最后风险全压在「${redLine.slice(0, 30)}」上`;
+    reply = isEn
+      ? `${quoteHint}Hold on before asking for a yes. On "${input.rehearsal.topic.slice(0, 36)}", this still sounds like a hope rather than hard numbers, and there is no clear exit plan if it slips.`
+      : `${quoteHint}先别急着让我点头。关于「${input.rehearsal.topic.slice(0, 26)}」，你现在给的更像预期，没看到硬数据也没说清楚如果跑偏怎么收场。给我一个能核验的数字或分阶段方案，我们再往下聊。`;
   }
 
   const coachTip = buildNegotiationCoachTip({
@@ -822,6 +1177,7 @@ export function buildFallbackNegotiationReply(input: {
     concession: input.concession,
     evidence: input.evidence,
     myBottomLine: input.rehearsal.myBottomLine,
+    locale: input.locale,
   });
 
   return {
@@ -843,6 +1199,7 @@ export function evaluateNegotiationReply(input: {
   concession?: string;
   evidence?: string;
   myBottomLine: string;
+  locale?: Locale;
 }): EvaluatedNegotiationReply {
   const parsed = extractJson(input.rawText) as Record<string, unknown> | undefined;
   if (!parsed || typeof parsed !== 'object' || typeof parsed.reply !== 'string' || !parsed.reply.trim()) {
@@ -874,6 +1231,7 @@ export function evaluateNegotiationReply(input: {
     concession: input.concession,
     evidence: input.evidence,
     myBottomLine: input.myBottomLine,
+    locale: input.locale,
   });
   return { reply, stance, pressureTactic, unspokenConcern, concessionCondition, dealProbability, coachTip };
 }
@@ -883,7 +1241,9 @@ export function buildNegotiationSummary(
   rehearsal: Pick<NegotiationRehearsal, 'personaName' | 'topic' | 'myGoal' | 'myBottomLine' | 'turns'>,
   profile?: PartnerNegotiationProfile,
   now = Date.now(),
+  locale: Locale = 'zh-CN',
 ): NegotiationSummary {
+  const isEn = locale === 'en-US';
   const twinTurns = rehearsal.turns.filter((t) => t.speaker === 'partner_twin');
   const lastTwin = twinTurns.at(-1);
   const dealProbability = lastTwin?.dealProbability ?? 40;
@@ -898,25 +1258,37 @@ export function buildNegotiationSummary(
     twinTurns.map((t) => t.unspokenConcern).filter((x): x is string => Boolean(x)),
   )].slice(0, 3);
   if (likelyObjections.length === 0) {
-    likelyObjections.push(`核心顾虑：${profile?.bottomLine ?? '缺少可核验实证与退出兜底机制'}`);
+    likelyObjections.push(
+      isEn
+        ? `Core concern: ${profile?.bottomLine ?? 'Lack of verified proof and clear downside exit'}`
+        : `核心顾虑：${profile?.bottomLine ?? '缺少可核验实证与退出兜底机制'}`,
+    );
   }
 
   const effectiveLevers = [...new Set(
     twinTurns.map((t) => t.concessionCondition).filter((x): x is string => Boolean(x)),
   )].slice(0, 3);
   if (effectiveLevers.length === 0) {
-    effectiveLevers.push(profile?.concessionTrigger ?? '用阶段里程碑和真实试单数据换取松口');
+    effectiveLevers.push(
+      profile?.concessionTrigger
+        ?? (isEn ? 'Staged milestones and real pilot customer data' : '用阶段里程碑和真实试单数据换取松口'),
+    );
   }
 
   const redLinesTriggered = twinTurns
     .filter((t) => t.stance === 'walkaway' || t.stance === 'firm')
-    .map((t) => `第 ${t.round} 轮：${t.pressureTactic ?? '对方拒绝让步'}（${t.unspokenConcern ?? '触及红线'}）`)
+    .map((t) =>
+      isEn
+        ? `Round ${t.round}: ${t.pressureTactic ?? 'Held firm'} (${t.unspokenConcern ?? 'red line triggered'})`
+        : `第 ${t.round} 轮：${t.pressureTactic ?? '对方拒绝让步'}（${t.unspokenConcern ?? '触及红线'}）`,
+    )
     .slice(0, 3);
 
-  const recommendedScript =
-    `开场直奔「${rehearsal.topic.slice(0, 30)}」的共同目标（${rehearsal.myGoal.slice(0, 36)}），`
-    + `主动亮出对方最在意的安心条件「${effectiveLevers[0].slice(0, 40)}」，`
-    + `同时守住我方底线「${rehearsal.myBottomLine.slice(0, 36)}」并用 30 天小试点把分歧转成共同验证。`;
+  const recommendedScript = isEn
+    ? `Open with your shared goal on "${rehearsal.topic.slice(0, 36)}" (${rehearsal.myGoal.slice(0, 44)}), offer "${effectiveLevers[0].slice(0, 48)}" upfront to address their concern, hold your floor ("${rehearsal.myBottomLine.slice(0, 44)}"), and propose a 30-day pilot to settle the rest with real data.`
+    : `开场直奔「${rehearsal.topic.slice(0, 30)}」的共同目标（${rehearsal.myGoal.slice(0, 36)}），`
+      + `主动亮出对方最在意的安心条件「${effectiveLevers[0].slice(0, 40)}」，`
+      + `同时守住我方底线「${rehearsal.myBottomLine.slice(0, 36)}」并用 30 天小试点把分歧转成共同验证。`;
 
   return {
     outcome,
@@ -925,7 +1297,9 @@ export function buildNegotiationSummary(
     effectiveLevers,
     redLinesTriggered,
     recommendedScript,
-    disclaimer: `分身模拟预演（基于「${rehearsal.personaName}」历史语录与问卷特征），仅供正式上桌前练手参考，不代表本人真实承诺`,
+    disclaimer: isEn
+      ? `Simulated rehearsal based on ${rehearsal.personaName}'s excerpts and survey—for prep only, not a real commitment.`
+      : `分身模拟预演（基于「${rehearsal.personaName}」历史语录与问卷特征），仅供正式上桌前练手参考，不代表本人真实承诺`,
     generatedAt: now,
   };
 }

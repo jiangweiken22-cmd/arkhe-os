@@ -1,10 +1,13 @@
 // M3.3 本地 PDF / Excel (.xlsx/.xls) / CSV / TXT 喂数解析引擎（零外部依赖，仅用 Node 内建 node:zlib + TextDecoder）。
 // 所有文件内容仅在本机内存解析并经过 redact() 隐私保护后注入专家上下文，绝不上传第三方解析服务。
 import type {
+  CurrencyCode,
   DataFeedAttachment,
   DataFeedFileType,
   DataFeedNumericStat,
   DataFeedSheetSummary,
+  Locale,
+  SessionLedgerState,
 } from '@arkhe/shared-contracts';
 import { redact } from './redact.js';
 
@@ -855,19 +858,139 @@ export function parseLocalDataFeed(input: {
 export function formatDataFeedsForPrompt(
   feeds: readonly DataFeedAttachment[] | undefined,
   maxChars = 1500,
+  locale: Locale = 'zh-CN',
 ): string {
   if (!feeds || feeds.length === 0) return '';
-  const lines: string[] = ['【用户上传的本地实证材料（请优先引用其中真实数字，不要无视或编造）】'];
+  const isEn = locale === 'en-US';
+  const lines: string[] = [
+    isEn
+      ? '[Uploaded Local Files & Real Numbers (cite these exact figures rather than guessing)]'
+      : '【用户上传的本地实证材料（请优先引用其中真实数字，不要无视或编造）】',
+  ];
   for (const f of feeds.slice(-5)) {
-    lines.push(`- ${f.fileName}（${f.summary}）`);
+    lines.push(`- ${f.fileName} (${f.summary})`);
     if (f.extractedMetrics.length > 0) {
-      lines.push(`  关键数：${f.extractedMetrics.slice(0, 5).join('；')}`);
+      lines.push(isEn ? `  Key figures: ${f.extractedMetrics.slice(0, 5).join('; ')}` : `  关键数：${f.extractedMetrics.slice(0, 5).join('；')}`);
     }
     if (f.redactedExcerpt) {
       const compact = f.redactedExcerpt.replace(/\s+/g, ' ').slice(0, 360);
-      lines.push(`  摘录：${compact}`);
+      lines.push(isEn ? `  Excerpt: ${compact}` : `  摘录：${compact}`);
     }
   }
   const joined = lines.join('\n');
   return joined.length <= maxChars ? joined : `${joined.slice(0, maxChars - 1)}…`;
+}
+
+const DEFAULT_FX_RATES: Record<CurrencyCode, number> = {
+  CNY: 1,
+  USD: 7.2,
+  EUR: 7.8,
+  GBP: 9.1,
+  SGD: 5.4,
+};
+
+/** 从上传的 CSV/XLSX 表格列统计中自动提取单账本初值（不编造缺失项）。 */
+export function extractLedgerInitialValuesFromFeeds(
+  feeds: readonly DataFeedAttachment[],
+  now = Date.now(),
+): Partial<SessionLedgerState> | null {
+  let monthlyRevenue: number | null = null;
+  let monthlyCost: number | null = null;
+  let grossMarginPct: number | null = null;
+  let initialInvest: number | null = null;
+  let unitPrice: number | null = null;
+  let unitCost: number | null = null;
+  let cac: number | null = null;
+  let currency: CurrencyCode | null = null;
+  let extractedFromFileId: string | undefined;
+
+  for (const f of [...feeds].reverse()) {
+    if (!currency) {
+      const sample = `${f.summary} ${f.rawTextPreview}`;
+      if (/\$|\bUSD\b|美元|美金/i.test(sample)) currency = 'USD';
+      else if (/€|\bEUR\b|欧元/i.test(sample)) currency = 'EUR';
+      else if (/£|\bGBP\b|英镑/i.test(sample)) currency = 'GBP';
+      else if (/S\$|\bSGD\b|新币/i.test(sample)) currency = 'SGD';
+    }
+    for (const s of f.sheets ?? []) {
+      const assignByLabel = (label: string, numVal: number, sumVal: number) => {
+        const col = label.toLowerCase();
+        if (monthlyRevenue === null && /(营收|收入|流水|销售额|revenue|sales|mrr)/i.test(col)) {
+          monthlyRevenue = Math.round(numVal * 100) / 100;
+          extractedFromFileId = f.id;
+        } else if (monthlyCost === null && /(成本|支出|费用|房租|开销|cost|expense|opex)/i.test(col) && !/(获客|单客|单件|cac|unit)/i.test(col)) {
+          monthlyCost = Math.round(numVal * 100) / 100;
+          extractedFromFileId = f.id;
+        } else if (grossMarginPct === null && /(毛利率|gross\s*margin)/i.test(col)) {
+          grossMarginPct = Math.round(numVal * 100) / 100;
+          extractedFromFileId = f.id;
+        } else if (initialInvest === null && /(投入|预算|启动|装修|开模|capex|investment|startup)/i.test(col)) {
+          initialInvest = Math.round(sumVal * 100) / 100;
+          extractedFromFileId = f.id;
+        } else if (unitPrice === null && /(客单价|单价|售价|price|arpu|aov)/i.test(col)) {
+          unitPrice = Math.round(numVal * 100) / 100;
+          extractedFromFileId = f.id;
+        } else if (unitCost === null && /(单件成本|单客成本|unit\s*cost|cogs)/i.test(col)) {
+          unitCost = Math.round(numVal * 100) / 100;
+          extractedFromFileId = f.id;
+        } else if (cac === null && /(获客成本|拉新成本|cac)/i.test(col)) {
+          cac = Math.round(numVal * 100) / 100;
+          extractedFromFileId = f.id;
+        }
+      };
+
+      for (const st of s.numericStats) {
+        const val = st.latest ?? st.avg;
+        assignByLabel(st.column, st.avg, st.sum);
+        if (grossMarginPct === null && /(毛利率|gross\s*margin)/i.test(st.column)) {
+          grossMarginPct = Math.round(val * 100) / 100;
+          extractedFromFileId = f.id;
+        }
+      }
+
+      // 兼容两列键值对式表格（例如「指标,数值(USD)\nInitial Investment,12000\nMonthly Revenue,4500」）
+      for (const row of s.sampleRows ?? []) {
+        const cells = Array.isArray(row) ? row : Object.values(row);
+        if (cells.length < 2) continue;
+        const keyCell = String(cells[0] ?? '').trim();
+        const valCell = String(cells[1] ?? '').trim();
+        if (!keyCell || !valCell) continue;
+        const cleaned = valCell.replace(/[,¥￥$€£%\s]|USD|CNY|RMB|EUR|GBP|SGD/gi, '');
+        const parsedNum = Number(cleaned);
+        if (!Number.isFinite(parsedNum)) continue;
+        assignByLabel(keyCell, parsedNum, parsedNum);
+      }
+    }
+  }
+
+  // 若仅有营收与毛利列但缺毛利率，自动推算毛利率
+  if (grossMarginPct === null && monthlyRevenue && monthlyRevenue > 0) {
+    for (const f of [...feeds].reverse()) {
+      for (const s of f.sheets ?? []) {
+        const gmStat = s.numericStats.find((st) => /^(?:毛利|gross\s*profit)$/i.test(st.column.trim()));
+        if (gmStat && gmStat.avg > 0 && gmStat.avg <= monthlyRevenue) {
+          grossMarginPct = Math.round((gmStat.avg / monthlyRevenue) * 1000) / 10;
+          extractedFromFileId = extractedFromFileId ?? f.id;
+          break;
+        }
+      }
+      if (grossMarginPct !== null) break;
+    }
+  }
+
+  if (!extractedFromFileId) return null;
+  const resolvedCurrency: CurrencyCode = currency ?? 'CNY';
+  return {
+    currency: resolvedCurrency,
+    fxRate: DEFAULT_FX_RATES[resolvedCurrency],
+    ...(initialInvest !== null ? { initialInvest } : {}),
+    ...(monthlyRevenue !== null ? { monthlyRevenue } : {}),
+    ...(monthlyCost !== null ? { monthlyCost } : {}),
+    ...(grossMarginPct !== null ? { grossMarginPct } : {}),
+    ...(unitPrice !== null ? { unitPrice } : {}),
+    ...(unitCost !== null ? { unitCost } : {}),
+    ...(cac !== null ? { cac } : {}),
+    extractedFromFileId,
+    updatedAt: now,
+  };
 }

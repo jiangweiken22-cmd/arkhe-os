@@ -206,7 +206,7 @@ class Ctx {
       parts.push('【反阿谀红队提示】严禁仅凭口头乐观预期放行方案；任何无外部实证的高利润或高转化假设必须指出反证与量化止损边界。');
     }
     const mergedExtra = parts.length ? parts.join('\n') : undefined;
-    this.call(seat, 0, { anonId: s.anonId!, proposal: s.proposal, subQuestions: s.subQuestions, prior, round: s.round, ...(mergedExtra ? { extra: mergedExtra } : {}) });
+    this.call(seat, 0, { anonId: s.anonId!, proposal: s.proposal, subQuestions: s.subQuestions, prior, round: s.round, locale: s.locale, ...(mergedExtra ? { extra: mergedExtra } : {}) });
   }
 }
 

@@ -1,4 +1,5 @@
 import {
+  CORE_SEATS,
   seatDisplayName,
   verdictDisplayName,
   type AuditReport,
@@ -424,7 +425,9 @@ export function formatProgress(snap: SessionSnapshot, records: readonly EventRec
   let state: SessionState = snap.state;
   let rounds: 1 | 2 = 1;
   let downReason = '';
-  const seatTotal = snap.seats?.length ?? SEAT_TOTAL;
+  const seatTotalBase = snap.mode === 'business_pitch'
+    ? new Set<string>([...CORE_SEATS, ...(snap.seats ?? []).map((s) => s.id)]).size
+    : (snap.seats?.length ?? SEAT_TOTAL);
   const seatStatus = new Map<string, { seat: SeatId; round: number; status: 'running' | 'rewriting' | 'waiting' | 'done' | 'absent' }>();
   const lastSeat = new Map<SeatId, { seat: SeatId; round: number; status: 'running' | 'rewriting' | 'waiting' | 'done' | 'absent' }>();
 
@@ -460,6 +463,8 @@ export function formatProgress(snap: SessionSnapshot, records: readonly EventRec
 
   const rows = [...seatStatus.values()];
   const seatsDone = rows.filter((r) => r.round === rounds && r.status === 'done').length;
+  const roundSeatsSeen = new Set(rows.filter((r) => r.round === rounds).map((r) => r.seat)).size;
+  const seatTotal = Math.max(seatTotalBase, seatsDone, roundSeatsSeen);
   const busy = rows.filter((r) => r.status === 'running' || r.status === 'rewriting');
 
   const seatName = (seat: string) => seatDisplayName(seat, snap.locale, snap.edition, snap.seats);

@@ -1,4 +1,5 @@
 import type {
+  Locale,
   M34CalibrationBucket,
   M34CalibrationPredictionItem,
   M34CalibrationReport,
@@ -67,7 +68,9 @@ function buildBuckets(resolved: readonly { prob: number; outcome: 0 | 1 }[]): M3
 function buildSeatStats(
   resolved: readonly M34CalibrationPredictionItem[],
   minSeatSamples = MIN_SEAT_CALIBRATION_SAMPLES,
+  locale: Locale = 'zh-CN',
 ): M34CalibrationSeatStat[] {
+  const isEn = locale === 'en-US';
   const grouped = new Map<SeatId, M34CalibrationPredictionItem[]>();
   for (const p of resolved) {
     if (!p.seat || (p.outcome !== 0 && p.outcome !== 1)) continue;
@@ -89,7 +92,9 @@ function buildSeatStats(
         accuracyPct: null,
         brierScore: null,
         avgBiasPct: null,
-        plainBadge: `只核对过 ${resolvedCount} 条，样本太少，暂不算准头`,
+        plainBadge: isEn
+          ? `Only ${resolvedCount} checked so far—too few to score yet`
+          : `只核对过 ${resolvedCount} 条，样本太少，暂不算准头`,
       });
       continue;
     }
@@ -97,7 +102,9 @@ function buildSeatStats(
     const brierScore = computeM34BrierScore(list as { prob: number; outcome: 0 | 1 }[]);
     const avgBias = list.reduce((acc, x) => acc + (clamp(x.prob, 0, 1) - (x.outcome as 0 | 1)), 0) / resolvedCount;
     const avgBiasPct = Math.round(avgBias * 100);
-    const styleTag = avgBiasPct >= 12 ? '偏乐观' : avgBiasPct <= -12 ? '偏谨慎' : '估得较稳';
+    const styleTag = isEn
+      ? (avgBiasPct >= 12 ? 'tends optimistic' : avgBiasPct <= -12 ? 'tends cautious' : 'well calibrated')
+      : (avgBiasPct >= 12 ? '偏乐观' : avgBiasPct <= -12 ? '偏谨慎' : '估得较稳');
     stats.push({
       seatId,
       resolvedCount,
@@ -106,7 +113,9 @@ function buildSeatStats(
       accuracyPct,
       brierScore,
       avgBiasPct,
-      plainBadge: `核对过 ${resolvedCount} 条、对了 ${hitCount} 条（${accuracyPct}%）· ${styleTag}`,
+      plainBadge: isEn
+        ? `${hitCount}/${resolvedCount} right (${accuracyPct}%) · ${styleTag}`
+        : `核对过 ${resolvedCount} 条、对了 ${hitCount} 条（${accuracyPct}%）· ${styleTag}`,
     });
   }
 
@@ -127,8 +136,11 @@ export function computeCrossProjectCalibration(input: {
   predictions: readonly Omit<M34CalibrationPredictionItem, 'overdue'>[];
   minSampleSize?: number;
   now?: number;
+  locale?: Locale;
 }): M34CalibrationReport {
   const now = input.now ?? Date.now();
+  const locale = input.locale ?? 'zh-CN';
+  const isEn = locale === 'en-US';
   const minSampleSize = Math.max(3, Math.floor(input.minSampleSize ?? MIN_CALIBRATION_SAMPLES));
 
   const items: M34CalibrationPredictionItem[] = input.predictions.map((p) => ({
@@ -147,13 +159,17 @@ export function computeCrossProjectCalibration(input: {
   const pendingCount = pendingPredictions.length;
   const overdueCount = pendingPredictions.filter((p) => p.overdue).length;
   const hitCount = resolvedPredictions.filter((p) => isM34PredictionHit(p.prob, p.outcome as 0 | 1)).length;
-  const seatStats = buildSeatStats(resolvedPredictions);
+  const seatStats = buildSeatStats(resolvedPredictions, MIN_SEAT_CALIBRATION_SAMPLES, locale);
 
   if (resolvedCount < minSampleSize) {
     const needMore = minSampleSize - resolvedCount;
-    const plainHint = resolvedCount === 0
-      ? `还没有核对过历史结果（当前样本太少，至少需要 ${minSampleSize} 条已核对记录），暂不算准头。`
-      : `目前只核对过 ${resolvedCount} 条历史记录，样本太少（还差 ${needMore} 条才到 ${minSampleSize} 条门槛），暂不算准头，不会拿两三条记录硬算准确率。`;
+    const plainHint = isEn
+      ? (resolvedCount === 0
+        ? `No checked outcomes yet (too few samples; need at least ${minSampleSize} resolved calls before scoring accuracy).`
+        : `Only ${resolvedCount} resolved calls so far—too few samples (${needMore} more needed to reach ${minSampleSize}). We will not guess an accuracy score from tiny numbers.`)
+      : (resolvedCount === 0
+        ? `还没有核对过历史结果（当前样本太少，至少需要 ${minSampleSize} 条已核对记录），暂不算准头。`
+        : `目前只核对过 ${resolvedCount} 条历史记录，样本太少（还差 ${needMore} 条才到 ${minSampleSize} 条门槛），暂不算准头，不会拿两三条记录硬算准确率。`);
     return {
       minSampleSize,
       sufficient: false,
@@ -187,12 +203,22 @@ export function computeCrossProjectCalibration(input: {
     : 0;
 
   let plainHint: string;
-  if (optimismBiasPct >= 8) {
-    plainHint = `跨项目核对过 ${resolvedCount} 条历史判断，猜对 ${hitCount} 条（准头 ${accuracyPct}%）；平时平均估高了约 ${optimismBiasPct}%，建议算账时自动留出 ${recommendedSafetyMarginPct}% 安全余量。`;
-  } else if (optimismBiasPct <= -8) {
-    plainHint = `跨项目核对过 ${resolvedCount} 条历史判断，猜对 ${hitCount} 条（准头 ${accuracyPct}%）；平时估得偏谨慎（低估约 ${Math.abs(optimismBiasPct)}%），无需再额外打折。`;
+  if (isEn) {
+    if (optimismBiasPct >= 8) {
+      plainHint = `Checked ${resolvedCount} past calls across projects: ${hitCount} hit (${accuracyPct}%). Your forecasts tend to run ~${optimismBiasPct}% optimistic—auto-applying a ${recommendedSafetyMarginPct}% safety buffer in the ledger.`;
+    } else if (optimismBiasPct <= -8) {
+      plainHint = `Checked ${resolvedCount} past calls across projects: ${hitCount} hit (${accuracyPct}%). Your forecasts lean cautious (~${Math.abs(optimismBiasPct)}% conservative)—no extra discount needed.`;
+    } else {
+      plainHint = `Checked ${resolvedCount} past calls across projects: ${hitCount} hit (${accuracyPct}%). Your estimates are well calibrated overall.`;
+    }
   } else {
-    plainHint = `跨项目核对过 ${resolvedCount} 条历史判断，猜对 ${hitCount} 条（准头 ${accuracyPct}%），整体估得挺稳。`;
+    if (optimismBiasPct >= 8) {
+      plainHint = `跨项目核对过 ${resolvedCount} 条历史判断，猜对 ${hitCount} 条（准头 ${accuracyPct}%）；平时平均估高了约 ${optimismBiasPct}%，建议算账时自动留出 ${recommendedSafetyMarginPct}% 安全余量。`;
+    } else if (optimismBiasPct <= -8) {
+      plainHint = `跨项目核对过 ${resolvedCount} 条历史判断，猜对 ${hitCount} 条（准头 ${accuracyPct}%）；平时估得偏谨慎（低估约 ${Math.abs(optimismBiasPct)}%），无需再额外打折。`;
+    } else {
+      plainHint = `跨项目核对过 ${resolvedCount} 条历史判断，猜对 ${hitCount} 条（准头 ${accuracyPct}%），整体估得挺稳。`;
+    }
   }
 
   return {

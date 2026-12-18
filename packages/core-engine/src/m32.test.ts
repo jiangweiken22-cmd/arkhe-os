@@ -15,8 +15,8 @@ import {
 } from './index.js';
 import type { CoachNote } from '@arkhe/shared-contracts';
 
-test('M3.2 6 大白话生意顾问团模板：覆盖全部 6 套人话名与 Opus §2.2 席位人话名', () => {
-  assert.equal(BUSINESS_TEMPLATES.length, 6);
+test('M3.2 + M3.5 7 大白话生意顾问团模板：覆盖全部 7 套人话名（含独立主理人与跨区业务）与席位人话名', () => {
+  assert.equal(BUSINESS_TEMPLATES.length, 7);
   const labels = BUSINESS_TEMPLATES.map((t) => t.label);
   assert.deepEqual(labels, [
     '做软件 / AI 产品',
@@ -25,15 +25,17 @@ test('M3.2 6 大白话生意顾问团模板：覆盖全部 6 套人话名与 Opu
     '开店做餐饮',
     '做教育培训',
     '做硬件 / 卖到国外',
+    '独立主理人与跨区业务',
   ]);
 
-  // 自动识别 6 套模板
+  // 自动识别 7 套模板
   assert.equal(detectBusinessTemplate('给现有 SaaS 加一个 AI 付费包').id, 'software_ai');
   assert.equal(detectBusinessTemplate('卖给企业客户的招投标定制合同系统').id, 'tob_enterprise');
   assert.equal(detectBusinessTemplate('在抖音和小红书直播带货卖零食').id, 'ecommerce_consumer');
   assert.equal(detectBusinessTemplate('在社区开一家 24 小时咖啡自习室门店').id, 'offline_store');
   assert.equal(detectBusinessTemplate('做考证培训训练营和知识付费课程').id, 'education_training');
   assert.equal(detectBusinessTemplate('做智能硬件开模量产并出口欧美亚马逊').id, 'hardware_overseas');
+  assert.equal(detectBusinessTemplate('我一个人做独立工作室，接海外客户远程交付并收美元').id, 'solo_crossborder');
 
   // 验证 ToB 自动配「跑单子的人」，实体/电商自动配「管货和交付的人」，以及「拉客户的人」「做产品的人」「挑剔的买家」「你的头号对手」「管钱的人」
   const tobSeats = buildSeatsForBusinessTemplate('tob_enterprise');

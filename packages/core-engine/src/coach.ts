@@ -2,6 +2,7 @@ import type {
   CoachNote,
   CoachPreference,
   CoachTriggerReason,
+  Locale,
   SeatId,
   SeatUtterance,
   Verdict,
@@ -61,10 +62,35 @@ export const COACH_SYSTEM_PROMPT = `你是源策的私密顾问，只跟发起�
 - 把"再想想""调整心态""保持信心"当成行动项。
 - 在他没有表现出任何情绪信号时强行安慰——没有触发条件就不要出现。`;
 
-const SUNK_COST_PHRASE_RE = /(?:已经投|已经花|投了这么多|花了这么多|不甘心|舍不得)/;
-const AMOUNT_SIGNAL_RE = /(?:\d+(?:\.\d+)?\s*(?:万|千|百|元|块|w|k|美元|美金|港币|\$|¥|￥)|\[AMOUNT_\d+\])/i;
-const FOMO_RUSH_RE = /(?:来不及|窗口期|别人都在做|再不做就晚了|赶紧)/;
-const IRREVERSIBLE_RE = /(?:全职辞职|裸辞|签长约|押金|转让费|买断|开模|贷款|抵押|退不回来|不可逆|全款|重资产|转让|清仓|解散)/;
+/** Natural, grounded English private coach system prompt (zero self-help cliches). */
+export const COACH_SYSTEM_PROMPT_EN = `You are ArkheOS's private advisor speaking only to the decision owner. Nobody else can see what you write.
+The advisor panel just made a hard call on the plan. Do not soften or second-guess their verdict.
+Your only job: help this person stay clear-headed and able to take one concrete step after the meeting.
+
+Strict writing rules:
+1. Keep it under 110 words, at most three short paragraphs. Shorter is better.
+2. Never say "I understand how you feel", "I believe in you", "you got this", "don't give up", or "stay positive". Never use exclamation marks.
+3. No lecturing, no quotes, no framework names, no motivational fluff.
+4. Never pretend to have human feelings or past experience. You may say "this pattern is common", never "I have been there".
+5. Do not decide for them, predict outcomes, or promise success.
+6. Address them directly as "you", never "we".
+
+Follow this exact three-part order:
+First: Separate the specific flaw from the person. Name the exact part the panel blocked (quoting their point), not vague "the plan has issues".
+Second: Offer 1-2 practical workarounds that keep the core goal alive while routing around that specific trap. Concrete enough to start tomorrow.
+Third: Split what you cannot control right now (leave it alone for today) from the single small step you can finish yourself within 48 hours. Give one step, not a list.
+
+Special signals:
+- Sunk cost ("already spent too much to stop"): add one sentence asking whether they would put that same cash into this exact bet if it landed in their account today.
+- Fear of missing out / rushing: note that rushing makes fast feel right; if the opportunity is real, waiting a few days to check the numbers will not kill it.
+- Late night (23:00-05:00 local time) + irreversible move: start with "This move is hard to undo, and it is late at night. Sleep first—the numbers will still be here in the morning and look clearer."
+
+Never hint the panel's verdict was wrong just to make them feel better.`;
+
+const SUNK_COST_PHRASE_RE = /(?:已经投|已经花|投了这么多|花了这么多|不甘心|舍不得|already spent|already invested|already sunk|sunk cost|too much invested|too late to walk away|can't walk away|cannot walk away)/i;
+const AMOUNT_SIGNAL_RE = /(?:\d+(?:\.\d+)?\s*(?:万|千|百|元|块|w|k|美元|美金|港币|欧元|英镑|新币|usd|eur|gbp|sgd|\$|¥|￥|€|£)|(?:\$|¥|￥|€|£)\s*\d+(?:[.,]\d+)?\s*[km]?|\[AMOUNT_\d+\])/i;
+const FOMO_RUSH_RE = /(?:来不及|窗口期|别人都在做|再不做就晚了|赶紧|missing out|window is closing|everyone is doing|too late|act now before)/i;
+const IRREVERSIBLE_RE = /(?:全职辞职|裸辞|签长约|签\s*\d+\s*年|押金|定金|盘店|转让费|买断|开模|贷款|抵押|退不回来|不可逆|全款|重资产|转让|清仓|解散|quit my job|resign|long lease|\d+[- ]year lease|non-refundable|deposit|mortgage|loan|irreversible|all[- ]in|tooling)/i;
 
 const BANNED_COACH_CLICHES = [
   '我理解你的感受',
@@ -78,6 +104,22 @@ const BANNED_COACH_CLICHES = [
   '失败是成功之母',
 ] as const;
 
+export const BANNED_COACH_CLICHES_EN = [
+  'i understand how you feel',
+  'i believe in you',
+  'you got this',
+  "you've got this",
+  "don't give up",
+  'do not give up',
+  'stay positive',
+  'keep your chin up',
+  'hang in there',
+  'i have been there',
+  "i've been there",
+  'failure is the mother of success',
+  'everything happens for a reason',
+] as const;
+
 export const MAX_COACH_NOTES_PER_SESSION = 2;
 export const MIN_COACH_ROUND_INTERVAL = 1;
 export const REPEATED_SETBACK_WINDOW_MS = 7 * 86_400_000;
@@ -87,7 +129,7 @@ export interface CoachTriggerInput {
   opposeCount?: number;
   userTexts: readonly string[];
   recentSetbackCount7d?: number;
-  /** 本地小时 0..23（可注入用于确定性单测） */
+  /** 本地小时 0..23（优先前端上报的 clientHour，可注入用于确定性单测） */
   localHour?: number;
   isIrreversible?: boolean;
   stopLossCny?: number;
@@ -173,13 +215,6 @@ export interface CoachDeliveryGuardInput {
   preference?: CoachPreference;
 }
 
-/**
- * 频控与用户偏好门禁：
- * - 同一会话最多触发 2 次
- * - 相邻两次间隔 ≥ 1 轮
- * - 若本会话已被用户主动关闭，则本会话不再出现
- * - 若账号设置已关闭（如累计关掉 ≥2 次后自动默认关闭），则不出现
- */
 export function canDeliverCoachNote(guard: CoachDeliveryGuardInput): boolean {
   if (guard.preference && !guard.preference.enabled) return false;
   if (guard.existingNotes.some((n) => n.dismissed)) return false;
@@ -197,12 +232,36 @@ export interface CoachPromptContext {
   advisorQuotes: readonly Pick<SeatUtterance<SeatId>, 'seat' | 'stance' | 'claim' | 'flipCondition'>[];
   vetoReason?: string | null;
   localHour?: number;
+  locale?: Locale;
 }
 
 export function buildCoachUserPrompt(ctx: CoachPromptContext): string {
+  const isEn = ctx.locale === 'en-US';
   const safeIdea = redact(ctx.idea).text;
   const safeTexts = ctx.userTexts.map((t) => redact(t).text).filter(Boolean).slice(-6);
-  const triggerText = ctx.triggers.join('、');
+  const triggerText = ctx.triggers.join(isEn ? ', ' : '、');
+  if (isEn) {
+    const lines: string[] = [
+      `Trigger signals: ${triggerText}`,
+      `User local hour: ${ctx.localHour ?? new Date().getHours()}:00`,
+      `Decision: ${safeIdea}`,
+    ];
+    if (ctx.verdict) lines.push(`Advisor verdict: ${ctx.verdict}`);
+    if (ctx.vetoReason) lines.push(`Blocked hard line: ${redact(ctx.vetoReason).text}`);
+    if (ctx.advisorQuotes.length > 0) {
+      lines.push('Advisor statements:');
+      for (const q of ctx.advisorQuotes.slice(0, 6)) {
+        lines.push(`- ${q.seat} (${q.stance}): ${redact(q.claim).text} | Flip condition: ${redact(q.flipCondition).text}`);
+      }
+    }
+    if (safeTexts.length > 0) {
+      lines.push('Decision owner excerpts:');
+      for (const t of safeTexts) lines.push(`- ${t}`);
+    }
+    lines.push('Output plain text only in the exact three-part order from the system prompt. No JSON, no headings, no exclamation marks.');
+    return lines.join('\n');
+  }
+
   const lines: string[] = [
     `触发信号：${triggerText}`,
     `当前本地小时：${ctx.localHour ?? new Date().getHours()}点`,
@@ -224,11 +283,15 @@ export function buildCoachUserPrompt(ctx: CoachPromptContext): string {
   return lines.join('\n');
 }
 
-export function validateCoachReply(raw: string): { ok: boolean; cleaned: string; reasons: string[] } {
+export function validateCoachReply(
+  raw: string,
+  locale: Locale = 'zh-CN',
+): { ok: boolean; cleaned: string; reasons: string[] } {
+  const isEn = locale === 'en-US';
   const reasons: string[] = [];
   const stripped = raw
     .replace(/```[\s\S]*?```/g, (block) => block.replace(/```[a-z]*\n?/gi, '').replace(/```/g, ''))
-    .replace(/[!！]+/g, '。')
+    .replace(/[!！]+/g, isEn ? '.' : '。')
     .trim();
 
   if (!stripped || [...stripped].length < 20) {
@@ -239,7 +302,14 @@ export function validateCoachReply(raw: string): { ok: boolean; cleaned: string;
       reasons.push(`banned_cliche:${cliche}`);
     }
   }
-  if ([...stripped].length > 260) {
+  const lower = stripped.toLowerCase();
+  for (const cliche of BANNED_COACH_CLICHES_EN) {
+    if (lower.includes(cliche)) {
+      reasons.push(`banned_cliche:${cliche}`);
+    }
+  }
+  const maxLen = isEn ? 780 : 260;
+  if ([...stripped].length > maxLen) {
     reasons.push('reply_too_long');
   }
   return {
@@ -258,6 +328,7 @@ export interface GenerateCoachNoteInput extends CoachTriggerInput, CoachDelivery
   sessionId: string;
   initiatorId: string;
   idea: string;
+  locale?: Locale;
   advisorQuotes?: readonly Pick<SeatUtterance<SeatId>, 'seat' | 'stance' | 'claim' | 'flipCondition'>[];
   vetoReason?: string | null;
   now?: () => number;
@@ -277,6 +348,8 @@ export async function generatePrivateCoachNote(
   const evalRes = evaluateCoachTriggers(input);
   if (!evalRes.triggered) return null;
 
+  const locale = input.locale ?? 'zh-CN';
+  const system = locale === 'en-US' ? COACH_SYSTEM_PROMPT_EN : COACH_SYSTEM_PROMPT;
   const prompt = buildCoachUserPrompt({
     idea: input.idea,
     verdict: input.verdict,
@@ -285,11 +358,12 @@ export async function generatePrivateCoachNote(
     advisorQuotes: input.advisorQuotes ?? [],
     vetoReason: input.vetoReason,
     localHour: input.localHour,
+    locale,
   });
 
   try {
-    const res = await callModel({ system: COACH_SYSTEM_PROMPT, prompt });
-    const checked = validateCoachReply(res.text);
+    const res = await callModel({ system, prompt });
+    const checked = validateCoachReply(res.text, locale);
     if (!checked.ok) return null;
     const noteId = typeof globalThis.crypto?.randomUUID === 'function'
       ? globalThis.crypto.randomUUID()
@@ -311,10 +385,6 @@ export async function generatePrivateCoachNote(
   }
 }
 
-/**
- * 服务端发起人身份过滤：仅当 viewerId === initiatorId 时下发锦囊；
- * 其他参会人（或外部访客）返回 undefined（不出现在响应与 DOM 中）。
- */
 export function filterCoachNotesForViewer(
   notes: readonly CoachNote[],
   initiatorId: string,

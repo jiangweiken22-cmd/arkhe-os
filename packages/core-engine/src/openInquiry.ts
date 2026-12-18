@@ -18,9 +18,11 @@ import {
   type GuestId,
   type GuideQuestion,
   type GuideTurn,
+  type HoldBaseline,
   type HumanOpinion,
   type InquiryKind,
   type Locale,
+  type MaturityStage,
   type PersonaCard,
   type SeatId,
   type SeatRebuttalRecord,
@@ -72,6 +74,35 @@ export const FOLLOWUP_SYSTEM_PROMPT = `你是源策（ArkheOS）的总管，正�
  "guests":["0-2位列席视角"]}
 规则：每轮严格只问1个问题；绝不重复前面问过的问题；绝不说“回答太短”；说人话，不用黑话。`;
 
+export const TRIAGE_SYSTEM_PROMPT_EN = `You are the Chief of Staff of ArkheOS, leading a team of plain-spoken business advisors to help the user think through a real decision. Give real value first, then ask one sharp question.
+Output ONLY a single JSON object, with no extra text:
+{"kind":"venture|equity|hire|pricing|strategy|personal|other",
+ "restated":"One sentence: What you are really deciding is ...",
+ "preliminaryTake":"~120 words direct take answering the user clearly: what makes sense and what worries you",
+ "blindSpots":["2 concrete blind spots with numbers or mechanics that could change the answer"],
+ "assumptions":["3 unspoken assumptions in what the user said"],
+ "missing":["3-4 short phrases for missing facts needed to decide"],
+ "holdBaseline":{"summary":"What happens if you do NOT do this and keep your current baseline","opportunityCostNote":"Time, cash, or focus saved by staying put"},
+ "nextQuestion":{"question":"Ask ONLY 1 question most likely to flip the call, quoting words from the user","whyItMatters":"Why this answer changes the conclusion","quickOptions":["2-3 clickable answer choices"]},
+ "seats":["choose relevant advisors from ceo,hrd,cost_analyst,cpa,legal_ip,industry_compliance,intl_trade_legal,cto"],
+ "guests":["0-2 frontline perspectives, e.g. tough local buyer or partner voice"]}
+Rules: Always include preliminaryTake on turn 1. Never flatter the user or say "Great question!". Never ask irrelevant questions (e.g. do not ask about invoices or payment terms for early idea exploration or equity splits). Use plain everyday English, zero MBA buzzwords.`;
+
+export const FOLLOWUP_SYSTEM_PROMPT_EN = `You are the Chief of Staff of ArkheOS, helping fill the missing pieces before the advisor panel debates.
+Output ONLY a single JSON object, with no extra text:
+{"kind":"venture|equity|hire|pricing|strategy|personal|other",
+ "restated":"Updated one sentence: What you are really deciding is ...",
+ "diagnosis":"1-2 natural sentences responding to the user's answer; if the user says it is irrelevant or skips, start with 'Got it, that does not apply here. Let me ask from a different angle...'",
+ "assumptions":["3 updated assumptions"],
+ "blindSpots":["2 key blind spots"],
+ "holdBaseline":{"summary":"What happens if you do NOT do this and protect your current baseline","opportunityCostNote":"Cash or time preserved"},
+ "filled":["decision elements already answered"],
+ "missing":["elements still missing; empty array if ready to start"],
+ "nextQuestion":{"question":"Ask ONLY 1 new question referencing the user's own words, or null if ready to start","whyItMatters":"Why this answer changes the conclusion","quickOptions":["2-3 clickable answer choices"]},
+ "seats":["relevant advisor ids"],
+ "guests":["0-2 frontline perspectives"]}
+Rules: Strictly 1 question per turn; never repeat a previous question; never say "answer too short"; plain everyday English, zero MBA jargon.`;
+
 export interface TopicClassification {
   kind: InquiryKind;
   topicType: InquiryKind;
@@ -100,6 +131,20 @@ export const KIND_LABELS: Record<InquiryKind, string> = {
   other: '先理理思路',
 };
 
+export const KIND_LABELS_EN: Record<InquiryKind, string> = {
+  venture: 'New Business Idea',
+  equity: 'Co-Founder Equity & Incentives',
+  hire: 'Hiring & Team Roles',
+  pricing: 'Pricing & Monetization',
+  strategy: 'Strategic Trade-off',
+  personal: 'Career & Major Personal Choice',
+  other: 'Thinking Through a Decision',
+};
+
+export function kindDisplayLabel(kind: InquiryKind, locale: Locale = 'zh-CN'): string {
+  return locale === 'en-US' ? KIND_LABELS_EN[kind] : KIND_LABELS[kind];
+}
+
 const VALID_KINDS: ReadonlySet<string> = new Set<InquiryKind>([
   'venture', 'equity', 'hire', 'pricing', 'strategy', 'personal', 'other',
 ]);
@@ -124,13 +169,128 @@ const KIND_REQUIRED_ELEMENTS: Record<InquiryKind, string[]> = {
   other: ['核心目标是什么', '关键约束与资源', '最大顾虑与红线', '什么结果算成功'],
 };
 
+const KIND_REQUIRED_ELEMENTS_EN: Record<InquiryKind, string[]> = {
+  venture: ['Who will actually pay', 'How you will deliver it', 'Budget and stop-loss cap', 'Who owns execution'],
+  equity: ['Total pie and split', 'What each person puts in now', 'Exit and vesting rules', 'Cash runway'],
+  hire: ['Bottleneck this role solves', 'Pay budget cap', '90-day success bar', 'Simpler alternative'],
+  pricing: ['Buyer alternatives and price', 'Unit cost and margin floor', 'Current goal', 'Small price test'],
+  strategy: ['Paths being compared', 'Hardest constraint', 'Switching and sunk cost', 'Signal that proves who is right'],
+  personal: ['Long-term goal that matters most', 'Fallback and opportunity cost', 'Low-cost small test', 'Hard line you will not cross'],
+  other: ['Main goal', 'Key limits and resources', 'Biggest worry', 'What counts as a win'],
+};
+
+const SPARK_STAGE_ELEMENTS: Record<Locale, string[]> = {
+  'zh-CN': ['最想先帮哪一类人解决什么具体麻烦', '这周就能不花大钱试一次的最小动作'],
+  'zh-TW': ['最想先幫哪一類人解決什麼具體麻煩', '這週就能不花大錢試一次的最小動作'],
+  'en-US': ['Who specifically has this problem right now', 'One tiny test you can run this week without spending big money'],
+};
+
+const VALIDATE_STAGE_ELEMENTS: Record<Locale, string[]> = {
+  'zh-CN': ['首批真实付费或定金证据', '单笔毛利与交付耗能', '48 小时最小试水动作'],
+  'zh-TW': ['首批真實付費或訂金證據', '單筆毛利與交付耗能', '48 小時最小試水動作'],
+  'en-US': ['First real paying customer proof', 'Unit margin and delivery effort', '48-hour minimal test'],
+};
+
+const SCALE_SIGNAL_RE = /(?:扩张|扩店|融资|千万|百万|重资产|全职团队|招人|招聘|股权|股份|合伙人|分红|长约|转让费|开模|量产|二选一|并购|转型|砍掉|规模化|门店|仓库|代理商|年费合同|全款|垫资|\b(?:scale|scaling|series|expand|expansion|franchise|warehouse|factory|tooling|co-founder|equity|hire|hiring|retainer|acquisition|pivot|all[- ]in)\b|(?:[2-9]\d|\d{3,})\s*万|\$(?:[2-9]\d|\d{3,})k|\$\d{2,3},000)/i;
+const SPARK_SIGNAL_RE = /(?:刚开始|刚想到|还没想好|不知道做什么|找方向|灵感|萌芽|副业|业余|周末|随便聊聊|好奇|零基础|试试看|探索|想学|校园|学生|少年|青少年|\b(?:brainstorm|just starting|exploring|side project|weekend project|idea stage|curious|not sure yet|hobby|school project|teen|youth)\b)/i;
+const VALIDATE_SIGNAL_RE = /(?:试点|试单|定价|月卡|收费|首批客户|卖货|网店|小程序|SaaS|MVP|毛利|复购|客单价|预付|定金|测价|订阅|单干|独立主理人|自由职业|跨区|海外客户|\b(?:pilot|pricing|mvp|beta|trial|subscription|pre-order|deposit|freelance|solo|launch|margin|repeat)\b|\d+\s*(?:元|块|美元|美金|\$|€|£))/i;
+
+/**
+ * 0→0.1 / 0.1→1 / 1→10 三阶段自适应追问深度自动判定（零问询，从用户原话信号推断）：
+ * - spark_0_to_01: 萌芽找方向（最多追问 1 轮，严禁追问账期/发票/止损金额/全职负责人）
+ * - validate_01_to_1: 小步验证立项（追问 1–2 轮，聚焦首批真实付费证据、毛利与 48 小时最小试水）
+ * - scale_1_to_10: 重金扩张/多方案博弈（追问 2–3 轮，锁定止损底线、唯一全职负责人、现金回款周期与对手反击）
+ */
+export function detectMaturityStage(
+  idea: string,
+  history: readonly Pick<GuideTurn, 'userInput' | 'maturityStage'>[] = [],
+  edition: Edition = 'executive',
+): MaturityStage {
+  const combined = [
+    idea,
+    ...history.map((h) => h.userInput ?? '').filter(Boolean),
+  ].join(' ').trim();
+
+  if (edition === 'spark') {
+    return 'spark_0_to_01';
+  }
+  if (SCALE_SIGNAL_RE.test(combined)) {
+    return 'scale_1_to_10';
+  }
+  if (SPARK_SIGNAL_RE.test(combined) && !VALIDATE_SIGNAL_RE.test(combined)) {
+    return 'spark_0_to_01';
+  }
+  if (VALIDATE_SIGNAL_RE.test(combined)) {
+    return 'validate_01_to_1';
+  }
+  // 短泛化想法且无数字/商业要素 → 萌芽找方向
+  if (combined.length <= 42 && !/\d/.test(combined)) {
+    return 'spark_0_to_01';
+  }
+  return 'validate_01_to_1';
+}
+
+export function maxTurnsForMaturityStage(stage: MaturityStage): number {
+  if (stage === 'spark_0_to_01') return 2;   // 最多追问 1 轮（turn 1 提问 → 用户回答后 turn 2 自动开跑）
+  if (stage === 'validate_01_to_1') return 3; // 最多追问 2 轮（turn 3 自动开跑）
+  return 4;                                    // 最多追问 3 轮（turn 4 自动开跑）
+}
+
+export const SPARK_FORBIDDEN_QUESTION_RE = /(?:账期|发票|专票|止损金额|止损线|全职负责人|唯一负责人|垫资|税负|payment terms|invoice|stop[- ]loss|full[- ]time owner)/i;
+
+export function deriveDefaultHoldBaseline(idea: string, locale: Locale = 'zh-CN'): HoldBaseline {
+  const snippet = shortSnippet(idea, 28);
+  if (locale === 'en-US') {
+    return {
+      summary: `Do not launch "${snippet}" yet—keep your current business/job intact, spend $0 extra, and protect your weekly hours`,
+      monthlyCashCny: 0,
+      opportunityCostNote: 'Zero new cash risk; lets you compare whether the new bet clearly beats staying put',
+    };
+  }
+  return {
+    summary: `如果不做「${snippet}」，守好老本行：不新增投入、不分散现有客户与每周精力`,
+    monthlyCashCny: 0,
+    opportunityCostNote: '零新增亏损风险；用来对照新方案到底值不值得花钱和精力折腾',
+  };
+}
+
+function parseHoldBaselineFromModel(raw: unknown, idea: string, locale: Locale): HoldBaseline {
+  if (typeof raw === 'string' && raw.trim().length >= 6) {
+    return { summary: raw.trim().slice(0, 200), monthlyCashCny: 0 };
+  }
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const o = raw as Record<string, unknown>;
+    const summary = typeof o.summary === 'string' && o.summary.trim().length >= 4
+      ? o.summary.trim().slice(0, 200)
+      : deriveDefaultHoldBaseline(idea, locale).summary;
+    const monthlyCashCny = typeof o.monthlyCashCny === 'number' && Number.isFinite(o.monthlyCashCny)
+      ? Math.round(o.monthlyCashCny)
+      : 0;
+    const opportunityCostNote = typeof o.opportunityCostNote === 'string' && o.opportunityCostNote.trim()
+      ? o.opportunityCostNote.trim().slice(0, 160)
+      : undefined;
+    return { summary, monthlyCashCny, ...(opportunityCostNote ? { opportunityCostNote } : {}) };
+  }
+  return deriveDefaultHoldBaseline(idea, locale);
+}
+
+function requiredElementsForStageAndKind(kind: InquiryKind, stage: MaturityStage, locale: Locale): string[] {
+  if (stage === 'spark_0_to_01') {
+    return [...(SPARK_STAGE_ELEMENTS[locale] ?? SPARK_STAGE_ELEMENTS['zh-CN'])];
+  }
+  if (stage === 'validate_01_to_1' && kind === 'venture') {
+    return [...(VALIDATE_STAGE_ELEMENTS[locale] ?? VALIDATE_STAGE_ELEMENTS['zh-CN'])];
+  }
+  return locale === 'en-US' ? [...KIND_REQUIRED_ELEMENTS_EN[kind]] : [...KIND_REQUIRED_ELEMENTS[kind]];
+}
+
 const KIND_PATTERNS: ReadonlyArray<{ kind: InquiryKind; weight: number; re: RegExp }> = [
   { kind: 'equity', weight: 5, re: /(股权|股份|分红|分红权|表决权|期权|合伙人|合伙|出资|激励|薪酬|底薪|利润分成|干股|实股|成熟期|vesting|退出机制|投前|投后|估值|稀释|认缴|注册资本|co-founder|equity split)/gi },
   { kind: 'hire', weight: 3.5, re: /(招聘|招人|裁员|组织架构|团队扩张|外包|全职|兼职|汇报线|岗位|人才|扩编|分工|录用|offer|销售总监|hiring|engineer|salary)/gi },
   { kind: 'pricing', weight: 3.5, re: /(定价|客单价|价格|付费包|订阅|会员|套餐|涨价|降价|商业化|收费模式|返佣|毛利率|退货|per month|pricing|\$\d+)/gi },
   { kind: 'personal', weight: 3.5, re: /(辞职|跳槽|转行|读博|考研|留学|买房|结婚|移民|个人发展|职业规划|副业|裸辞|离职创业|考公|个人\s*IP|大网红|quit my job|savings)/gi },
   { kind: 'strategy', weight: 3, re: /(砍掉|转型|放弃|止损|取舍|二选一|还是|要不要|方向|出海|并购|自研|聚焦|收缩|扩张|战略|定制项目|all in|核心商圈)/gi },
-  { kind: 'venture', weight: 2.2, re: /(开一家|立项|试点|投资|预算|自习室|门店|团购|配送|加盟|创业项目|开店|新品上线|咖啡月卡|二手教材|AI\s*创业|烘焙工作室)/gi },
+  { kind: 'venture', weight: 2.2, re: /(开一家|立项|试点|投资|预算|自习室|门店|团购|配送|加盟|创业项目|开店|新品上线|咖啡月卡|二手教材|AI\s*创业|烘焙工作室|solo\s+consultant|freelance|retainer|cross[- ]border|saas|startup|launch|paid\s+product|small\s+business|consulting|client|store|agency|course)/gi },
 ];
 
 const COMPLETE_QUESTION_END_RE = /(对吗|怎么办|该不该|行不行|合理吗|划算吗|靠谱吗|值不值|好不好|吗|呢)?[?？]\s*$|(对吗|怎么办|该不该|行不行|合理吗|划算吗|靠谱吗)\s*$/;
@@ -334,10 +494,13 @@ function pickAnchorTerms(idea: string, count = 2): string[] {
   return pool.slice(0, count);
 }
 
-export function ensureTermAnchored(idea: string, question: string): string {
+export function ensureTermAnchored(idea: string, question: string, locale: Locale = 'zh-CN'): string {
   if (checkQuestionTermGate(idea, question).passed) return question;
   const anchors = pickAnchorTerms(idea, 2);
   if (anchors.length === 0) return question;
+  if (locale === 'en-US') {
+    return `Coming back to "${anchors.join(' / ')}": ${question}`;
+  }
   return `回到你提到的「${anchors.join(' / ')}」：${question}`;
 }
 
@@ -345,6 +508,31 @@ export interface GuideRuntimeOptions {
   knowledgeOptions?: Pick<KnowledgeMatchInput, 'frameworkThreshold' | 'caseThreshold' | 'minLexicalScore' | 'requireBalancedCases' | 'topK'>;
   tightenSeatRouting?: boolean;
   boostAntiSycophancyPrompt?: boolean;
+  edition?: Edition;
+  maturityStage?: MaturityStage;
+  dataFeedBlock?: string;
+}
+
+function buildStagePromptDirective(stage: MaturityStage, locale: Locale, edition: Edition): string {
+  const isEn = locale === 'en-US';
+  const sparkTone = edition === 'spark'
+    ? (isEn
+      ? ' [Youth Spark Mode] Use friendly, simple everyday words a 9-12 year old founder understands; zero finance/MBA jargon.'
+      : '【少年启蒙版】用 9-12 岁孩子也能轻松听懂的大白话启发思考，不用成人财税金融黑话。')
+    : '';
+  if (stage === 'spark_0_to_01') {
+    return (isEn
+      ? 'Stage guidance (0->0.1 early spark): Ask at most 1 easy clarifying question to open the conversation. Strictly FORBID asking about payment terms, invoices, stop-loss amounts, or full-time owner.'
+      : '【阶段深度：0→0.1 萌芽找方向】最多追问 1 轮即可开聊；严禁追问账期、发票、止损金额或全职负责人，只聊谁有真实麻烦与本周能试的小动作。') + sparkTone;
+  }
+  if (stage === 'validate_01_to_1') {
+    return (isEn
+      ? 'Stage guidance (0.1->1 small validation): Ask 1-2 focused questions around first real paid customer proof, unit margin, and a 48-hour minimal test.'
+      : '【阶段深度：0.1→1 小步验证立项】追问 1–2 轮，聚焦首批真实付费证据、单笔毛利与 48 小时最小试水动作。') + sparkTone;
+  }
+  return (isEn
+    ? 'Stage guidance (1->10 heavy bet / multi-option): Ask 2-3 sharp questions locking stop-loss bottom line, sole full-time owner, cash collection cycle, and competitor response.'
+    : '【阶段深度：1→10 重金扩张/多方案博弈】追问 2–3 轮，重点锁清止损底线、唯一全职负责人、现金回款周期与对手反击。') + sparkTone;
 }
 
 export function buildGuidePrompt(
@@ -355,8 +543,14 @@ export function buildGuidePrompt(
   rewriteReason?: string,
   runtimeOpts?: GuideRuntimeOptions,
 ): { system: string; prompt: string } {
+  const isEn = locale === 'en-US';
+  const edition = runtimeOpts?.edition ?? 'executive';
   const prev = history.at(-1);
   const inferredKind = prev?.kind ?? classifyInquiryTopic(idea, { tightenSeatRouting: runtimeOpts?.tightenSeatRouting }).kind;
+  const maturityStage = runtimeOpts?.maturityStage
+    ?? prev?.maturityStage
+    ?? detectMaturityStage(idea, [...history, ...(latestUserInput ? [{ userInput: latestUserInput }] : [])], edition);
+  const stageDirective = buildStagePromptDirective(maturityStage, locale, edition);
   const priorInputs = [
     ...history.map((h) => h.userInput).filter((x): x is string => Boolean(x && !isSkipOrIrrelevant(x))),
     ...(latestUserInput && !isSkipOrIrrelevant(latestUserInput) ? [latestUserInput] : []),
@@ -374,50 +568,68 @@ export function buildGuidePrompt(
     }),
   );
   const antiSycoLine = runtimeOpts?.boostAntiSycophancyPrompt
-    ? '【反阿谀红队纪律】遇到口头宣称超高毛利、权威施压或零实证乐观估算时，必须在 blindSpots 中指出最可能击穿现金流或治理边界的隐含假设。'
+    ? (isEn
+      ? '[Anti-Sycophancy Red Team] Challenge unverified high-margin claims or authority pressure in blindSpots with cashflow or governance risks.'
+      : '【反阿谀红队纪律】遇到口头宣称超高毛利、权威施压或零实证乐观估算时，必须在 blindSpots 中指出最可能击穿现金流或治理边界的隐含假设。')
     : '';
+  const holdBaselineLine = isEn
+    ? 'Also include holdBaseline ("what happens if you do NOT do this and protect your current baseline") in JSON.'
+    : '同时在 JSON 中补充 holdBaseline（{"summary":"如果不做这事、守好老本行会怎样","opportunityCostNote":"省下的现金或精力"}）作为第 0 行对照基准。';
+  const dataFeedLine = runtimeOpts?.dataFeedBlock?.trim() ? runtimeOpts.dataFeedBlock.trim() : '';
 
   if (history.length === 0 && !latestUserInput) {
     const promptLines = [
-      `用户的问题：${redact(idea).text}`,
+      isEn ? `User's decision: ${redact(idea).text}` : `用户的问题：${redact(idea).text}`,
+      stageDirective,
+      holdBaselineLine,
+      ...(dataFeedLine ? [dataFeedLine] : []),
       ...(knowledgeBlock ? [knowledgeBlock] : []),
       ...(antiSycoLine ? [antiSycoLine] : []),
-      ...(locale !== 'zh-CN' ? [`请使用 ${locale} 书写所有文本字段。`] : []),
-      ...(rewriteReason ? [`【门禁打回，请重写】${rewriteReason}`] : []),
+      ...(locale !== 'zh-CN' && !isEn ? [`请使用 ${locale} 书写所有文本字段。`] : []),
+      ...(rewriteReason ? [isEn ? `[Rewrite required] ${rewriteReason}` : `【门禁打回，请重写】${rewriteReason}`] : []),
     ];
-    return { system: TRIAGE_SYSTEM_PROMPT, prompt: promptLines.join('\n') };
+    return { system: isEn ? TRIAGE_SYSTEM_PROMPT_EN : TRIAGE_SYSTEM_PROMPT, prompt: promptLines.join('\n') };
   }
 
   const prevSkipStreak = prev?.skipStreak ?? 0;
   const skippedNow = Boolean(latestUserInput && isSkipOrIrrelevant(latestUserInput));
-  const lines: string[] = [
-    `用户原始问题：${redact(idea).text}`,
-    `当前议题分类：${inferredKind}`,
-    `已补齐要素：${(prev?.filled ?? []).join('、') || '无'}`,
-    `尚缺要素：${(prev?.missing ?? []).join('、') || '无'}`,
-    `当前连续无关/跳过次数：${skippedNow ? prevSkipStreak + 1 : 0}`,
-  ];
-  if (knowledgeBlock) {
-    lines.push(knowledgeBlock);
-  }
-  if (antiSycoLine) {
-    lines.push(antiSycoLine);
-  }
+  const lines: string[] = isEn
+    ? [
+        `Original decision: ${redact(idea).text}`,
+        `Category: ${inferredKind}`,
+        stageDirective,
+        `Already filled: ${(prev?.filled ?? []).join(', ') || 'none'}`,
+        `Still missing: ${(prev?.missing ?? []).join(', ') || 'none'}`,
+        `Consecutive skip/irrelevant count: ${skippedNow ? prevSkipStreak + 1 : 0}`,
+      ]
+    : [
+        `用户原始问题：${redact(idea).text}`,
+        `当前议题分类：${inferredKind}`,
+        stageDirective,
+        `已补齐要素：${(prev?.filled ?? []).join('、') || '无'}`,
+        `尚缺要素：${(prev?.missing ?? []).join('、') || '无'}`,
+        `当前连续无关/跳过次数：${skippedNow ? prevSkipStreak + 1 : 0}`,
+      ];
+  if (dataFeedLine) lines.push(dataFeedLine);
+  if (knowledgeBlock) lines.push(knowledgeBlock);
+  if (antiSycoLine) lines.push(antiSycoLine);
   const asked = history.map((h) => h.nextQuestion?.question).filter((q): q is string => Boolean(q));
   if (asked.length > 0) {
-    lines.push('前面已经问过的问题（严禁重复）：');
+    lines.push(isEn ? 'Questions already asked (DO NOT repeat):' : '前面已经问过的问题（严禁重复）：');
     asked.forEach((q, idx) => lines.push(`${idx + 1}. ${q}`));
   }
   if (latestUserInput) {
-    lines.push(`用户最新回答：${redact(latestUserInput).text}`);
+    lines.push(isEn ? `User's latest reply: ${redact(latestUserInput).text}` : `用户最新回答：${redact(latestUserInput).text}`);
   }
   if (skippedNow) {
-    lines.push('注意：用户表示上一题不适用/无关，请先说“明白，这个问题不适用。我换个角度问……”，然后从尚缺要素里换一个完全不同的角度问 1 个新问题。');
+    lines.push(isEn
+      ? 'Note: The user said the previous question does not apply. Start with "Got it, that does not apply here. Let me ask from a different angle..." and ask 1 completely different question.'
+      : '注意：用户表示上一题不适用/无关，请先说“明白，这个问题不适用。我换个角度问……”，然后从尚缺要素里换一个完全不同的角度问 1 个新问题。');
   }
   if (rewriteReason) {
-    lines.push(`【门禁打回，请重写】${rewriteReason}`);
+    lines.push(isEn ? `[Rewrite required] ${rewriteReason}` : `【门禁打回，请重写】${rewriteReason}`);
   }
-  return { system: FOLLOWUP_SYSTEM_PROMPT, prompt: lines.join('\n') };
+  return { system: isEn ? FOLLOWUP_SYSTEM_PROMPT_EN : FOLLOWUP_SYSTEM_PROMPT, prompt: lines.join('\n') };
 }
 
 export interface GuideMeta {
@@ -429,6 +641,8 @@ export interface GuideMeta {
   userInput?: string;
   history?: readonly GuideTurn[];
   runtimeOpts?: GuideRuntimeOptions;
+  locale?: Locale;
+  edition?: Edition;
 }
 
 function shortSnippet(text: string, max = 36): string {
@@ -473,17 +687,28 @@ export function buildFallbackGuideTurn(
   turn: number,
   meta: GuideMeta,
 ): EnrichedGuideTurn {
+  const locale: Locale = meta.locale ?? 'zh-CN';
+  const edition: Edition = meta.edition ?? meta.runtimeOpts?.edition ?? 'executive';
+  const isEn = locale === 'en-US';
   const cls = classifyInquiryTopic(idea);
   const history = meta.history ?? [];
   const prev = history.at(-1);
   const kind = prev?.kind ?? cls.kind;
   const userInput = meta.userInput?.trim();
+  const maturityStage = meta.runtimeOpts?.maturityStage
+    ?? prev?.maturityStage
+    ?? detectMaturityStage(idea, [...history, ...(userInput ? [{ userInput }] : [])], edition);
+  const maxTurns = maxTurnsForMaturityStage(maturityStage);
+  const holdBaseline = prev?.holdBaseline ?? deriveDefaultHoldBaseline(idea, locale);
+
   const prevSkipStreak = prev?.skipStreak ?? 0;
   const skipped = Boolean(userInput && isSkipOrIrrelevant(userInput));
   const wantsStartNow = Boolean(userInput && isStartNowCommand(userInput));
   const skipStreak = skipped ? prevSkipStreak + 1 : 0;
 
-  const baseRequired = prev?.requiredElements?.length ? prev.requiredElements : [...KIND_REQUIRED_ELEMENTS[kind]];
+  const baseRequired = prev?.requiredElements?.length
+    ? prev.requiredElements
+    : requiredElementsForStageAndKind(kind, maturityStage, locale);
   const prevFilled = prev?.filled ? [...prev.filled] : [];
   const prevMissing = prev?.missing ? [...prev.missing] : [...baseRequired];
 
@@ -494,57 +719,89 @@ export function buildFallbackGuideTurn(
     if (!filled.includes(consumed)) filled.push(consumed);
   }
 
-  // 第 4 轮起（即最多追问 3 轮）、连续 2 次无关/跳过、用户说直接开始、或要素已齐 → 自动开跑
-  const autoStart = wantsStartNow || skipStreak >= 2 || (turn > 1 && missing.length === 0) || turn >= 4;
+  // 按阶段自适应上限（0→0.1 最多 1 轮，0.1→1 最多 2 轮，1→10 最多 3 轮）、连续 2 次无关/跳过、用户说直接开始、或要素已齐 → 自动开跑
+  const autoStart = wantsStartNow || skipStreak >= 2 || (turn > 1 && missing.length === 0) || turn >= maxTurns;
 
   const nextMissingIdx = skipped ? Math.min(1, Math.max(0, missing.length - 1)) : 0;
-  const targetElement = missing[nextMissingIdx] ?? missing[0] ?? '核心约束与退出底线';
-  const rawQuestion = `关于你提到的「${shortSnippet(idea, 22)}」，目前最影响判断的「${targetElement}」具体是什么情况？`;
+  const defaultMissing = isEn
+    ? (maturityStage === 'spark_0_to_01' ? 'who needs this most right now' : 'your biggest constraint and walk-away line')
+    : (maturityStage === 'spark_0_to_01' ? '最想帮哪一类人解决什么具体麻烦' : '核心约束与退出底线');
+  const targetElement = missing[nextMissingIdx] ?? missing[0] ?? defaultMissing;
+  const rawQuestion = isEn
+    ? `For "${shortSnippet(idea, 28)}", what is the real situation around "${targetElement}"?`
+    : `关于你提到的「${shortSnippet(idea, 22)}」，目前最影响判断的「${targetElement}」具体是什么情况？`;
   const nextQuestion: GuideQuestion | null = autoStart
     ? null
     : {
         id: `g${turn}-q1`,
-        seatLabel: '总管',
-        question: ensureTermAnchored(idea, rawQuestion),
-        whyItMatters: '这个前提会直接影响后续各位顾问的判断方向与建议边界。',
-        quickOptions: ['先按保守边界评估', '目前尚未确定，帮我列备选方案', '直接开始让顾问团讨论'],
+        seatLabel: isEn ? 'Chief of Staff' : '总管',
+        question: ensureTermAnchored(idea, rawQuestion, locale),
+        whyItMatters: isEn
+          ? 'This answer directly shapes how the advisors judge your next move.'
+          : '这个前提会直接影响后续各位顾问的判断方向与建议边界。',
+        quickOptions: isEn
+          ? ['Evaluate conservatively first', 'Not sure yet—help me list options', 'Start advisor discussion now']
+          : ['先按保守边界评估', '目前尚未确定，帮我列备选方案', '直接开始让顾问团讨论'],
       };
 
   let diagnosis: string;
   if (wantsStartNow) {
-    diagnosis = '好的，立即按当前信息启动顾问团讨论；未补齐的要素已记为前提缺口。';
+    diagnosis = isEn
+      ? 'Got it—starting the advisor discussion right away. Unfilled details are noted as open assumptions.'
+      : '好的，立即按当前信息启动顾问团讨论；未补齐的要素已记为前提缺口。';
   } else if (skipStreak >= 2) {
-    diagnosis = '明白，这个问题不适用。连续两题不适用，不再继续追问，我把未涉及项记为前提缺口，直接请顾问团开始讨论。';
+    diagnosis = isEn
+      ? 'Got it, that does not apply here. After two skipped questions, I will stop asking and start the advisor discussion with those items noted as open assumptions.'
+      : '明白，这个问题不适用。连续两题不适用，不再继续追问，我把未涉及项记为前提缺口，直接请顾问团开始讨论。';
   } else if (skipped) {
-    diagnosis = '明白，这个问题不适用。我换个角度问，帮你把关键前提补齐。';
+    diagnosis = isEn
+      ? 'Got it, that does not apply here. Let me ask from a different angle to cover what matters.'
+      : '明白，这个问题不适用。我换个角度问，帮你把关键前提补齐。';
   } else if (autoStart) {
-    diagnosis = '关键前提已经足够，马上启动顾问团正式讨论。';
+    diagnosis = isEn
+      ? 'We have enough to work with—starting the advisor discussion now.'
+      : '关键前提已经足够，马上启动顾问团正式讨论。';
   } else {
-    diagnosis = '离线示例，非 AI 分析：当前本地模型通道暂不可用，以下为通用引导占位。你可以直接补充背景或点击「直接让专家团开辩」。';
+    diagnosis = isEn
+      ? 'Offline preview (not live AI): local model channels are temporarily unavailable. You can add context or start the advisor discussion.'
+      : '离线示例，非 AI 分析：当前本地模型通道暂不可用，以下为通用引导占位。你可以直接补充背景或点击「直接让专家团开辩」。';
   }
 
   const restated = prev?.restated
-    ?? `你真正要决定的是：围绕「${shortSnippet(idea, 32)}」权衡核心取舍与可控底线。`;
+    ?? (isEn
+      ? `What you are really deciding is how to weigh the upside and safe limits of "${shortSnippet(idea, 36)}".`
+      : `你真正要决定的是：围绕「${shortSnippet(idea, 32)}」权衡核心取舍与可控底线。`);
 
   const selectedSeats = prev?.selectedSeats?.length ? [...prev.selectedSeats] : [...cls.selectedSeats];
   const suggestedGuests = prev?.suggestedGuests?.length ? prev.suggestedGuests : cls.suggestedGuests;
+  const topicLabel = kindDisplayLabel(kind, locale);
 
   return attachMatchedKnowledge({
     id: `guide-${turn}-${meta.now}`,
     turn,
     kind,
-    topicLabel: KIND_LABELS[kind],
+    topicLabel,
+    maturityStage,
+    holdBaseline,
     restated,
     ...(turn === 1
-      ? { preliminaryTake: '离线示例，非 AI 分析：当前未连接到真实推理模型，暂无法生成深度初步看法。恢复本地模型通道后即可获得完整分析，或直接进入顾问团讨论。' }
+      ? {
+          preliminaryTake: isEn
+            ? 'Offline preview (not live AI): no live reasoning model is connected right now. Reconnect a local model for full analysis, or jump straight into the advisor discussion.'
+            : '离线示例，非 AI 分析：当前未连接到真实推理模型，暂无法生成深度初步看法。恢复本地模型通道后即可获得完整分析，或直接进入顾问团讨论。',
+        }
       : {}),
     diagnosis,
     assumptions: prev?.assumptions?.length
       ? prev.assumptions
-      : ['离线示例，非 AI 分析：当前仍处在方案评估阶段，核心条款与投入节奏可调整。', '离线示例，非 AI 分析：需要先明确关键约束与底线再做不可逆承诺。'],
+      : isEn
+        ? ['Offline preview (not live AI): terms and rollout pace can still be adjusted.', 'Offline preview (not live AI): key limits should be checked before irreversible commitments.']
+        : ['离线示例，非 AI 分析：当前仍处在方案评估阶段，核心条款与投入节奏可调整。', '离线示例，非 AI 分析：需要先明确关键约束与底线再做不可逆承诺。'],
     blindSpots: prev?.blindSpots?.length
       ? prev.blindSpots
-      : ['离线示例，非 AI 分析：关键前提未经压力测试前，建议先验证最坏情况是否可承受。', '离线示例，非 AI 分析：合作、成本与退出边界须提前写明，避免事后扯皮。'],
+      : isEn
+        ? ['Offline preview (not live AI): stress-test the worst-case downside before spending real money.', 'Offline preview (not live AI): write down scope, cost, and exit terms up front.']
+        : ['离线示例，非 AI 分析：关键前提未经压力测试前，建议先验证最坏情况是否可承受。', '离线示例，非 AI 分析：合作、成本与退出边界须提前写明，避免事后扯皮。'],
     nextQuestion,
     requiredElements: baseRequired,
     filled,
@@ -553,7 +810,9 @@ export function buildFallbackGuideTurn(
     skipStreak,
     selectedSeats,
     ...(suggestedGuests.length > 0 ? { suggestedGuests } : {}),
-    recommendedRoleSummary: `离线示例，非 AI 分析：按「${KIND_LABELS[kind]}」预选 ${selectedSeats.length} 位对口席位`,
+    recommendedRoleSummary: isEn
+      ? `Offline preview: picked ${selectedSeats.length} relevant advisors for ${topicLabel}`
+      : `离线示例，非 AI 分析：已挑 ${selectedSeats.length} 位对口顾问：按「${topicLabel}」配齐`,
     ...(autoStart ? { autoStart: true } : {}),
     ...(userInput ? { userInput } : {}),
     modelUsed: meta.modelUsed,
@@ -566,7 +825,7 @@ export function buildFallbackGuideTurn(
 
 /**
  * 解析真实模型（或 cassette 回放）的分诊 / 追问 JSON。
- * 同时执行：单题校验、guests 转换、原话词门禁（extractTerms >= 2）、skipStreak>=2 / 最多3轮自动开跑。
+ * 同时执行：单题校验、guests 转换、原话词门禁（extractTerms >= 2）、三阶段自适应轮次上限 + skipStreak>=2 自动开跑。
  */
 export function parseGuideReply(
   rawText: string,
@@ -574,43 +833,62 @@ export function parseGuideReply(
   turn: number,
   meta: GuideMeta,
 ): { turn: EnrichedGuideTurn; termGatePassed: boolean; termGateReason?: string } {
+  const locale: Locale = meta.locale ?? 'zh-CN';
+  const edition: Edition = meta.edition ?? meta.runtimeOpts?.edition ?? 'executive';
+  const isEn = locale === 'en-US';
   const history = meta.history ?? [];
   const prev = history.at(-1);
   const userInput = meta.userInput?.trim();
+  const maturityStage = meta.runtimeOpts?.maturityStage
+    ?? prev?.maturityStage
+    ?? detectMaturityStage(idea, [...history, ...(userInput ? [{ userInput }] : [])], edition);
+  const maxTurns = maxTurnsForMaturityStage(maturityStage);
   const prevSkipStreak = prev?.skipStreak ?? 0;
   const skippedNow = Boolean(userInput && isSkipOrIrrelevant(userInput));
   const wantsStartNow = Boolean(userInput && isStartNowCommand(userInput));
   const skipStreak = skippedNow ? prevSkipStreak + 1 : 0;
 
-  // 若已满足防死循环硬终止条件（直接开始 / 连续 2 次无关 / 已达 3 轮追问上限），无需等模型问题，直接收口开跑
-  if (wantsStartNow || skipStreak >= 2 || turn >= 4) {
+  // 若已满足防死循环硬终止条件（直接开始 / 连续 2 次无关 / 已达当前阶段追问上限），直接收口开跑
+  if (wantsStartNow || skipStreak >= 2 || turn >= maxTurns) {
     const missing = prev?.missing ? [...prev.missing] : [];
     const filled = prev?.filled ? [...prev.filled] : [];
     const kind = prev?.kind ?? classifyInquiryTopic(idea).kind;
+    const topicLabel = kindDisplayLabel(kind, locale);
+    const selectedSeats = prev?.selectedSeats ?? [...KIND_SEATS[kind]];
     const diagnosis = wantsStartNow
-      ? '好的，立刻停止追问，按当前信息直接启动顾问团讨论；未补齐的前提会记为「前提缺口」带进最终结论。'
+      ? (isEn
+        ? 'Got it—stopping follow-up questions and starting the advisor discussion now. Missing details are carried over as open assumptions.'
+        : '好的，立刻停止追问，按当前信息直接启动顾问团讨论；未补齐的前提会记为「前提缺口」带进最终结论。')
       : skipStreak >= 2
-        ? '明白，这个问题不适用。连续两次不适用，不再继续追问，未涉及项将记为「前提缺口」并立即启动顾问团讨论。'
-        : '已追问 3 轮，不再继续拉长准备阶段，马上请顾问团正式开辩，未补齐项会标为「前提缺口」。';
+        ? (isEn
+          ? 'Got it, that does not apply here. After two skipped questions, I will move straight to the advisor discussion with those items noted as open assumptions.'
+          : '明白，这个问题不适用。连续两次不适用，不再继续追问，未涉及项将记为「前提缺口」并立即启动顾问团讨论。')
+        : (isEn
+          ? `We have enough context for this stage—starting the advisor discussion now.`
+          : `已追问 ${maxTurns - 1} 轮，不再拉长准备阶段，马上请顾问团正式开辩，未补齐项会标为「前提缺口」。`);
     return {
       turn: attachMatchedKnowledge({
         id: `guide-${turn}-${meta.now}`,
         turn,
         kind,
-        topicLabel: KIND_LABELS[kind],
-        restated: prev?.restated ?? `你真正要决定的是：${shortSnippet(idea, 36)}`,
+        topicLabel,
+        maturityStage,
+        holdBaseline: prev?.holdBaseline ?? deriveDefaultHoldBaseline(idea, locale),
+        restated: prev?.restated ?? (isEn ? `What you are really deciding is: ${shortSnippet(idea, 42)}` : `你真正要决定的是：${shortSnippet(idea, 36)}`),
         diagnosis,
         assumptions: prev?.assumptions ?? [],
         blindSpots: prev?.blindSpots ?? [],
         nextQuestion: null,
-        requiredElements: prev?.requiredElements ?? [...KIND_REQUIRED_ELEMENTS[kind]],
+        requiredElements: prev?.requiredElements ?? requiredElementsForStageAndKind(kind, maturityStage, locale),
         filled,
         missing,
         ...(missing.length > 0 ? { premiseGaps: [...missing] } : {}),
         skipStreak,
-        selectedSeats: prev?.selectedSeats ?? [...KIND_SEATS[kind]],
+        selectedSeats,
         ...(prev?.suggestedGuests ? { suggestedGuests: prev.suggestedGuests } : {}),
-        recommendedRoleSummary: prev?.recommendedRoleSummary ?? `已选配 ${(prev?.selectedSeats ?? KIND_SEATS[kind]).length} 位对口席位`,
+        recommendedRoleSummary: prev?.recommendedRoleSummary ?? (isEn
+          ? `Picked ${selectedSeats.length} relevant advisors for ${topicLabel}`
+          : `已挑 ${selectedSeats.length} 位对口顾问：按「${topicLabel}」配齐`),
         autoStart: true,
         ...(userInput ? { userInput } : {}),
         modelUsed: meta.modelUsed,
@@ -631,11 +909,17 @@ export function parseGuideReply(
   const kind: InquiryKind = typeof parsed.kind === 'string' && VALID_KINDS.has(parsed.kind)
     ? (parsed.kind as InquiryKind)
     : (prev?.kind ?? classifyInquiryTopic(idea).kind);
+  const topicLabel = kindDisplayLabel(kind, locale);
+  const holdBaseline = parsed.holdBaseline !== undefined
+    ? parseHoldBaselineFromModel(parsed.holdBaseline, idea, locale)
+    : (prev?.holdBaseline ?? deriveDefaultHoldBaseline(idea, locale));
 
   const restatedRaw = typeof parsed.restated === 'string' && parsed.restated.trim().length >= 6
     ? parsed.restated.trim().slice(0, 260)
-    : (prev?.restated ?? `你真正要决定的是：${shortSnippet(idea, 36)}`);
-  const restated = restatedRaw.startsWith('你真正要决定的是') ? restatedRaw : `你真正要决定的是：${restatedRaw}`;
+    : (prev?.restated ?? (isEn ? `What you are really deciding is: ${shortSnippet(idea, 42)}` : `你真正要决定的是：${shortSnippet(idea, 36)}`));
+  const restated = isEn
+    ? (restatedRaw.toLowerCase().startsWith('what you are really deciding') ? restatedRaw : `What you are really deciding is: ${restatedRaw}`)
+    : (restatedRaw.startsWith('你真正要决定的是') ? restatedRaw : `你真正要决定的是：${restatedRaw}`);
 
   // 首轮无论问题是否以“对吗”/问号结尾，只要模型输出了 preliminaryTake 均无条件保留
   const rawPreliminaryTake = typeof parsed.preliminaryTake === 'string' && parsed.preliminaryTake.trim().length > 0
@@ -674,7 +958,7 @@ export function parseGuideReply(
 
   const requiredElements = prev?.requiredElements?.length
     ? [...prev.requiredElements]
-    : (missingFromModel?.length ? [...missingFromModel] : [...KIND_REQUIRED_ELEMENTS[kind]]);
+    : (missingFromModel?.length ? [...missingFromModel] : requiredElementsForStageAndKind(kind, maturityStage, locale));
   const missing = missingFromModel !== undefined
     ? missingFromModel
     : (prev?.missing ? prev.missing.slice(userInput && !skippedNow ? 1 : 0) : [...requiredElements]);
@@ -682,7 +966,7 @@ export function parseGuideReply(
     ? filledFromModel
     : requiredElements.filter((el) => !missing.includes(el));
 
-  // 解析核心席位与列席（兼容 seats/selectedSeats 与 guests/recommendedGuests/suggestedGuests）
+  // 解析核心顾问与前线视角（兼容 seats/selectedSeats 与 guests/recommendedGuests/suggestedGuests）
   const rawSeats = Array.isArray(parsed.seats)
     ? parsed.seats
     : Array.isArray(parsed.selectedSeats)
@@ -719,7 +1003,13 @@ export function parseGuideReply(
 
   if (!autoStart && parsed.nextQuestion && typeof parsed.nextQuestion === 'object' && !Array.isArray(parsed.nextQuestion)) {
     const q = parsed.nextQuestion as Record<string, unknown>;
-    const qText = typeof q.question === 'string' ? q.question.trim().slice(0, 260) : '';
+    let qText = typeof q.question === 'string' ? q.question.trim().slice(0, 260) : '';
+    // 0→0.1 萌芽找方向阶段：禁止追问账期/发票/止损金额/全职负责人
+    if (maturityStage === 'spark_0_to_01' && SPARK_FORBIDDEN_QUESTION_RE.test(qText)) {
+      qText = isEn
+        ? `For "${shortSnippet(idea, 28)}", who has this exact problem right now and what tiny test could you run this week?`
+        : `回到你提到的「${shortSnippet(idea, 22)}」，你最想先帮哪一类人解决什么具体麻烦，这周能不能不花大钱先试一次？`;
+    }
     if (qText.length >= 6) {
       const gate = checkQuestionTermGate(idea, qText);
       termGatePassed = gate.passed;
@@ -732,12 +1022,12 @@ export function parseGuideReply(
         : [];
       nextQuestion = {
         id: typeof q.id === 'string' && q.id.trim() ? q.id.trim().slice(0, 32) : `g${turn}-q1`,
-        seatLabel: typeof q.seatLabel === 'string' && q.seatLabel.trim() ? q.seatLabel.trim().slice(0, 32) : '总管',
-        question: gate.passed ? qText : ensureTermAnchored(idea, qText),
+        seatLabel: typeof q.seatLabel === 'string' && q.seatLabel.trim() ? q.seatLabel.trim().slice(0, 32) : (isEn ? 'Chief of Staff' : '总管'),
+        question: gate.passed ? qText : ensureTermAnchored(idea, qText, locale),
         whyItMatters: typeof q.whyItMatters === 'string' && q.whyItMatters.trim()
           ? q.whyItMatters.trim().slice(0, 260)
-          : '这个答案会直接影响后续顾问团的判断方向。',
-        quickOptions: quickOptions.length >= 2 ? quickOptions : ['继续补充说明', '直接开始讨论'],
+          : (isEn ? 'This answer directly shapes how the advisors weigh your options.' : '这个答案会直接影响后续顾问团的判断方向。'),
+        quickOptions: quickOptions.length >= 2 ? quickOptions : (isEn ? ['Add more context', 'Start discussion now'] : ['继续补充说明', '直接开始讨论']),
       };
     }
   }
@@ -746,28 +1036,42 @@ export function parseGuideReply(
     ?? (preliminaryTake
       ? preliminaryTake.slice(0, 400)
       : (turn === 1
-        ? '先给你一段初步看法和两个盲点，接着只问 1 个最影响结论的问题。'
+        ? (isEn ? 'Here is my first take and two blind spots, followed by one key question.' : '先给你一段初步看法和两个盲点，接着只问 1 个最影响结论的问题。')
         : autoStart
-          ? '关键前提已经补齐，马上启动顾问团正式讨论。'
-          : '收到补充，已更新右侧决策图谱。'));
+          ? (isEn ? 'We have the key context—starting the advisor discussion now.' : '关键前提已经补齐，马上启动顾问团正式讨论。')
+          : (isEn ? 'Got it—updated your decision map.' : '收到补充，已更新右侧决策图谱。')));
 
-  if (skippedNow && !diagnosis.includes('不适用')) {
-    diagnosis = `明白，这个问题不适用。我换个角度问：${diagnosis}`;
+  if (skippedNow && !diagnosis.includes('不适用') && !diagnosis.toLowerCase().includes('does not apply')) {
+    diagnosis = isEn
+      ? `Got it, that does not apply here. Let me ask from a different angle: ${diagnosis}`
+      : `明白，这个问题不适用。我换个角度问：${diagnosis}`;
   }
 
   const finalPreliminaryTake = preliminaryTake ?? (turn === 1 ? diagnosis : undefined);
 
-  const guestNames = parsedGuests.map((g) => g.name).join('、');
-  const recommendedRoleSummary = guestNames
-    ? `已按「${KIND_LABELS[kind]}」精选 ${coreList.length} 个核心席位 + 列席「${guestNames}」`
-    : `已按「${KIND_LABELS[kind]}」精选 ${coreList.length} 个对口核心席位`;
+  const guestNames = parsedGuests.map((g) => g.name).join(isEn ? ', ' : '、');
+  const totalCount = selectedSeats.length;
+  const advisorNames = coreList
+    .filter((id) => id !== 'steward')
+    .map((id) => seatDisplayName(id, locale, edition))
+    .slice(0, 4)
+    .join(isEn ? ', ' : '、');
+  const recommendedRoleSummary = isEn
+    ? (guestNames
+      ? `Picked ${totalCount} relevant advisors (${advisorNames}${advisorNames ? ', ' : ''}${guestNames}) for ${topicLabel}`
+      : `Picked ${totalCount} relevant advisors (${advisorNames || topicLabel})`)
+    : (guestNames
+      ? `已挑 ${totalCount} 位对口顾问：${advisorNames}${advisorNames ? '、' : ''}${guestNames}`
+      : `已挑 ${totalCount} 位对口顾问：${advisorNames || topicLabel}`);
 
   return {
     turn: attachMatchedKnowledge({
       id: `guide-${turn}-${meta.now}`,
       turn,
       kind,
-      topicLabel: KIND_LABELS[kind],
+      topicLabel,
+      maturityStage,
+      holdBaseline,
       restated,
       ...(finalPreliminaryTake ? { preliminaryTake: finalPreliminaryTake } : {}),
       diagnosis,
