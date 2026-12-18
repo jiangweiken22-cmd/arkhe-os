@@ -1,11 +1,5 @@
 /**
- * M3.3 合伙人分身三源蒸馏与 1v1 可倒带谈判练手面板（PartnerDistillPanel）+ 合伙人手机问卷卡片（MobileSurveyCard）。
- *
- * 合流挂载点与 Props 契约：
- * - PartnerDistillPanel：挂在右侧「在场班子 / 合伙人分身」抽屉或独立弹窗；
- *   三源（① 微信/飞书聊天记录导入、② 3 分钟手机二选一情境问卷链接 + 团队分歧对照卡、③ 1v1 可倒带谈判练手）
- *   全部汇合到同一个合伙人分身 personaId 上，并实时显示一致率估算。
- * - MobileSurveyCard：当页面地址 hash 含 `#survey=<surveyToken>` 时挂载，供合伙人本人用手机 3 分钟填答。
+ * M3.3/M3.5 合伙人分身三源提炼 + 房主先勾 6 题立场再发 3 分钟手机问卷 + 1v1 可倒带谈判练手（完整中英双语）。
  */
 import { useCallback, useEffect, useState, type ChangeEvent } from 'react';
 import type {
@@ -14,6 +8,7 @@ import type {
   NegotiationStance,
   PartnerMobileSurveyAnswer,
   PartnerMobileSurveyLink,
+  PartnerMobileSurveyQuestion,
   PartnerMobileSurveyView,
   PersonaCard,
   TeamDivergenceCard,
@@ -22,6 +17,7 @@ import {
   createPartnerSurveyLink,
   distillPartnerTwin,
   getMobileSurvey,
+  getPartnerQuestionnaires,
   importPartnerChatLog,
   listNegotiations,
   listPartnerPersonas,
@@ -32,32 +28,45 @@ import {
   summarizeNegotiation,
   type StoredPartnerPersona,
 } from './collabApi';
+import { useAppPrefs } from './i18n';
 
 export interface PartnerDistillPanelProps {
-  /** 可选当前会话 ID（传入后谈判预演会关联到当前会话） */
   sessionId?: string | null;
-  /** 可选：把练手出来的合伙人分身一键拉进当前讨论当列席顾问 */
+  initialTab?: 'chat' | 'survey' | 'rehearse';
+  initialTabTick?: number;
   onInviteTwinToSession?(payload: { name: string; slug: string; personaId: string; card: PersonaCard }): void;
-  /** 可选：把谈判上桌备忘卡一键摘进笔记 */
   onExcerptSummary?(label: string, text: string): void;
 }
 
 type DistillTab = 'chat' | 'survey' | 'rehearse';
 
-const NEG_STANCE_LABELS: Record<NegotiationStance, string> = {
-  firm: '态度很硬',
-  probing: '正在试探',
-  conditional: '愿意换条件',
-  agree: '基本谈拢',
-  walkaway: '快掀桌了',
-};
+const FALLBACK_SURVEY_QUESTIONS_ZH: PartnerMobileSurveyQuestion[] = [
+  { id: 'ms-1', dimension: '现金与扩张', scenario: '账上多出 30 万闲钱，你更倾向怎么用？', optionA: '留足 6 个月安全备用金再慢慢扩', optionB: '立刻拿去抢市场窗口，速度第一', teamBaselineChoice: 0 },
+  { id: 'ms-2', dimension: '客户与账期', scenario: '大客户给双倍订单但要求 90 天账期，接不接？', optionA: '必须先收 30% 定金否则不接', optionB: '先接单占坑，现金压力边干边扛', teamBaselineChoice: 0 },
+  { id: 'ms-3', dimension: '产品打磨', scenario: '新产品还不够完美，先上线卖还是继续打磨？', optionA: '先拿最小版本找真买家付钱验证', optionB: '打磨到体验挑不出毛病再亮相', teamBaselineChoice: 0 },
+  { id: 'ms-4', dimension: '团队分工', scenario: '核心意见谈不拢时，怎么拍板？', optionA: '谁负责那一块就由谁最终拍板', optionB: '必须所有人聊到达成一致再动', teamBaselineChoice: 0 },
+  { id: 'ms-5', dimension: '止损节奏', scenario: '试水 3 个月没达标，你通常会怎么处理？', optionA: '按说好的红线果断止损收口', optionB: '再加一点时间和预算搏一把', teamBaselineChoice: 0 },
+  { id: 'ms-6', dimension: '定价策略', scenario: '对手突然降价 25% 抢客，你怎么应对？', optionA: '守住毛利，加服务不打价格战', optionB: '立刻跟进降价，先保住老客户', teamBaselineChoice: 0 },
+];
+
+const FALLBACK_SURVEY_QUESTIONS_EN: PartnerMobileSurveyQuestion[] = [
+  { id: 'ms-1', dimension: 'Cash vs Speed', scenario: 'You have extra cash in the bank — what comes first?', optionA: 'Keep a 6-month safety cushion and grow steadily', optionB: 'Spend now to capture the market window fast', teamBaselineChoice: 0 },
+  { id: 'ms-2', dimension: 'Big Deal Terms', scenario: 'A big buyer offers double volume but wants 90-day payment terms.', optionA: 'Require a 30% deposit up front or walk away', optionB: 'Take the deal to win the logo and manage cash later', teamBaselineChoice: 0 },
+  { id: 'ms-3', dimension: 'Launch Timing', scenario: 'Version one feels rough — ship now or polish longer?', optionA: 'Put a minimal version in front of paying buyers now', optionB: 'Polish the craft until there are no obvious rough edges', teamBaselineChoice: 0 },
+  { id: 'ms-4', dimension: 'Disagreements', scenario: 'When co-founders disagree strongly, how should you decide?', optionA: 'The owner of that area makes the final call', optionB: 'Keep talking until everyone is fully on board', teamBaselineChoice: 0 },
+  { id: 'ms-5', dimension: 'Stop-Loss', scenario: 'A 90-day pilot misses its target. What is your instinct?', optionA: 'Stick to the pre-agreed stop-loss and shut it down', optionB: 'Give it one more push with a bit more budget', teamBaselineChoice: 0 },
+  { id: 'ms-6', dimension: 'Price War', scenario: 'A rival cuts prices by 25%. How do you respond?', optionA: 'Hold your margin and add better service instead', optionB: 'Match the discount fast so buyers do not leave', teamBaselineChoice: 0 },
+];
 
 export function PartnerDistillPanel({
   sessionId = null,
+  initialTab = 'chat',
+  initialTabTick = 0,
   onInviteTwinToSession,
   onExcerptSummary,
 }: PartnerDistillPanelProps) {
-  const [tab, setTab] = useState<DistillTab>('chat');
+  const { isEn, t } = useAppPrefs();
+  const [tab, setTab] = useState<DistillTab>(initialTab);
   const [personas, setPersonas] = useState<StoredPartnerPersona[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -71,7 +80,11 @@ export function PartnerDistillPanel({
   const [chatText, setChatText] = useState('');
   const [detectedSpeakers, setDetectedSpeakers] = useState<Array<{ name: string; count: number }>>([]);
 
-  // 源 ②：3 分钟手机二选一问卷链接
+  // 源 ②：先勾你的 6 题立场 → 生成 3 分钟手机二选一问卷链接
+  const [surveyQuestions, setSurveyQuestions] = useState<PartnerMobileSurveyQuestion[]>(
+    () => (isEn ? FALLBACK_SURVEY_QUESTIONS_EN : FALLBACK_SURVEY_QUESTIONS_ZH),
+  );
+  const [hostChoices, setHostChoices] = useState<Record<string, 0 | 1>>({});
   const [surveyLink, setSurveyLink] = useState<(PartnerMobileSurveyLink & { qrSvg: string }) | null>(null);
   const [surveyCopied, setSurveyCopied] = useState(false);
 
@@ -86,6 +99,18 @@ export function PartnerDistillPanel({
   const [turnMsg, setTurnMsg] = useState('');
   const [turnConcession, setTurnConcession] = useState('');
   const [turnEvidence, setTurnEvidence] = useState('');
+
+  useEffect(() => {
+    if (initialTabTick > 0) setTab(initialTab);
+  }, [initialTab, initialTabTick]);
+
+  const negStanceLabels: Record<NegotiationStance, string> = {
+    firm: t('态度很硬', 'Holding firm'),
+    probing: t('正在试探', 'Testing you'),
+    conditional: t('愿意换条件', 'Open to trade'),
+    agree: t('基本谈拢', 'Close to deal'),
+    walkaway: t('快掀桌了', 'Near walkaway'),
+  };
 
   const selectedPersona = personas.find((p) => p.id === selectedId) ?? personas[0] ?? null;
 
@@ -102,7 +127,16 @@ export function PartnerDistillPanel({
 
   useEffect(() => {
     void refreshPersonas();
-  }, [refreshPersonas]);
+    void getPartnerQuestionnaires()
+      .then((res) => {
+        if (res.mobileSurveyQuestions?.length) {
+          setSurveyQuestions(res.mobileSurveyQuestions);
+        }
+      })
+      .catch(() => {
+        setSurveyQuestions(isEn ? FALLBACK_SURVEY_QUESTIONS_EN : FALLBACK_SURVEY_QUESTIONS_ZH);
+      });
+  }, [refreshPersonas, isEn]);
 
   useEffect(() => {
     if (!selectedPersona) return;
@@ -121,13 +155,13 @@ export function PartnerDistillPanel({
       const txt = await f.text();
       setChatText(txt.slice(0, 48_000));
     } catch {
-      setError('读取聊天记录文件失败，请确认是文本导出文件');
+      setError(t('读取聊天记录文件失败，请确认是文本导出文件', 'Could not read the chat file — please pick a text export'));
     }
   };
 
   const handleDistillOrImportChat = async (mode: 'create' | 'append') => {
     if (!chatText.trim()) {
-      setError('请先粘贴或导入微信 / 飞书聊天记录');
+      setError(t('请先粘贴或导入聊天记录', 'Please paste or import a chat log first'));
       return;
     }
     setBusy(true);
@@ -141,9 +175,14 @@ export function PartnerDistillPanel({
         });
         setDetectedSpeakers(res.extractedSpeakers);
         await refreshPersonas(res.persona.id);
-        setNotice(`已把聊天记录融合进「${res.persona.name}」分身，当前一致率估算 ${res.persona.negotiationProfile?.estimatedFidelityPct ?? res.persona.fidelityPct ?? 72}%`);
+        const pct = res.persona.negotiationProfile?.estimatedFidelityPct ?? res.persona.fidelityPct ?? 72;
+        setNotice(
+          isEn
+            ? `Merged chat log into "${res.persona.name}" (estimated match: ${pct}%)`
+            : `已把聊天记录融合进「${res.persona.name}」分身，当前像本人估算 ${pct}%`,
+        );
       } else {
-        const name = partnerName.trim() || targetSpeaker.trim() || '合伙人分身';
+        const name = partnerName.trim() || targetSpeaker.trim() || t('合伙人分身', 'Partner Twin');
         const res = await distillPartnerTwin({
           name,
           ...(roleTitle.trim() ? { roleTitle: roleTitle.trim() } : {}),
@@ -154,7 +193,11 @@ export function PartnerDistillPanel({
         setDetectedSpeakers(res.extractedSpeakers ?? []);
         await refreshPersonas(res.id);
         setPartnerName('');
-        setNotice(`已从聊天记录提炼出「${res.name}」分身，可以继续发 3 分钟手机问卷或直接做谈判练手`);
+        setNotice(
+          isEn
+            ? `Created "${res.name}" twin from chat log. Send the 3-min quiz or start a 1-on-1 practice next.`
+            : `已从聊天记录提炼出「${res.name}」分身，可以继续发 3 分钟手机问卷或直接做谈判练手`,
+        );
       }
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
@@ -163,15 +206,33 @@ export function PartnerDistillPanel({
     }
   };
 
+  const answeredHostCount = surveyQuestions.filter((q) => hostChoices[q.id] === 0 || hostChoices[q.id] === 1).length;
+  const hostReadyForSurvey = surveyQuestions.length > 0 && answeredHostCount === surveyQuestions.length;
+
   const handleCreateSurveyLink = async () => {
     if (!selectedPersona) return;
+    if (!hostReadyForSurvey) {
+      setError(
+        isEn
+          ? `Pick your own stance on all ${surveyQuestions.length} quick questions first (${answeredHostCount}/${surveyQuestions.length} done)`
+          : `请先花 60 秒勾完你的 ${surveyQuestions.length} 道立场题（已勾 ${answeredHostCount}/${surveyQuestions.length}），才能生成“你 vs 合伙人”分歧对照卡`,
+      );
+      return;
+    }
     setBusy(true);
     setError(null);
     setSurveyCopied(false);
     try {
-      const link = await createPartnerSurveyLink(selectedPersona.id, { expiresInHours: 24 });
+      const link = await createPartnerSurveyLink(selectedPersona.id, {
+        teamChoices: hostChoices,
+        expiresInHours: 24,
+      });
       setSurveyLink(link);
-      setNotice('已生成 3 分钟手机二选一问卷链接，发给本人填完后会自动更新分身并出团队分歧对照卡');
+      setNotice(
+        isEn
+          ? '3-minute mobile quiz link ready! Once they submit, you will get a real "You vs Partner" comparison card.'
+          : '已带上你的 6 题立场生成手机问卷链接！对方填完后会自动出真正的“你 vs 合伙人”团队分歧对照卡',
+      );
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -181,7 +242,7 @@ export function PartnerDistillPanel({
 
   const handleStartRehearsal = async () => {
     if (!selectedPersona || !topic.trim() || !myGoal.trim() || !myBottomLine.trim()) {
-      setError('请填清楚这次要谈什么、你想拿到什么结果，以及你绝不能退的底线');
+      setError(t('请填清楚这次要谈什么、你想拿到什么结果，以及你绝不能退的底线', 'Fill in the topic, your goal, and your walk-away bottom line'));
       return;
     }
     setBusy(true);
@@ -235,7 +296,11 @@ export function PartnerDistillPanel({
     try {
       const res = await rewindNegotiation(activeReh.id, toRound);
       setActiveReh(res.rehearsal);
-      setNotice(`已倒带回第 ${toRound} 轮，现在可以换一种话术重新谈`);
+      setNotice(
+        isEn
+          ? `Rewound to round ${toRound} — try a different way to say it`
+          : `已倒带回第 ${toRound} 轮，现在可以换一种话术重新谈`,
+      );
       await refreshPersonas(activeReh.personaId);
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
@@ -264,12 +329,15 @@ export function PartnerDistillPanel({
   const divergenceCard = profile?.teamDivergenceCard ?? sources?.mobileSurvey.divergenceCard ?? null;
 
   return (
-    <section className="m33-panel m33-partner-panel" aria-label="合伙人分身三源提炼与谈判练手">
+    <section className="m33-panel m33-partner-panel" aria-label={t('合伙人分身与谈判练手', 'Partner Twin & Practice')}>
       <header className="m33-panel-head">
         <div>
-          <h3 className="m33-panel-title">合伙人分身与谈判练手</h3>
+          <h3 className="m33-panel-title">{t('合伙人分身与谈判练手', 'Partner Twin & Practice')}</h3>
           <p className="m33-panel-sub">
-            把聊天记录、3 分钟手机问卷和 1v1 谈判练手汇到同一个分身上，越练越像本人
+            {t(
+              '把聊天记录、3 分钟手机问卷和 1v1 谈判练手汇到同一个分身上，越练越像本人',
+              'Combine chat logs, a 3-min quiz, and 1-on-1 practice on one twin — it gets closer to the real person over time',
+            )}
           </p>
         </div>
         {selectedPersona && onInviteTwinToSession && (
@@ -278,14 +346,14 @@ export function PartnerDistillPanel({
             className="btn primary rp-btn-sm"
             onClick={() =>
               onInviteTwinToSession({
-                name: `${selectedPersona.name}分身`,
+                name: isEn ? `${selectedPersona.name} (Twin)` : `${selectedPersona.name}分身`,
                 slug: `twin-${selectedPersona.slug}`,
                 personaId: selectedPersona.id,
                 card: selectedPersona.card,
               })
             }
           >
-            拉进当前讨论
+            {t('拉进当前讨论', 'Add to this discussion')}
           </button>
         )}
       </header>
@@ -293,48 +361,54 @@ export function PartnerDistillPanel({
       {error && <div className="rp-error">{error}</div>}
       {notice && <div className="rp-notice">{notice}</div>}
 
-      {/* 分身选择器 + 三源汇合进度与一致率估算 */}
       {personas.length > 0 && (
         <div className="m33-card">
           <div className="m33-row between">
             <label className="m33-inline-label">
-              <span>当前分身</span>
+              <span>{t('当前分身', 'Active twin')}</span>
               <select
                 className="rp-input"
-                aria-label="选择合伙人分身"
+                aria-label={t('选择合伙人分身', 'Select partner twin')}
                 value={selectedPersona?.id ?? ''}
                 onChange={(e) => setSelectedId(e.target.value)}
               >
                 {personas.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name}
-                    {p.negotiationProfile?.roleTitle ? `（${p.negotiationProfile.roleTitle}）` : ''}
+                    {p.negotiationProfile?.roleTitle ? ` (${p.negotiationProfile.roleTitle})` : ''}
                   </option>
                 ))}
               </select>
             </label>
             {fidelityPct !== undefined && (
-              <span className="m33-pill is-live num">像本人估算 {fidelityPct}%</span>
+              <span className="m33-pill is-live num">
+                {isEn ? `Match ~${fidelityPct}%` : `像本人估算 ${fidelityPct}%`}
+              </span>
             )}
           </div>
           {selectedPersona && (
             <div className="m33-source-pills">
               <span className={`m33-pill ${sources?.chatHistory.imported ? 'is-done' : ''}`}>
-                ① 聊天记录 {sources?.chatHistory.imported ? `已导入 ${sources.chatHistory.messageCount} 句` : '未导入'}
+                {isEn
+                  ? `① Chat log ${sources?.chatHistory.imported ? `(${sources.chatHistory.messageCount} msgs)` : 'none'}`
+                  : `① 聊天记录 ${sources?.chatHistory.imported ? `已导入 ${sources.chatHistory.messageCount} 句` : '未导入'}`}
               </span>
               <span className={`m33-pill ${sources?.mobileSurvey.completed ? 'is-done' : ''}`}>
-                ② 手机问卷 {sources?.mobileSurvey.completed ? `已填 ${sources.mobileSurvey.answeredCount} 题` : '未填'}
+                {isEn
+                  ? `② Mobile quiz ${sources?.mobileSurvey.completed ? `(${sources.mobileSurvey.answeredCount}/6)` : 'pending'}`
+                  : `② 手机问卷 ${sources?.mobileSurvey.completed ? `已填 ${sources.mobileSurvey.answeredCount} 题` : '未填'}`}
               </span>
               <span className={`m33-pill ${sources?.negotiationRehearsal.practiced ? 'is-done' : ''}`}>
-                ③ 谈判练手 {sources?.negotiationRehearsal.practiced ? `${sources.negotiationRehearsal.totalRounds} 轮` : '未练'}
+                {isEn
+                  ? `③ Practice ${sources?.negotiationRehearsal.practiced ? `(${sources.negotiationRehearsal.totalRounds} turns)` : 'none'}`
+                  : `③ 谈判练手 ${sources?.negotiationRehearsal.practiced ? `${sources.negotiationRehearsal.totalRounds} 轮` : '未练'}`}
               </span>
             </div>
           )}
         </div>
       )}
 
-      {/* 三源子页签 */}
-      <div className="dmap-subswitch" role="tablist" aria-label="合伙人分身三源切换">
+      <div className="dmap-subswitch" role="tablist" aria-label={t('合伙人分身三源切换', 'Partner twin tabs')}>
         <button
           type="button"
           role="tab"
@@ -342,7 +416,7 @@ export function PartnerDistillPanel({
           className={`dmap-sub-btn${tab === 'chat' ? ' on' : ''}`}
           onClick={() => setTab('chat')}
         >
-          ① 聊天记录
+          {t('① 聊天记录', '① Chat log')}
         </button>
         <button
           type="button"
@@ -351,7 +425,7 @@ export function PartnerDistillPanel({
           className={`dmap-sub-btn${tab === 'survey' ? ' on' : ''}`}
           onClick={() => setTab('survey')}
         >
-          ② 手机问卷与分歧卡
+          {t('② 手机问卷与分歧卡', '② Quiz & Split Card')}
         </button>
         <button
           type="button"
@@ -360,7 +434,7 @@ export function PartnerDistillPanel({
           className={`dmap-sub-btn${tab === 'rehearse' ? ' on' : ''}`}
           onClick={() => setTab('rehearse')}
         >
-          ③ 1v1 谈判练手
+          {t('③ 1v1 谈判练手', '③ 1-on-1 Practice')}
         </button>
       </div>
 
@@ -371,8 +445,8 @@ export function PartnerDistillPanel({
               type="text"
               className="rp-input"
               maxLength={24}
-              placeholder="合伙人名字（新建分身时填，如：老周）"
-              aria-label="合伙人名字"
+              placeholder={t('合伙人名字（新建分身时填，如：老周）', 'Partner name (e.g. Alex)')}
+              aria-label={t('合伙人名字', 'Partner name')}
               value={partnerName}
               onChange={(e) => setPartnerName(e.target.value)}
             />
@@ -380,8 +454,8 @@ export function PartnerDistillPanel({
               type="text"
               className="rp-input"
               maxLength={24}
-              placeholder="分工（如：管财务 / 管技术）"
-              aria-label="合伙人分工"
+              placeholder={t('分工（如：管财务 / 管技术）', 'Role (e.g. Finance / Tech)')}
+              aria-label={t('合伙人分工', 'Partner role')}
               value={roleTitle}
               onChange={(e) => setRoleTitle(e.target.value)}
             />
@@ -391,27 +465,30 @@ export function PartnerDistillPanel({
               type="text"
               className="rp-input"
               maxLength={24}
-              placeholder="指定聊天记录里的发言人名字（不填自动猜）"
-              aria-label="聊天记录发言人"
+              placeholder={t('指定聊天记录里的发言人名字（不填自动猜）', 'Speaker name in chat log (auto-detected if blank)')}
+              aria-label={t('聊天记录发言人', 'Target speaker')}
               value={targetSpeaker}
               onChange={(e) => setTargetSpeaker(e.target.value)}
             />
             <label className="btn ghost rp-btn-sm m33-file-label">
-              导入聊天文本
+              {t('导入聊天文本', 'Import text file')}
               <input type="file" accept=".txt,.csv,.json" hidden onChange={(e) => void handleChatFilePick(e)} />
             </label>
           </div>
           <textarea
             className="aud-import-area"
             rows={5}
-            placeholder="直接贴微信 / 飞书导出的聊天记录（例如：2026-12-01 10:02 老周：\n先收定金再开工…），本机会自动隐去手机号和真名"
-            aria-label="粘贴微信或飞书聊天记录"
+            placeholder={t(
+              '直接贴微信 / 飞书导出的聊天记录，本机会自动隐去手机号和真名',
+              'Paste exported chat messages here — phone numbers and personal names are masked locally',
+            )}
+            aria-label={t('粘贴聊天记录', 'Paste chat log')}
             value={chatText}
             onChange={(e) => setChatText(e.target.value)}
           />
           {detectedSpeakers.length > 0 && (
             <div className="m33-row">
-              <span className="meta">识别到的发言人：</span>
+              <span className="meta">{t('识别到的发言人：', 'Detected speakers:')}</span>
               {detectedSpeakers.map((sp) => (
                 <button
                   key={sp.name}
@@ -419,7 +496,7 @@ export function PartnerDistillPanel({
                   className="composer-hint-pill"
                   onClick={() => setTargetSpeaker(sp.name)}
                 >
-                  {sp.name}（{sp.count} 句）
+                  {sp.name} ({sp.count})
                 </button>
               ))}
             </div>
@@ -431,7 +508,7 @@ export function PartnerDistillPanel({
               disabled={busy || !chatText.trim()}
               onClick={() => void handleDistillOrImportChat('create')}
             >
-              {busy ? '提炼中…' : '新建合伙人分身'}
+              {busy ? t('提炼中…', 'Building...') : t('新建合伙人分身', 'Create partner twin')}
             </button>
             {selectedPersona && (
               <button
@@ -440,7 +517,7 @@ export function PartnerDistillPanel({
                 disabled={busy || !chatText.trim()}
                 onClick={() => void handleDistillOrImportChat('append')}
               >
-                追加汇入「{selectedPersona.name}」
+                {isEn ? `Merge into "${selectedPersona.name}"` : `追加汇入「${selectedPersona.name}」`}
               </button>
             )}
           </div>
@@ -450,29 +527,81 @@ export function PartnerDistillPanel({
       {tab === 'survey' && (
         <div className="m33-card m33-form-col">
           {!selectedPersona ? (
-            <div className="meta">请先在「① 聊天记录」里建一个合伙人分身，再给他发 3 分钟手机二选一问卷。</div>
+            <div className="meta">
+              {t(
+                '请先在「① 聊天记录」里建一个合伙人分身，再给他发 3 分钟手机二选一问卷。',
+                'Create a partner twin in tab ① first before sending the 3-minute mobile quiz.',
+              )}
+            </div>
           ) : (
             <>
+              {/* 60 秒先勾房主自己的 6 题立场，确保生成真正的「你 vs 合伙人」团队分歧对照卡 */}
+              <div className="m35-host-stance-box" data-host-stance-step="true">
+                <div className="m33-row between">
+                  <b>
+                    {t('第 1 步（60 秒）：先勾你的 6 题立场', 'Step 1 (60s): Pick your own 6 stances first')}
+                  </b>
+                  <span className={`m33-pill num ${hostReadyForSurvey ? 'is-done' : ''}`}>
+                    {answeredHostCount}/{surveyQuestions.length}
+                  </span>
+                </div>
+                <div className="meta">
+                  {t(
+                    '先记下你的真实选择，再发链接给合伙人填，就能自动对照出真正的“你 vs 合伙人”分歧卡',
+                    'Your choices become the real baseline so the result compares You vs your Partner honestly.',
+                  )}
+                </div>
+                <div className="m35-host-q-list">
+                  {surveyQuestions.map((q, idx) => (
+                    <div className="m35-host-q" key={q.id}>
+                      <div className="m35-host-q-title">
+                        {idx + 1}. [{q.dimension}] {q.scenario}
+                      </div>
+                      <div className="m35-host-opts">
+                        <button
+                          type="button"
+                          className={`capsule-btn${hostChoices[q.id] === 0 ? ' on' : ''}`}
+                          onClick={() => setHostChoices((prev) => ({ ...prev, [q.id]: 0 }))}
+                        >
+                          A. {q.optionA}
+                        </button>
+                        <button
+                          type="button"
+                          className={`capsule-btn${hostChoices[q.id] === 1 ? ' on' : ''}`}
+                          onClick={() => setHostChoices((prev) => ({ ...prev, [q.id]: 1 }))}
+                        >
+                          B. {q.optionB}
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
               <div className="m33-row between">
-                <span>发给「{selectedPersona.name}」本人的 3 分钟手机二选一问卷（6 道真实生意情境）</span>
+                <span>
+                  {isEn
+                    ? `Step 2: Send 3-min quiz link to "${selectedPersona.name}"`
+                    : `第 2 步：发给「${selectedPersona.name}」本人的 3 分钟手机二选一问卷`}
+                </span>
                 <button
                   type="button"
                   className="btn primary rp-btn-sm"
-                  disabled={busy}
+                  disabled={busy || !hostReadyForSurvey}
                   onClick={() => void handleCreateSurveyLink()}
                 >
-                  {busy ? '生成中…' : '生成手机问卷链接'}
+                  {busy ? t('生成中…', 'Creating...') : t('生成手机问卷链接', 'Generate quiz link')}
                 </button>
               </div>
               {surveyLink && (
                 <div className="m33-qr-box">
                   <img
                     className="m33-qr-img"
-                    alt="3 分钟合伙人手机问卷二维码"
+                    alt={t('3 分钟合伙人手机问卷二维码', '3-minute partner quiz QR code')}
                     src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(surveyLink.qrSvg)}`}
                   />
                   <div className="m33-qr-info">
-                    <div className="m33-qr-label">手机扫码或点链接直接填（24 小时内有效）</div>
+                    <div className="m33-qr-label">{t('手机扫码或点链接直接填（24 小时内有效）', 'Scan or tap link on mobile (valid 24h)')}</div>
                     <code className="m33-url-code">{surveyLink.surveyUrl}</code>
                     <button
                       type="button"
@@ -484,7 +613,7 @@ export function PartnerDistillPanel({
                         });
                       }}
                     >
-                      {surveyCopied ? '已复制链接' : '复制手机链接'}
+                      {surveyCopied ? t('已复制链接', 'Copied') : t('复制手机链接', 'Copy quiz link')}
                     </button>
                   </div>
                 </div>
@@ -493,8 +622,14 @@ export function PartnerDistillPanel({
               {divergenceCard ? (
                 <div className="m33-divergence-card">
                   <div className="m33-row between">
-                    <b>团队分歧对照卡 · {divergenceCard.partnerName}</b>
-                    <span className="m33-pill is-live num">一致率 {divergenceCard.alignmentPct}%</span>
+                    <b>
+                      {isEn
+                        ? `You vs ${divergenceCard.partnerName} · Split Card`
+                        : `你 vs ${divergenceCard.partnerName} · 团队分歧对照卡`}
+                    </b>
+                    <span className="m33-pill is-live num">
+                      {isEn ? `${divergenceCard.alignmentPct}% match` : `一致率 ${divergenceCard.alignmentPct}%`}
+                    </span>
                   </div>
                   <div className="meta">{divergenceCard.headline}</div>
                   <div className="m33-list">
@@ -503,18 +638,29 @@ export function PartnerDistillPanel({
                         <div className="m33-row between">
                           <b>{item.dimension}</b>
                           <span className={`m33-pill ${item.aligned ? 'is-done' : 'is-warn'}`}>
-                            {item.aligned ? '想法一致' : '有分歧'}
+                            {item.aligned ? t('想法一致', 'Aligned') : t('有分歧', 'Split')}
                           </span>
                         </div>
-                        <div className="meta">TA 选了：{item.partnerChoiceLabel}</div>
-                        {!item.aligned && <div className="meta">团队默认：{item.teamChoiceLabel}</div>}
+                        <div className="meta">
+                          {t('TA 选了：', 'They picked: ')}{item.partnerChoiceLabel}
+                        </div>
+                        {!item.aligned && (
+                          <div className="meta">
+                            {t('你选了：', 'You picked: ')}{item.teamChoiceLabel}
+                          </div>
+                        )}
                         <div className="m33-div-note">{item.coachingNote}</div>
                       </div>
                     ))}
                   </div>
                 </div>
               ) : (
-                <div className="meta">等合伙人在手机上填完 6 道二选一题，这里会自动生成「团队分歧对照卡」并同步更新分身。</div>
+                <div className="meta">
+                  {t(
+                    '等合伙人在手机上填完 6 道二选一题，这里会自动生成「你 vs 合伙人」分歧对照卡并同步更新分身。',
+                    'Once your partner finishes the 6 choices on their phone, the "You vs Partner" comparison card appears here.',
+                  )}
+                </div>
               )}
             </>
           )}
@@ -524,17 +670,23 @@ export function PartnerDistillPanel({
       {tab === 'rehearse' && (
         <div className="m33-form-col">
           {!selectedPersona ? (
-            <div className="m33-card meta">请先创建一个合伙人分身，再开启 1v1 谈判练手。</div>
+            <div className="m33-card meta">
+              {t('请先创建一个合伙人分身，再开启 1v1 谈判练手。', 'Create a partner twin first to start 1-on-1 negotiation practice.')}
+            </div>
           ) : (
             <>
               <div className="m33-card m33-form-col">
-                <div className="rp-group-title">开一局新练手（和「{selectedPersona.name}」分身 1v1 对谈）</div>
+                <div className="rp-group-title">
+                  {isEn
+                    ? `Start a new 1-on-1 practice with "${selectedPersona.name}"`
+                    : `开一局新练手（和「${selectedPersona.name}」分身 1v1 对谈）`}
+                </div>
                 <input
                   type="text"
                   className="rp-input"
                   maxLength={120}
-                  placeholder="要谈什么事（如：股权比例与 4 年兑现期 / 90 天账期）"
-                  aria-label="谈判议题"
+                  placeholder={t('要谈什么事（如：股权比例与 4 年兑现期 / 90 天账期）', 'Topic (e.g. equity split / 90-day payment terms)')}
+                  aria-label={t('谈判议题', 'Negotiation topic')}
                   value={topic}
                   onChange={(e) => setTopic(e.target.value)}
                 />
@@ -543,8 +695,8 @@ export function PartnerDistillPanel({
                     type="text"
                     className="rp-input"
                     maxLength={120}
-                    placeholder="我最想谈成的结果"
-                    aria-label="我方目标"
+                    placeholder={t('我最想谈成的结果', 'Your ideal outcome')}
+                    aria-label={t('我方目标', 'Your goal')}
                     value={myGoal}
                     onChange={(e) => setMyGoal(e.target.value)}
                   />
@@ -552,8 +704,8 @@ export function PartnerDistillPanel({
                     type="text"
                     className="rp-input"
                     maxLength={120}
-                    placeholder="绝不能退的底线"
-                    aria-label="我方底线"
+                    placeholder={t('绝不能退的底线', 'Your walk-away bottom line')}
+                    aria-label={t('我方底线', 'Your bottom line')}
                     value={myBottomLine}
                     onChange={(e) => setMyBottomLine(e.target.value)}
                   />
@@ -563,20 +715,20 @@ export function PartnerDistillPanel({
                     type="text"
                     className="rp-input"
                     maxLength={200}
-                    placeholder="开场第一句怎么说（可选）"
-                    aria-label="开场话术"
+                    placeholder={t('开场第一句怎么说（可选）', 'Your opening line (optional)')}
+                    aria-label={t('开场话术', 'Opening line')}
                     value={openingOffer}
                     onChange={(e) => setOpeningOffer(e.target.value)}
                   />
                   <select
                     className="rp-input m33-diff-sel"
-                    aria-label="练手难度"
+                    aria-label={t('练手难度', 'Practice difficulty')}
                     value={difficulty}
                     onChange={(e) => setDifficulty(e.target.value as NegotiationDifficulty)}
                   >
-                    <option value="realistic">贴近本人</option>
-                    <option value="tough">高压强硬</option>
-                    <option value="cooperative">偏合作</option>
+                    <option value="realistic">{t('贴近本人', 'Realistic')}</option>
+                    <option value="tough">{t('高压强硬', 'Tough')}</option>
+                    <option value="cooperative">{t('偏合作', 'Friendly')}</option>
                   </select>
                   <button
                     type="button"
@@ -584,7 +736,7 @@ export function PartnerDistillPanel({
                     disabled={busy || !topic.trim() || !myGoal.trim() || !myBottomLine.trim()}
                     onClick={() => void handleStartRehearsal()}
                   >
-                    开始练手
+                    {t('开始练手', 'Start practice')}
                   </button>
                 </div>
               </div>
@@ -593,8 +745,10 @@ export function PartnerDistillPanel({
                 <div className="m33-card m33-reh-box">
                   <div className="m33-row between">
                     <b>
-                      练手：{activeReh.topic}
-                      {activeReh.rewindCount > 0 ? `（已倒带重练 ${activeReh.rewindCount} 次）` : ''}
+                      {t('练手：', 'Practice: ')}{activeReh.topic}
+                      {activeReh.rewindCount > 0
+                        ? (isEn ? ` (rewound ${activeReh.rewindCount}x)` : `（已倒带重练 ${activeReh.rewindCount} 次）`)
+                        : ''}
                     </b>
                     <button
                       type="button"
@@ -602,39 +756,44 @@ export function PartnerDistillPanel({
                       disabled={busy}
                       onClick={() => void handleSummarize()}
                     >
-                      出上桌备忘卡
+                      {t('出上桌备忘卡', 'Get prep card')}
                     </button>
                   </div>
 
                   <div className="m33-reh-turns">
-                    {activeReh.turns.map((t) => (
-                      <div className={`m33-reh-turn ${t.speaker}`} key={t.id}>
+                    {activeReh.turns.map((turn) => (
+                      <div className={`m33-reh-turn ${turn.speaker}`} key={turn.id}>
                         <div className="m33-row between">
                           <span className="meta">
-                            第 {t.round} 轮 · {t.speaker === 'user' ? '我' : `${activeReh.personaName}分身（模拟）`}
-                            {t.stance ? ` · ${NEG_STANCE_LABELS[t.stance]}` : ''}
-                            {t.dealProbability !== undefined ? ` · 谈成把握 ${t.dealProbability}%` : ''}
+                            {isEn ? `Turn ${turn.round}` : `第 ${turn.round} 轮`} ·{' '}
+                            {turn.speaker === 'user'
+                              ? t('我', 'Me')
+                              : (isEn ? `${activeReh.personaName} (Twin)` : `${activeReh.personaName}分身（模拟）`)}
+                            {turn.stance ? ` · ${negStanceLabels[turn.stance]}` : ''}
+                            {turn.dealProbability !== undefined
+                              ? (isEn ? ` · Deal odds ${turn.dealProbability}%` : ` · 谈成把握 ${turn.dealProbability}%`)
+                              : ''}
                           </span>
-                          {t.speaker === 'partner_twin' && (
+                          {turn.speaker === 'partner_twin' && (
                             <button
                               type="button"
                               className="rp-link-btn"
                               disabled={busy}
-                              onClick={() => void handleRewind(t.round)}
+                              onClick={() => void handleRewind(turn.round)}
                             >
-                              倒带到这一轮重来
+                              {t('倒带到这一轮重来', 'Rewind to this turn')}
                             </button>
                           )}
                         </div>
-                        <p className="m33-reh-msg">{t.message}</p>
-                        {t.unspokenConcern && (
-                          <div className="m33-reh-hint">潜台词：{t.unspokenConcern}</div>
+                        <p className="m33-reh-msg">{turn.message}</p>
+                        {turn.unspokenConcern && (
+                          <div className="m33-reh-hint">{t('潜台词：', 'Unspoken worry: ')}{turn.unspokenConcern}</div>
                         )}
-                        {t.concessionCondition && (
-                          <div className="m33-reh-hint">松口条件：{t.concessionCondition}</div>
+                        {turn.concessionCondition && (
+                          <div className="m33-reh-hint">{t('松口条件：', 'What makes them move: ')}{turn.concessionCondition}</div>
                         )}
-                        {t.coachTip && (
-                          <div className="m33-reh-tip">下一句建议：{t.coachTip}</div>
+                        {turn.coachTip && (
+                          <div className="m33-reh-tip">{t('下一句建议：', 'Next-line tip: ')}{turn.coachTip}</div>
                         )}
                       </div>
                     ))}
@@ -644,8 +803,8 @@ export function PartnerDistillPanel({
                     <textarea
                       className="aud-import-area"
                       rows={2}
-                      placeholder="输入你下一句准备怎么说…"
-                      aria-label="下一轮谈判话术"
+                      placeholder={t('输入你下一句准备怎么说…', 'Type what you plan to say next...')}
+                      aria-label={t('下一轮谈判话术', 'Your next line')}
                       value={turnMsg}
                       onChange={(e) => setTurnMsg(e.target.value)}
                     />
@@ -653,16 +812,16 @@ export function PartnerDistillPanel({
                       <input
                         type="text"
                         className="rp-input"
-                        placeholder="本轮换条件/让步（可选）"
-                        aria-label="交换条件"
+                        placeholder={t('本轮换条件/让步（可选）', 'Trade or concession (optional)')}
+                        aria-label={t('交换条件', 'Concession')}
                         value={turnConcession}
                         onChange={(e) => setTurnConcession(e.target.value)}
                       />
                       <input
                         type="text"
                         className="rp-input"
-                        placeholder="亮出的硬证据（可选，如定金/账单）"
-                        aria-label="事实证据"
+                        placeholder={t('亮出的硬证据（可选，如定金/账单）', 'Hard proof to show (optional)')}
+                        aria-label={t('事实证据', 'Supporting proof')}
                         value={turnEvidence}
                         onChange={(e) => setTurnEvidence(e.target.value)}
                       />
@@ -672,7 +831,7 @@ export function PartnerDistillPanel({
                         disabled={busy || !turnMsg.trim()}
                         onClick={() => void handleSendTurn()}
                       >
-                        发出这一句
+                        {t('发出这一句', 'Say it')}
                       </button>
                     </div>
                   </div>
@@ -680,24 +839,30 @@ export function PartnerDistillPanel({
                   {activeReh.summary && (
                     <div className="m33-summary-card">
                       <div className="m33-row between">
-                        <b>上桌前备忘卡（谈成把握 {activeReh.summary.dealProbability}%）</b>
+                        <b>
+                          {isEn
+                            ? `Table Prep Card (Deal odds ${activeReh.summary.dealProbability}%)`
+                            : `上桌前备忘卡（谈成把握 ${activeReh.summary.dealProbability}%）`}
+                        </b>
                         {onExcerptSummary && (
                           <button
                             type="button"
                             className="rp-link-btn"
                             onClick={() =>
                               onExcerptSummary(
-                                `谈判备忘·${activeReh.personaName}`,
-                                `${activeReh.summary!.recommendedScript}\n对方最在意：${activeReh.summary!.effectiveLevers.join('；')}`,
+                                isEn ? `Prep · ${activeReh.personaName}` : `谈判备忘·${activeReh.personaName}`,
+                                `${activeReh.summary!.recommendedScript}\n${t('对方最在意：', 'Key levers: ')}${activeReh.summary!.effectiveLevers.join(isEn ? '; ' : '；')}`,
                               )
                             }
                           >
-                            摘进笔记
+                            {t('摘进笔记', 'Save to notes')}
                           </button>
                         )}
                       </div>
                       <p>{activeReh.summary.recommendedScript}</p>
-                      <div className="meta">最管用的筹码：{activeReh.summary.effectiveLevers.join('；')}</div>
+                      <div className="meta">
+                        {t('最管用的筹码：', 'Strongest levers: ')}{activeReh.summary.effectiveLevers.join(isEn ? '; ' : '；')}
+                      </div>
                       <div className="meta">{activeReh.summary.disclaimer}</div>
                     </div>
                   )}
@@ -706,7 +871,7 @@ export function PartnerDistillPanel({
 
               {rehearsals.length > 1 && (
                 <div className="m33-row">
-                  <span className="meta">历史练手：</span>
+                  <span className="meta">{t('历史练手：', 'Past practices:')}</span>
                   {rehearsals.slice(0, 5).map((r) => (
                     <button
                       key={r.id}
@@ -733,6 +898,7 @@ export interface MobileSurveyCardProps {
 }
 
 export function MobileSurveyCard({ surveyToken, onSubmitted }: MobileSurveyCardProps) {
+  const { isEn, toggleLocale, t } = useAppPrefs();
   const [view, setView] = useState<PartnerMobileSurveyView | null>(null);
   const [answers, setAnswers] = useState<Record<string, 0 | 1>>({});
   const [submitting, setSubmitting] = useState(false);
@@ -754,7 +920,11 @@ export function MobileSurveyCard({ surveyToken, onSubmitted }: MobileSurveyCardP
       .filter((q) => answers[q.id] === 0 || answers[q.id] === 1)
       .map((q) => ({ questionId: q.id, choice: answers[q.id] }));
     if (list.length < view.questions.length) {
-      setError(`还有 ${view.questions.length - list.length} 道题没选，请全部二选一后再提交`);
+      setError(
+        isEn
+          ? `${view.questions.length - list.length} questions left — please pick A or B for each`
+          : `还有 ${view.questions.length - list.length} 道题没选，请全部二选一后再提交`,
+      );
       return;
     }
     setSubmitting(true);
@@ -771,21 +941,38 @@ export function MobileSurveyCard({ surveyToken, onSubmitted }: MobileSurveyCardP
   };
 
   if (error && !view) return <div className="m33-join-card card rp-error">{error}</div>;
-  if (!view) return <div className="m33-join-card card meta">正在打开 3 分钟问卷…</div>;
+  if (!view) return <div className="m33-join-card card meta">{t('正在打开 3 分钟问卷…', 'Loading 3-minute quiz...')}</div>;
 
   return (
-    <div className="m33-join-card card" aria-label="3 分钟合伙人情境问卷">
-      <h2 className="m33-panel-title">3 分钟做事风格小问卷 · {view.personaName}</h2>
-      <p className="m33-panel-sub">共 6 道真实二选一，凭第一反应选就行，填完会生成团队分歧对照卡。</p>
+    <div className="m33-join-card card" aria-label={t('3 分钟合伙人情境问卷', '3-minute partner quiz')}>
+      <div className="m33-row between">
+        <h2 className="m33-panel-title">
+          {isEn ? `3-Min Working Style Quiz · ${view.personaName}` : `3 分钟做事风格小问卷 · ${view.personaName}`}
+        </h2>
+        <button
+          type="button"
+          className="btn ghost rp-btn-sm lang-toggle-btn"
+          aria-label={t('切换语言', 'Switch language')}
+          onClick={toggleLocale}
+        >
+          {isEn ? '中文' : 'EN'}
+        </button>
+      </div>
+      <p className="m33-panel-sub">
+        {t(
+          '共 6 道真实二选一，凭第一反应选就行，填完会生成团队分歧对照卡。',
+          '6 quick either-or scenarios. Go with your gut — submitting creates a clear team comparison card.',
+        )}
+      </p>
       {error && <div className="rp-error">{error}</div>}
       {doneCard ? (
         <div className="m33-divergence-card">
-          <b>已收到你的选择 · {doneCard.headline}</b>
+          <b>{t('已收到你的选择 · ', 'Submitted · ')}{doneCard.headline}</b>
           <div className="m33-list">
             {doneCard.items.map((item) => (
               <div className={`m33-div-item${item.aligned ? ' aligned' : ' split'}`} key={item.questionId}>
-                <b>{item.dimension}</b> · {item.aligned ? '与团队一致' : '与团队有分歧'}
-                <div className="meta">你的选择：{item.partnerChoiceLabel}</div>
+                <b>{item.dimension}</b> · {item.aligned ? t('与团队一致', 'Aligned') : t('与团队有分歧', 'Different view')}
+                <div className="meta">{t('你的选择：', 'Your pick: ')}{item.partnerChoiceLabel}</div>
               </div>
             ))}
           </div>
@@ -821,7 +1008,7 @@ export function MobileSurveyCard({ surveyToken, onSubmitted }: MobileSurveyCardP
             disabled={submitting}
             onClick={() => void handleSubmit()}
           >
-            {submitting ? '提交中…' : '提交问卷并生成分歧对照卡'}
+            {submitting ? t('提交中…', 'Submitting...') : t('提交问卷并生成分歧对照卡', 'Submit & build comparison card')}
           </button>
         </div>
       )}

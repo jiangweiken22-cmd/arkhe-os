@@ -1,6 +1,12 @@
-// M1.9/M3.1 前端纯逻辑工具：顶栏短标题提炼、流式增量预览解析、模型诚实标注、会话笔记与未定前提持久化
+// M1.9/M3.1/M3.5 前端纯逻辑工具：顶栏短标题提炼、流式增量预览解析、模型诚实标注、会话笔记、双语切入胶囊与未定前提持久化
 import { createContext } from 'react';
-import type { GuideTurn } from '@arkhe/shared-contracts';
+import {
+  BILINGUAL_BASELINE_HOLD,
+  BILINGUAL_OPEN_STARTERS,
+  BILINGUAL_SPARK_STARTERS,
+  type UiLocale,
+} from '@arkhe/i18n-locales';
+import type { Edition, GuideTurn } from '@arkhe/shared-contracts';
 
 /** 将长篇原话提炼为 ≤ max 字的简洁顶栏短语，避免把几百字原话硬塞成单行截断。 */
 export function distillShortTitle(raw: string, max = 24): string {
@@ -181,15 +187,46 @@ export const BASELINE_HOLD_STARTER: BaselineStarter = {
 };
 
 /** 将「守好老本行」默认对照基准预填或追加到当前输入框草稿中（幂等，不重复追加）。 */
-export function applyBaselineHoldToDraft(currentDraft: string): string {
+export function applyBaselineHoldToDraft(currentDraft: string, locale: UiLocale = 'zh-CN'): string {
+  const starter = getBaselineHoldStarter(locale);
   const trimmed = currentDraft.trim();
-  if (!trimmed) return BASELINE_HOLD_STARTER.standalonePrompt;
-  if (trimmed.includes(BASELINE_HOLD_STARTER.title)) return currentDraft;
-  return `${trimmed}\n${BASELINE_HOLD_STARTER.promptPrefix}如果不做这件事、把钱和精力守在老本行里，一年后对比值不值得折腾？`;
+  if (!trimmed) return starter.standalonePrompt;
+  if (trimmed.includes(starter.title)) return currentDraft;
+  return locale === 'en-US'
+    ? `${trimmed}\n${starter.promptPrefix}If I keep my cash and energy in my current lane for a year, is this new move really worth it?`
+    : `${trimmed}\n${starter.promptPrefix}如果不做这件事、把钱和精力守在老本行里，一年后对比值不值得折腾？`;
+}
+
+export function getOpenInquiryStarters(locale: UiLocale = 'zh-CN', edition: Edition = 'executive'): StarterScenario[] {
+  const src = edition === 'spark' ? BILINGUAL_SPARK_STARTERS : BILINGUAL_OPEN_STARTERS;
+  return src.map((item) => ({
+    id: item.id,
+    tag: item.tag[locale],
+    title: item.title[locale],
+    desc: item.desc[locale],
+    prompt: item.prompt[locale],
+  }));
+}
+
+export function getBaselineHoldStarter(locale: UiLocale = 'zh-CN'): BaselineStarter {
+  return {
+    id: BILINGUAL_BASELINE_HOLD.id,
+    badge: BILINGUAL_BASELINE_HOLD.badge[locale],
+    title: BILINGUAL_BASELINE_HOLD.title[locale],
+    desc: BILINGUAL_BASELINE_HOLD.desc[locale],
+    promptPrefix: BILINGUAL_BASELINE_HOLD.promptPrefix[locale],
+    standalonePrompt: BILINGUAL_BASELINE_HOLD.standalonePrompt[locale],
+  };
 }
 
 /** M3.1 零压力出口按钮原文（严禁改字，严禁走普通回答路径）。 */
 export const ZERO_PRESSURE_EXIT_LABEL = '还不确定，先把这当未知风险往下聊';
+
+export function getZeroPressureExitLabel(locale: UiLocale = 'zh-CN'): string {
+  return locale === 'en-US'
+    ? 'Not sure yet — mark this as an open risk and keep going'
+    : ZERO_PRESSURE_EXIT_LABEL;
+}
 
 function undecidedPremisesKey(sessionId: string): string {
   return `arkhe.m31.undecided.${sessionId}`;
@@ -252,11 +289,14 @@ export function extractUndecidedPremiseLabel(
 
 /**
  * M3.1 结论卡顶部诚实前提声明条格式化函数。
- * 空列表返回 null（整条声明不渲染）；非空严格按原文模板输出。
+ * 空列表返回 null（整条声明不渲染）；中文严格按原文模板输出，英文自然白话输出。
  */
-export function formatUndecidedPremisesBanner(premises: readonly string[]): string | null {
+export function formatUndecidedPremisesBanner(premises: readonly string[], locale: UiLocale = 'zh-CN'): string | null {
   const merged = mergeUndecidedPremises(premises);
   if (merged.length === 0) return null;
+  if (locale === 'en-US') {
+    return `This takeaway assumes "${merged.join(', ')}" are still undecided — if those change, the conclusion may flip.`;
+  }
   return `下面的结论是在「${merged.join('、')}」还没定的前提下给的，这几项一变，结论可能就变`;
 }
 

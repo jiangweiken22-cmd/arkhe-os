@@ -62,6 +62,60 @@ export function resetSeatBindings(): ModelChannelBinding[] {
   return DEFAULT_ROLE_QUOTA_BINDINGS;
 }
 
+const ROLE_TO_BINDING_SEAT: Record<string, string> = {
+  steward: 'chief_of_staff',
+  chief_of_staff: 'chief_of_staff',
+  ceo: 'ceo_strategist',
+  ceo_strategist: 'ceo_strategist',
+  cost_analyst: 'cfo_cpa_auditor',
+  cpa: 'cfo_cpa_auditor',
+  cfo_cpa_auditor: 'cfo_cpa_auditor',
+  cto: 'cto_lead_eng',
+  cto_lead_eng: 'cto_lead_eng',
+  hrd: 'hr_procurement_social_swarm',
+  hr_procurement_social_swarm: 'hr_procurement_social_swarm',
+};
+
+/** 消费 localRadar.recommendedSeatBindings，一键按专长自动分配本机帮手。 */
+export function applyRecommendedSeatBindings(
+  bindings: readonly ModelChannelBinding[],
+  recommended: Record<string, { primaryModel: string; fallbackModel: string; reason: string }>,
+): { next: ModelChannelBinding[]; appliedCount: number } {
+  const bySeatId = new Map<string, { primaryModel: string; fallbackModel: string }>();
+  for (const [key, rec] of Object.entries(recommended)) {
+    const mapped = ROLE_TO_BINDING_SEAT[key] ?? key;
+    if (rec?.primaryModel) {
+      bySeatId.set(mapped, {
+        primaryModel: rec.primaryModel,
+        fallbackModel: rec.fallbackModel || rec.primaryModel,
+      });
+    }
+  }
+  let appliedCount = 0;
+  const next = bindings.map((b) => {
+    const rec = bySeatId.get(b.seatId);
+    if (!rec) return b;
+    const candidate: ModelChannelBinding = {
+      ...b,
+      primaryModel: rec.primaryModel as SeatModelId,
+      fallbackModel: rec.fallbackModel as SeatModelId,
+    };
+    if (validateSeatModelBinding(candidate).length === 0) {
+      appliedCount += 1;
+      return candidate;
+    }
+    return b;
+  });
+  if (appliedCount > 0) {
+    try {
+      localStorage.setItem(KEY, JSON.stringify(next));
+    } catch {
+      /* ignore */
+    }
+  }
+  return { next, appliedCount };
+}
+
 export function toServerSeatModels(bindings: readonly ModelChannelBinding[]): Partial<Record<SeatRole, SeatModelChoice>> {
   const out: Partial<Record<SeatRole, SeatModelChoice>> = {};
   for (const [seatId, roles] of SEAT_MAP) {

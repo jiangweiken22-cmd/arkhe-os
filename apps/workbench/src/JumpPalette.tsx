@@ -5,6 +5,7 @@ import type { ExtendedSessionSnapshot } from './m18Types';
 import { distillShortTitle } from './m19Helpers';
 import { buildMentionCandidates, deriveNeedsYouItems } from './orcaWorkbench';
 import { SearchIcon } from './icons';
+import { useAppPrefs } from './i18n';
 
 export interface JumpPaletteProps {
   open: boolean;
@@ -31,7 +32,7 @@ export interface JumpPaletteProps {
 
 interface PaletteItem {
   id: string;
-  group: '快捷动作' | '待你拍板与历史会话' | '群内专家直达';
+  group: string;
   title: string;
   subtitle?: string;
   badge?: string;
@@ -61,6 +62,7 @@ export function JumpPalette({
   onSyncOrcad,
   onExport,
 }: JumpPaletteProps) {
+  const { locale, t } = useAppPrefs();
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -73,14 +75,18 @@ export function JumpPalette({
   }, [open]);
 
   const items = useMemo<PaletteItem[]>(() => {
+    const grpActions = t('快捷动作', 'Quick actions');
+    const grpSessions = t('等你拍板与历史会话', 'Waiting & recent topics');
+    const grpAdvisors = t('群内顾问直达', 'Ask an advisor');
+
     const list: PaletteItem[] = [
       {
         id: 'act:new-open',
-        group: '快捷动作',
-        title: '+ 新建开放式专家思考',
-        subtitle: '先给初步判断与盲点，随时拉专家团开辩',
-        badge: '默认',
-        keywords: '新建 开放 思考 new open inquiry',
+        group: grpActions,
+        title: t('+ 新建开放式思考', '+ Start an open discussion'),
+        subtitle: t('先给初步判断与盲点，随时拉顾问团开聊', 'Get a quick read & blind spots, then bring in advisors anytime'),
+        badge: t('默认', 'Default'),
+        keywords: '新建 开放 思考 new open inquiry topic',
         run: () => {
           onClose();
           onNewOpenInquiry();
@@ -88,10 +94,10 @@ export function JumpPalette({
       },
       {
         id: 'act:new-pitch',
-        group: '快捷动作',
-        title: '+ 新建立项深度评估',
-        subtitle: '顺着聊几句，定个最多亏多少，然后全员开聊',
-        keywords: '新建 立项 评估 pitch',
+        group: grpActions,
+        title: t('+ 新建深入评估', '+ Start a deep decision check'),
+        subtitle: t('顺着聊几句，定个最多亏多少，然后全员开聊', 'Set a stop-loss cap and run the full advisor group'),
+        keywords: '新建 评估 deep decision check',
         run: () => {
           onClose();
           onNewBusinessPitch();
@@ -103,11 +109,11 @@ export function JumpPalette({
       list.push(
         {
           id: 'act:ground',
-          group: '快捷动作',
-          title: '全网找资料和真实案例',
-          subtitle: '/ground · 拉取实时外部证据与正反商业案例',
+          group: grpActions,
+          title: t('全网找资料和真实案例', 'Search public facts & cases'),
+          subtitle: t('/ground · 拉取实时外部证据与正反真实案例', '/ground · Pull recent public data and real examples'),
           badge: '/ground',
-          keywords: '全网 检索 补数 案例 ground',
+          keywords: '全网 检索 补数 案例 ground search facts',
           run: () => {
             onClose();
             onGround();
@@ -115,11 +121,11 @@ export function JumpPalette({
         },
         {
           id: 'act:canvas',
-          group: '快捷动作',
-          title: '查看生意九宫格',
-          subtitle: '/canvas · 白话 9 格体检，查哪格有漏洞',
+          group: grpActions,
+          title: t('查看生意九宫格', 'Open 9-box business grid'),
+          subtitle: t('/canvas · 白话 9 格体检，查哪格有漏洞', '/canvas · Plain 9-box check for blind spots'),
           badge: '/canvas',
-          keywords: '商业模式 九宫格 画布 体检 canvas bmc',
+          keywords: '九宫格 画布 体检 canvas grid',
           run: () => {
             onClose();
             onOpenCanvas();
@@ -129,11 +135,11 @@ export function JumpPalette({
       if (hasCashflow) {
         list.push({
           id: 'act:ledger',
-          group: '快捷动作',
-          title: '查看税后现金流账本',
-          subtitle: '/ledger · 12 个月三态现金流与假设滑块',
+          group: grpActions,
+          title: t('查看现金流账本', 'Open cashflow ledger'),
+          subtitle: t('/ledger · 12 个月现金流与假设滑块', '/ledger · 12-month cashflow stress-test'),
           badge: '/ledger',
-          keywords: '现金流 账本 财务 沙盘 ledger',
+          keywords: '现金流 账本 算账 沙盘 ledger cashflow',
           run: () => {
             onClose();
             onOpenLedger();
@@ -141,12 +147,12 @@ export function JumpPalette({
         });
       }
       list.push({
-        id: 'act:orcad',
-        group: '快捷动作',
-        title: '挂进我的待办清单',
-        subtitle: '等你拍板的事，记到清单里',
-        badge: '/orcad',
-        keywords: 'orcad 同步 门禁 底座 sync 待办',
+        id: 'act:todo',
+        group: grpActions,
+        title: t('挂进我的待办清单', 'Add to my action list'),
+        subtitle: t('等你拍板的事，记到待办清单里', 'Save this decision into your follow-up list'),
+        badge: '/todo',
+        keywords: '同步 待办 清单 todo sync action',
         run: () => {
           onClose();
           onSyncOrcad();
@@ -155,9 +161,9 @@ export function JumpPalette({
       if (hasVerdict) {
         list.push({
           id: 'act:export',
-          group: '快捷动作',
-          title: '导出这次讨论（.md）',
-          subtitle: '含生意九宫格、思路图和全部依据',
+          group: grpActions,
+          title: t('导出这次讨论（.md）', 'Export this discussion (.md)'),
+          subtitle: t('含生意九宫格、思路图和全部依据', 'Includes 9-box grid, map, and full evidence'),
           badge: '/export',
           keywords: '导出 报告 markdown export',
           run: () => {
@@ -168,7 +174,7 @@ export function JumpPalette({
       }
     }
 
-    const needsYou = deriveNeedsYouItems(sessions, currentSnapshot, acknowledgedNeedsYou);
+    const needsYou = deriveNeedsYouItems(sessions, currentSnapshot, acknowledgedNeedsYou, locale);
     const needsById = new Map(needsYou.map((n) => [n.sessionId, n]));
     const orderedSessions = [
       ...needsYou
@@ -180,13 +186,16 @@ export function JumpPalette({
     for (const s of orderedSessions.slice(0, 12)) {
       const ny = needsById.get(s.id);
       const isFork = Boolean(s.parentId);
-      const short = distillShortTitle(s.premise?.text ? `假设：${s.premise.text}` : s.idea, 26);
+      const short = distillShortTitle(
+        s.premise?.text ? t(`假设：${s.premise.text}`, `If: ${s.premise.text}`) : s.idea,
+        26,
+      );
       list.push({
         id: `sess:${s.id}`,
-        group: '待你拍板与历史会话',
+        group: grpSessions,
         title: isFork ? `↳ ${short}` : short,
-        subtitle: ny ? ny.reason : s.id === currentId ? '当前所在会话' : '切换至此会话',
-        badge: ny ? '待拍板' : s.mode === 'open_inquiry' ? '开放' : undefined,
+        subtitle: ny ? ny.reason : s.id === currentId ? t('当前所在会话', 'Current topic') : t('切换至此会话', 'Open topic'),
+        badge: ny ? t('待拍板', 'Action') : s.mode === 'open_inquiry' ? t('开放', 'Open') : undefined,
         keywords: `${s.idea} ${s.premise?.text ?? ''} ${ny?.reason ?? ''}`,
         run: () => {
           onClose();
@@ -195,18 +204,20 @@ export function JumpPalette({
       });
     }
 
-    const candidates = buildMentionCandidates(seats, bindings);
-    for (const c of candidates) {
+    const candidates = buildMentionCandidates(seats, bindings, locale);
+    for (const cand of candidates) {
       list.push({
-        id: `seat:${c.id}`,
-        group: '群内专家直达',
-        title: `@点名：${c.label}`,
-        subtitle: c.isAll ? '让所有顾问都说一句' : `在底部输入框预填 @${c.label} 并聚焦`,
-        badge: c.badge,
-        keywords: `@ ${c.label} ${c.id} ${c.aliases.join(' ')}`,
+        id: `seat:${cand.id}`,
+        group: grpAdvisors,
+        title: t(`@点名：${cand.label}`, `@Ask: ${cand.label}`),
+        subtitle: cand.isAll
+          ? t('让所有顾问都说一句', 'Ask every advisor to weigh in')
+          : t(`在底部输入框预填 @${cand.label} 并聚焦`, `Insert @${cand.label} into composer`),
+        badge: cand.badge,
+        keywords: `@ ${cand.label} ${cand.id} ${cand.aliases.join(' ')}`,
         run: () => {
           onClose();
-          onMentionSeat(c.label);
+          onMentionSeat(cand.label);
         },
       });
     }
@@ -222,6 +233,8 @@ export function JumpPalette({
     acknowledgedNeedsYou,
     seats,
     bindings,
+    locale,
+    t,
     onClose,
     onNewOpenInquiry,
     onNewBusinessPitch,
@@ -273,9 +286,8 @@ export function JumpPalette({
     }
   };
 
-  // 按分组渲染并保留全局索引以便键盘高亮同步
-  const groups: Array<{ name: PaletteItem['group']; rows: Array<{ item: PaletteItem; globalIdx: number }> }> = [];
-  const groupMap = new Map<PaletteItem['group'], Array<{ item: PaletteItem; globalIdx: number }>>();
+  const groups: Array<{ name: string; rows: Array<{ item: PaletteItem; globalIdx: number }> }> = [];
+  const groupMap = new Map<string, Array<{ item: PaletteItem; globalIdx: number }>>();
   filtered.forEach((item, globalIdx) => {
     let arr = groupMap.get(item.group);
     if (!arr) {
@@ -297,7 +309,7 @@ export function JumpPalette({
         className="orca-jump-palette"
         role="dialog"
         aria-modal="true"
-        aria-label="快速跳转与命令面板"
+        aria-label={t('快速跳转与命令面板', 'Quick jump & commands')}
       >
         <div className="orca-jump-search">
           <SearchIcon width={15} height={15} />
@@ -305,16 +317,18 @@ export function JumpPalette({
             ref={inputRef}
             type="text"
             value={query}
-            placeholder="找会话、找工具，或 @ 某位顾问…"
-            aria-label="快速跳转搜索"
+            placeholder={t('找会话、找工具，或 @ 某位顾问…', 'Jump to a topic, tool, or @advisor…')}
+            aria-label={t('快速跳转搜索', 'Quick jump search')}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={onKeyDown}
           />
           <kbd className="orca-jump-esc">Esc</kbd>
         </div>
-        <div className="orca-jump-body" role="listbox" aria-label="快捷结果列表">
+        <div className="orca-jump-body" role="listbox" aria-label={t('快捷结果列表', 'Quick results')}>
           {groups.length === 0 ? (
-            <div className="orca-jump-empty">没有匹配项，试试输入「新建」「九宫格」或专家名</div>
+            <div className="orca-jump-empty">
+              {t('没有匹配项，试试输入「新建」「九宫格」或顾问名', 'No matches — try "new", "grid", or an advisor name')}
+            </div>
           ) : (
             groups.map((g) => (
               <div className="orca-jump-group" key={g.name}>
@@ -344,9 +358,9 @@ export function JumpPalette({
           )}
         </div>
         <div className="orca-jump-foot">
-          <span>↑↓ 选择</span>
-          <span>Enter 执行</span>
-          <span>Esc 关闭</span>
+          <span>{t('↑↓ 选择', '↑↓ Move')}</span>
+          <span>{t('Enter 执行', 'Enter Run')}</span>
+          <span>{t('Esc 关闭', 'Esc Close')}</span>
         </div>
       </div>
     </div>

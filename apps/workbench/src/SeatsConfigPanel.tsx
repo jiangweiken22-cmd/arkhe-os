@@ -7,12 +7,11 @@ import {
   MAX_SEAT_FOCUS_LEN,
   personaTextLength,
   type CoreSeat,
-  type HoldoutQuestion,
   type PersonaCard,
   type SeatSpec,
-  type StoredPersona,
 } from '@arkhe/shared-contracts';
-import type { DistillPersonaResponse, ExtendedPersonaCard } from './m18Types';
+import type { ExtendedPersonaCard } from './m18Types';
+import { useAppPrefs } from './i18n';
 import { seatName } from './shellCopy';
 import { ChevronRightIcon, PlusIcon } from './icons';
 
@@ -27,8 +26,11 @@ export interface GuestDraft {
 export interface SeatPreset {
   id: string;
   label: string;
+  labelEn: string;
   shortLabel: string;
+  shortLabelEn: string;
   desc: string;
+  descEn: string;
   coreFocus: Partial<Record<CoreSeat, string>>;
   guests: GuestDraft[];
 }
@@ -37,22 +39,25 @@ export const SEAT_PRESETS: readonly SeatPreset[] = [
   {
     id: 'pricing',
     label: '新品定价组',
+    labelEn: 'Pricing Check',
     shortLabel: '新品定价班子',
-    desc: '聚焦定价锚点、毛利安全垫与复购弹性',
+    shortLabelEn: 'Pricing Team',
+    desc: '盯住定价高低、毛利空间和客户复购',
+    descEn: 'Focus on price points, profit margin, and repeat buying',
     coreFocus: {
-      ceo: '重点检验新品定价锚点、客户支付意愿与首月复购率',
-      cost_analyst: '重点测算定价下探 20% 时的毛利率与现金流安全垫',
+      ceo: '重点检验新品定价高低、客户愿不愿意掏钱和首月复购',
+      cost_analyst: '重点算清定价下调 20% 后的毛利和现金安全垫',
     },
     guests: [
       {
         slug: 'pricing-advisor',
         name: '消费品定价专家',
         persona: {
-          mentalModel: '以价格锚点、心理价带与替代品切换成本评估新品定价结构',
-          heuristics: '先用阶梯价小批量测真实成交，再用复购率校准定价区间',
-          redLines: '拒绝用无法回收获客成本的低价补贴换取虚假增量',
-          tone: '简洁直接，用数字和对照实验说话',
-          blindSpots: '对纯品牌情绪溢价与长期心智资产估值偏保守',
+          mentalModel: '拿客户心里觉得划算的价位和换掉旧方案的麻烦程度来定新价',
+          heuristics: '先用小批量阶梯价测真实成交，再用复购校准价格带',
+          redLines: '拒绝靠亏本补贴换来的假热闹',
+          tone: '简洁直接，用数字和真实成交说话',
+          blindSpots: '对纯品牌情绪溢价偏保守',
           simulatedDisclaimer: true,
         },
       },
@@ -61,22 +66,25 @@ export const SEAT_PRESETS: readonly SeatPreset[] = [
   {
     id: 'fundraising',
     label: '融资谈判组',
+    labelEn: 'Fundraising Check',
     shortLabel: '融资谈判班子',
-    desc: '聚焦增长里程碑、估值逻辑与条款红线',
+    shortLabelEn: 'Funding Team',
+    desc: '盯住增长进度、估值合理性与条款底线',
+    descEn: 'Focus on growth proof, valuation sense, and contract red lines',
     coreFocus: {
-      ceo: '重点检验核心增长故事与 12 个月里程碑能否经受机构尽调质询',
-      legal_ip: '重点核查对赌条款、优先清算权、反稀释与控制权红线',
+      ceo: '重点检验核心增长故事和 12 个月目标能不能经得住追问',
+      legal_ip: '重点核查对赌、退出分配顺序、股份稀释与控制权底线条款',
     },
     guests: [
       {
         slug: 'vc-partner',
         name: '早期机构投资人',
         persona: {
-          mentalModel: '从市场天花板、单位经济模型与团队壁垒反推投资回报倍数',
-          heuristics: '优先看真实留存和净现金回流，剥离一次性补贴造成的增长幻觉',
-          redLines: '不投没有清晰验证路径或单一渠道高度依赖的项目',
-          tone: '犀利追问关键假设，直指商业模式最薄弱环节',
-          blindSpots: '倾向于高成长叙事，可能低估稳健现金牛小生意价值',
+          mentalModel: '从市场天花板、每卖一单赚不赚钱和团队护城河反推回报空间',
+          heuristics: '优先看真实留存和净现金回流，剔除一次性补贴造出的增长',
+          redLines: '不投没有清晰验证路径或只靠单一渠道的项目',
+          tone: '犀利追问关键假设，直指生意最薄弱环节',
+          blindSpots: '偏爱高速增长，可能低估稳健赚钱的小生意',
           simulatedDisclaimer: true,
         },
       },
@@ -85,22 +93,25 @@ export const SEAT_PRESETS: readonly SeatPreset[] = [
   {
     id: 'stop-loss',
     label: '砍业务止损组',
+    labelEn: 'Cut-Loss Check',
     shortLabel: '砍业务止损班子',
-    desc: '聚焦止损退出成本、现金出血与组织收口',
+    shortLabelEn: 'Stop-Loss Team',
+    desc: '盯住退出成本、继续拖的现金出血与团队收口',
+    descEn: 'Focus on exit cost, ongoing cash bleed, and clean team transition',
     coreFocus: {
-      cost_analyst: '重点核算立即关停的遣散违约成本与继续拖延 6 个月的现金出血',
-      hrd: '重点评估团队缩编方案、核心骨干转岗与法务合规风险',
+      cost_analyst: '重点算清立刻关停的违约成本和再拖 6 个月会多亏多少钱',
+      hrd: '重点评估团队调整方案、核心成员转岗与合规风险',
     },
     guests: [
       {
         slug: 'turnaround-advisor',
         name: '业务重组顾问',
         persona: {
-          mentalModel: '用沉没成本隔离法比较继续投入与有序退出的净现金差异',
+          mentalModel: '不纠结已经花掉的钱，只比继续投入和现在有序退出哪个更少亏',
           heuristics: '说好亏到多少就停，到点没达标就真停，不找理由',
-          redLines: '禁止用新业务现金流持续输血无拐点的亏损盘子',
+          redLines: '禁止用赚钱业务持续给看不到拐点的亏损盘子输血',
           tone: '冷静克制，拒绝感情用事和模糊拖延',
-          blindSpots: '容易忽略长期战略协同与品牌声誉的间接影响',
+          blindSpots: '容易忽略长期口碑和团队士气的间接影响',
           simulatedDisclaimer: true,
         },
       },
@@ -122,45 +133,25 @@ function emptyPersona(): ExtendedPersonaCard {
 export interface SeatsConfigPanelProps {
   seats: readonly SeatSpec[];
   saving: boolean;
-  initialDistillOpen?: boolean;
   onSave(payload: { coreFocus: Partial<Record<CoreSeat, string>>; guests: GuestDraft[] }): Promise<boolean>;
-  onDistillPersona?(name: string, quotes: string): Promise<DistillPersonaResponse>;
-  onVerifyPersona?(personaId: string, answers: Array<{ questionId: string; answer: 0 | 1 }>): Promise<StoredPersona | null>;
+  /** 统一收口到 PartnerDistillPanel 的合伙人分身与谈判练手入口 */
+  onOpenPartnerDistill?(): void;
 }
 
 export function SeatsConfigPanel({
   seats,
   saving,
-  initialDistillOpen = false,
   onSave,
-  onDistillPersona,
-  onVerifyPersona,
+  onOpenPartnerDistill,
 }: SeatsConfigPanelProps) {
+  const { locale, isEn, t } = useAppPrefs();
   const [coreFocus, setCoreFocus] = useState<Partial<Record<CoreSeat, string>>>({});
   const [guests, setGuests] = useState<GuestDraft[]>([]);
   const [expandedCore, setExpandedCore] = useState<CoreSeat | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
-  const [showDistill, setShowDistill] = useState(initialDistillOpen);
-  const [distillName, setDistillName] = useState('');
-  const [distillQuotes, setDistillQuotes] = useState('');
-  const [distilling, setDistilling] = useState(false);
-  const [pendingVerify, setPendingVerify] = useState<{
-    personaId: string;
-    guestName: string;
-    questions: HoldoutQuestion[];
-    answers: Record<string, 0 | 1>;
-  } | null>(null);
-  const [verifying, setVerifying] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  /** 人设卡的「微调详情」默认折叠：默认只留“贴几句他的原话”一个主输入框 */
   const [guestDetailOpen, setGuestDetailOpen] = useState<Record<number, boolean>>({});
-  const [guestQuotes, setGuestQuotes] = useState<Record<number, string>>({});
-  const [redistilling, setRedistilling] = useState<number | null>(null);
-
-  useEffect(() => {
-    if (initialDistillOpen) setShowDistill(true);
-  }, [initialDistillOpen]);
 
   useEffect(() => {
     const nextFocus: Partial<Record<CoreSeat, string>> = {};
@@ -181,7 +172,6 @@ export function SeatsConfigPanel({
     setCoreFocus(nextFocus);
     setGuests(nextGuests);
     setGuestDetailOpen({});
-    setGuestQuotes({});
     setDirty(false);
     setError(null);
   }, [seats]);
@@ -200,98 +190,12 @@ export function SeatsConfigPanel({
     setError(null);
   };
 
-  const handleDistill = async () => {
-    if (!onDistillPersona || !distillQuotes.trim()) {
-      setError('请先粘贴一段他平时的判断语录或做事原则');
-      return;
-    }
-    if (guests.length >= MAX_GUEST_SEATS) {
-      setError(`最多添加 ${MAX_GUEST_SEATS} 位列席顾问，请先移除一位再生成`);
-      return;
-    }
-    setDistilling(true);
-    setError(null);
-    try {
-      const res = await onDistillPersona(distillName.trim() || '团队实战顾问', distillQuotes.trim());
-      const personaWithFidelity: ExtendedPersonaCard = {
-        ...res.persona,
-        ...(res.id ? { personaId: res.id } : {}),
-        ...(res.fidelityPct !== undefined ? { fidelityPct: res.fidelityPct } : {}),
-        ...(res.lowFidelityWarning !== undefined ? { lowFidelityWarning: res.lowFidelityWarning } : {}),
-        ...(res.disclaimer ? { disclaimer: res.disclaimer } : {}),
-      };
-      setGuests((prev) => [
-        ...prev,
-        {
-          ...(res.slug ? { slug: res.slug } : {}),
-          name: res.name,
-          persona: personaWithFidelity,
-        },
-      ]);
-      setDistillName('');
-      setDistillQuotes('');
-      setDirty(true);
-      if (res.id && res.holdoutQuestions && res.holdoutQuestions.length > 0 && onVerifyPersona) {
-        const initAnswers: Record<string, 0 | 1> = {};
-        for (const q of res.holdoutQuestions) initAnswers[q.id] = q.predicted;
-        setPendingVerify({
-          personaId: res.id,
-          guestName: res.name,
-          questions: res.holdoutQuestions,
-          answers: initAnswers,
-        });
-      } else {
-        setShowDistill(false);
-        setShowAdvanced(true);
-      }
-    } finally {
-      setDistilling(false);
-    }
-  };
-
-  const handleVerifyHoldout = async () => {
-    if (!pendingVerify || !onVerifyPersona || verifying) return;
-    setVerifying(true);
-    setError(null);
-    try {
-      const payload = pendingVerify.questions.map((q) => ({
-        questionId: q.id,
-        answer: pendingVerify.answers[q.id] ?? 0,
-      }));
-      const updated = await onVerifyPersona(pendingVerify.personaId, payload);
-      if (updated) {
-        setGuests((prev) =>
-          prev.map((g) =>
-            g.persona.personaId === updated.id || g.name === updated.name
-              ? {
-                  ...g,
-                  persona: {
-                    ...g.persona,
-                    personaId: updated.id,
-                    fidelityPct: updated.fidelityPct,
-                    lowFidelityWarning: updated.lowFidelityWarning,
-                    disclaimer: updated.disclaimer,
-                  },
-                }
-              : g,
-          ),
-        );
-        setPendingVerify(null);
-        setShowDistill(false);
-        setShowAdvanced(true);
-        setDirty(true);
-      }
-    } finally {
-      setVerifying(false);
-    }
-  };
-
   const addGuest = () => {
     if (guests.length >= MAX_GUEST_SEATS) return;
     setGuests((prev) => [
       ...prev,
       {
-        name: `列席顾问 ${prev.length + 1}`,
+        name: isEn ? `Guest Advisor ${prev.length + 1}` : `特邀顾问 ${prev.length + 1}`,
         persona: emptyPersona(),
       },
     ]);
@@ -302,9 +206,7 @@ export function SeatsConfigPanel({
 
   const removeGuest = (index: number) => {
     setGuests((prev) => prev.filter((_, i) => i !== index));
-    // 索引会整体前移，清掉按索引记的草稿避免串到别的卡片
     setGuestDetailOpen({});
-    setGuestQuotes({});
     setDirty(true);
     setError(null);
   };
@@ -321,54 +223,30 @@ export function SeatsConfigPanel({
     setError(null);
   };
 
-  /** 人设卡主输入框：贴几句他的原话 → 蒸馏自动补齐其余五层字段（不必逐格填表）。 */
-  const handleRedistill = async (index: number) => {
-    const g = guests[index];
-    const quotes = (guestQuotes[index] ?? '').trim();
-    if (!onDistillPersona || !g || !quotes || redistilling !== null) return;
-    setRedistilling(index);
-    setError(null);
-    try {
-      const res = await onDistillPersona(g.name.trim() || '团队实战顾问', quotes);
-      setGuests((prev) =>
-        prev.map((item, i) =>
-          i === index
-            ? {
-                ...item,
-                persona: {
-                  ...res.persona,
-                  ...(res.id ? { personaId: res.id } : {}),
-                  ...(res.fidelityPct !== undefined ? { fidelityPct: res.fidelityPct } : {}),
-                  ...(res.lowFidelityWarning !== undefined ? { lowFidelityWarning: res.lowFidelityWarning } : {}),
-                  ...(res.disclaimer ? { disclaimer: res.disclaimer } : {}),
-                },
-              }
-            : item,
-        ),
-      );
-      setGuestQuotes((prev) => ({ ...prev, [index]: '' }));
-      setDirty(true);
-    } finally {
-      setRedistilling(null);
-    }
-  };
-
   const handleSave = async () => {
     for (const seat of CORE_SEATS) {
       const f = (coreFocus[seat] ?? '').trim();
       if (f.length > MAX_SEAT_FOCUS_LEN) {
-        setError(`${seatName(seat)}的关注重点不能超过 ${MAX_SEAT_FOCUS_LEN} 字`);
+        setError(
+          isEn
+            ? `Focus note for ${seatName(seat, seats, locale)} cannot exceed ${MAX_SEAT_FOCUS_LEN} chars`
+            : `${seatName(seat, seats, locale)}的关注重点不能超过 ${MAX_SEAT_FOCUS_LEN} 字`,
+        );
         return;
       }
     }
     for (let i = 0; i < guests.length; i++) {
       const g = guests[i];
       if (!g.name.trim()) {
-        setError(`第 ${i + 1} 位列席顾问请填写显示名`);
+        setError(isEn ? `Please enter a name for guest advisor #${i + 1}` : `第 ${i + 1} 位特邀顾问请填写显示名`);
         return;
       }
       if (personaTextLength(g.persona) > MAX_PERSONA_TOTAL_LEN) {
-        setError(`列席顾问「${g.name}」人设总字数不能超过 ${MAX_PERSONA_TOTAL_LEN} 字`);
+        setError(
+          isEn
+            ? `Profile for "${g.name}" cannot exceed ${MAX_PERSONA_TOTAL_LEN} chars`
+            : `特邀顾问「${g.name}」人设总字数不能超过 ${MAX_PERSONA_TOTAL_LEN} 字`,
+        );
         return;
       }
     }
@@ -382,20 +260,22 @@ export function SeatsConfigPanel({
   return (
     <div className="rp-config">
       <div className="rp-notice">
-        <span className="rp-notice-strong">选一套顺手的顾问班子</span>
+        <span className="rp-notice-strong">{t('选一套顺手的顾问班子', 'Pick the right advisor team')}</span>
         <span className="rp-notice-sep">·</span>
-        <span>核心 9 位固定在场，最多再邀 {MAX_GUEST_SEATS} 位列席</span>
+        <span>
+          {isEn ? `Up to ${MAX_GUEST_SEATS} guest advisors` : `最多可再邀 ${MAX_GUEST_SEATS} 位特邀顾问`}
+        </span>
       </div>
 
-      <div className="rp-group-title">一键切换班子</div>
+      <div className="rp-group-title">{t('一键切换班子', 'Quick team presets')}</div>
       <div className="rp-presets">
         <button
           type="button"
           className={`rp-preset-btn${guests.length === 0 && configuredFocusCount === 0 ? ' active' : ''}`}
           onClick={applyStandard}
         >
-          <b>标准 9 人顾问团</b>
-          <span>默认均衡视角：商业、成本、财税、法务、技术与人力全覆盖</span>
+          <b>{t('标准 9 人顾问团', 'Full 9-Advisor Team')}</b>
+          <span>{t('默认均衡视角：方向、成本、财税、合同、技术与团队全覆盖', 'Balanced view covering strategy, cash, tax, contracts, tech, and team')}</span>
         </button>
         {SEAT_PRESETS.map((preset) => (
           <button
@@ -403,119 +283,32 @@ export function SeatsConfigPanel({
             type="button"
             className="rp-preset-btn"
             onClick={() => applyPreset(preset)}
-            title={preset.desc}
+            title={isEn ? preset.descEn : preset.desc}
           >
-            <b>{preset.label}</b>
-            <span>{preset.desc}</span>
+            <b>{isEn ? preset.labelEn : preset.label}</b>
+            <span>{isEn ? preset.descEn : preset.desc}</span>
           </button>
         ))}
       </div>
 
-      {/* 三步引导：把团队真人蒸馏成顾问 */}
-      {onDistillPersona && (
+      {onOpenPartnerDistill && (
         <div className="rp-distill-section">
           <button
             type="button"
             className="btn ghost rp-distill-toggle"
-            aria-expanded={showDistill}
-            onClick={() => setShowDistill((v) => !v)}
+            onClick={onOpenPartnerDistill}
           >
             <PlusIcon width={13} height={13} />
-            <span>把团队真人蒸馏成顾问</span>
+            <span>{t('去建合伙人分身（聊天记录 / 3 分钟问卷 / 谈判练手）→', 'Build a Partner Twin (chat log / 3-min quiz / practice) →')}</span>
           </button>
-          {showDistill && (
-            <div className="rp-distill-box">
-              <div className="meta">贴几句你队友/合伙人平时的口头禅或判断原则，自动提炼成顾问卡：</div>
-              <input
-                type="text"
-                className="rp-input"
-                maxLength={40}
-                placeholder="1. 他是谁？（如：销售总监老王 / 合伙人阿明）"
-                value={distillName}
-                onChange={(e) => setDistillName(e.target.value)}
-              />
-              <textarea
-                className="aud-import-area"
-                rows={3}
-                placeholder="2. 贴几句他平时拍板或泼冷水的原话、做事底线…"
-                value={distillQuotes}
-                onChange={(e) => setDistillQuotes(e.target.value)}
-              />
-              <div className="row">
-                <button
-                  type="button"
-                  className="btn primary rp-btn-sm"
-                  disabled={distilling || !distillQuotes.trim()}
-                  onClick={() => void handleDistill()}
-                >
-                  {distilling ? '提炼中…' : '3. 一键生成顾问卡草稿'}
-                </button>
-                <button type="button" className="btn ghost rp-btn-sm" onClick={() => setShowDistill(false)}>
-                  收起
-                </button>
-              </div>
-              {pendingVerify && (
-                <div className="rp-verify-box" aria-label="留出题一致率校验">
-                  <div className="rp-verify-head">
-                    <b>留出题一致率校验 · {pendingVerify.guestName}</b>
-                    <span className="meta">按真人平时会怎么拍板选 {pendingVerify.questions.length} 题，低于 70% 自动标低保真提醒</span>
-                  </div>
-                  {pendingVerify.questions.map((q, qIdx) => (
-                    <div key={q.id} className="rp-verify-q">
-                      <div className="rp-verify-scenario">
-                        {qIdx + 1}. {q.scenario}
-                      </div>
-                      <div className="rp-verify-opts" role="radiogroup" aria-label={`留出题 ${qIdx + 1}`}>
-                        {([0, 1] as const).map((optIdx) => (
-                          <label key={optIdx} className="rp-verify-opt">
-                            <input
-                              type="radio"
-                              name={`verify-${q.id}`}
-                              checked={(pendingVerify.answers[q.id] ?? 0) === optIdx}
-                              onChange={() =>
-                                setPendingVerify((prev) =>
-                                  prev ? { ...prev, answers: { ...prev.answers, [q.id]: optIdx } } : prev,
-                                )
-                              }
-                            />
-                            <span>{q.options[optIdx]}</span>
-                          </label>
-                        ))}
-                      </div>
-                    </div>
-                  ))}
-                  <div className="row">
-                    <button
-                      type="button"
-                      className="btn primary rp-btn-sm"
-                      disabled={verifying}
-                      onClick={() => void handleVerifyHoldout()}
-                    >
-                      {verifying ? '核验中…' : '核验与本人一致率'}
-                    </button>
-                    <button
-                      type="button"
-                      className="btn ghost rp-btn-sm"
-                      onClick={() => {
-                        setPendingVerify(null);
-                        setShowDistill(false);
-                        setShowAdvanced(true);
-                      }}
-                    >
-                      稍后校验，先入席
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
         </div>
       )}
 
-      {/* 当前已选列席摘要 */}
       {guests.length > 0 && !showAdvanced && (
         <div className="rp-guest-summary">
-          <div className="rp-group-title">已邀列席（{guests.length}/{MAX_GUEST_SEATS}）</div>
+          <div className="rp-group-title">
+            {isEn ? `Guest advisors (${guests.length}/${MAX_GUEST_SEATS})` : `已邀特邀顾问（${guests.length}/${MAX_GUEST_SEATS}）`}
+          </div>
           {guests.map((g, idx) => {
             const isLowFidelity = Boolean(
               g.persona.lowFidelityWarning || (g.persona.fidelityPct !== undefined && g.persona.fidelityPct < 70),
@@ -526,12 +319,12 @@ export function SeatsConfigPanel({
                   <b>{g.name}</b>
                   {g.persona.fidelityPct !== undefined && (
                     <span className={`rp-fidelity-tag num${isLowFidelity ? ' low' : ''}`}>
-                      与本人一致率 {g.persona.fidelityPct}%{isLowFidelity ? '（偏低·仅供参考）' : ''}
+                      {isEn ? `Match ${g.persona.fidelityPct}%` : `像本人 ${g.persona.fidelityPct}%`}
                     </span>
                   )}
                 </span>
                 <button type="button" className="rp-link-btn" onClick={() => removeGuest(idx)}>
-                  移除
+                  {t('移除', 'Remove')}
                 </button>
               </div>
             );
@@ -539,7 +332,6 @@ export function SeatsConfigPanel({
         </div>
       )}
 
-      {/* 渐进披露：默认折叠复杂的 9 席关注点与自定义表单 */}
       <button
         type="button"
         className="flip-toggle rp-adv-toggle"
@@ -547,10 +339,10 @@ export function SeatsConfigPanel({
         onClick={() => setShowAdvanced((v) => !v)}
       >
         <span>
-          微调关注点 / 自定义顾问
+          {t('微调关注点 / 手动加顾问', 'Fine-tune focus / custom advisors')}
           {configuredFocusCount > 0 || guests.length > 0
-            ? `（已设 ${configuredFocusCount} 项重点 · ${guests.length} 位列席）`
-            : '（可选）'}
+            ? (isEn ? ` (${configuredFocusCount} focus · ${guests.length} guests)` : `（已设 ${configuredFocusCount} 项重点 · ${guests.length} 位特邀）`)
+            : t('（可选）', ' (optional)')}
         </span>
         <span className="chev">
           <ChevronRightIcon />
@@ -559,7 +351,7 @@ export function SeatsConfigPanel({
 
       {showAdvanced && (
         <>
-          <div className="rp-group-title rp-group-guest">核心 9 位（可选本场重点关注）</div>
+          <div className="rp-group-title rp-group-guest">{t('核心顾问本场重点（可选）', 'Core advisor focus (optional)')}</div>
           <div className="rp-core-config">
             {CORE_SEATS.map((id) => {
               const isOpen = expandedCore === id;
@@ -575,15 +367,15 @@ export function SeatsConfigPanel({
                     <span className={`rp-chev${isOpen ? ' open' : ''}`}>
                       <ChevronRightIcon />
                     </span>
-                    <span className="rp-core-name">{seatName(id, seats)}</span>
-                    <span className="meta">{focusVal.trim() ? '已设重点' : '默认'}</span>
+                    <span className="rp-core-name">{seatName(id, seats, locale)}</span>
+                    <span className="meta">{focusVal.trim() ? t('已设重点', 'Custom') : t('默认', 'Default')}</span>
                   </button>
                   {isOpen && (
                     <div className="rp-core-body">
                       <textarea
                         rows={2}
                         maxLength={MAX_SEAT_FOCUS_LEN}
-                        placeholder="可选：写一句本场最希望这位顾问帮你盯住的问题（≤ 200 字）"
+                        placeholder={t('写一句本场最希望这位顾问帮你盯住的问题', 'What should this advisor pay extra attention to?')}
                         value={focusVal}
                         onChange={(e) => {
                           setCoreFocus((prev) => ({ ...prev, [id]: e.target.value }));
@@ -601,7 +393,9 @@ export function SeatsConfigPanel({
           </div>
 
           <div className="rp-guest-head">
-            <span className="rp-group-title">列席顾问（{guests.length}/{MAX_GUEST_SEATS}）</span>
+            <span className="rp-group-title">
+              {isEn ? `Guest advisors (${guests.length}/${MAX_GUEST_SEATS})` : `特邀顾问（${guests.length}/${MAX_GUEST_SEATS}）`}
+            </span>
             <button
               type="button"
               className="btn ghost rp-btn-sm"
@@ -609,69 +403,32 @@ export function SeatsConfigPanel({
               disabled={guests.length >= MAX_GUEST_SEATS}
             >
               <PlusIcon width={13} height={13} />
-              手动加一位
+              {t('手动加一位', 'Add one')}
             </button>
           </div>
 
           {guests.length === 0 ? (
-            <div className="meta rp-empty-guests">当前无列席顾问（仅核心 9 位参会，列席不设一票叫停权）。</div>
+            <div className="meta rp-empty-guests">
+              {t('当前没有特邀顾问。', 'No guest advisors added yet.')}
+            </div>
           ) : (
             <div className="rp-guest-cards">
               {guests.map((g, idx) => {
                 const totalLen = personaTextLength(g.persona);
                 const over = totalLen > MAX_PERSONA_TOTAL_LEN;
                 const detailOpen = Boolean(guestDetailOpen[idx]);
-                const displayName = g.name.trim() || `列席顾问 ${idx + 1}`;
-                const quotes = guestQuotes[idx] ?? '';
-                const isLowFidelity = Boolean(
-                  g.persona.lowFidelityWarning || (g.persona.fidelityPct !== undefined && g.persona.fidelityPct < 70),
-                );
+                const displayName = g.name.trim() || (isEn ? `Guest ${idx + 1}` : `特邀顾问 ${idx + 1}`);
                 return (
                   <div key={g.id ?? `new-${idx}`} className="rp-guest-card">
                     <div className="rp-guest-top">
                       <b className="rp-guest-name">{displayName}</b>
-                      {g.persona.simulatedDisclaimer && <span className="rp-disclaimer-tag">风格模拟，非本人观点</span>}
+                      {g.persona.simulatedDisclaimer && (
+                        <span className="rp-disclaimer-tag">{t('风格模拟，非本人观点', 'Simulated style')}</span>
+                      )}
                       <button type="button" className="rp-link-btn" onClick={() => removeGuest(idx)}>
-                        移除
+                        {t('移除', 'Remove')}
                       </button>
                     </div>
-
-                    {g.persona.fidelityPct !== undefined && (
-                      <span className={`rp-fidelity-tag num${isLowFidelity ? ' low' : ''}`}>
-                        与本人一致率 {g.persona.fidelityPct}%
-                        {isLowFidelity ? '（<70% 仅供参考）' : ''}
-                      </span>
-                    )}
-                    {isLowFidelity && (
-                      <div className="rp-fidelity-warn">
-                        {g.persona.disclaimer ??
-                          `与本人一致率 ${g.persona.fidelityPct}%（<70%），仅供参考，仅限无否决权列席`}
-                      </div>
-                    )}
-
-                    {/* 默认只留这一个主输入框：贴几句他的原话，其余字段由蒸馏自动生成 */}
-                    {onDistillPersona && (
-                      <>
-                        <textarea
-                          className="aud-import-area"
-                          rows={2}
-                          aria-label={`${displayName} 的原话`}
-                          placeholder="贴几句他平时拍板或泼冷水的原话、做事底线…"
-                          value={quotes}
-                          onChange={(e) => setGuestQuotes((prev) => ({ ...prev, [idx]: e.target.value }))}
-                        />
-                        <div className="row">
-                          <button
-                            type="button"
-                            className="btn ghost rp-btn-sm"
-                            disabled={redistilling !== null || !quotes.trim()}
-                            onClick={() => void handleRedistill(idx)}
-                          >
-                            {redistilling === idx ? '提炼中…' : '按原话更新人设'}
-                          </button>
-                        </div>
-                      </>
-                    )}
 
                     <button
                       type="button"
@@ -679,7 +436,7 @@ export function SeatsConfigPanel({
                       aria-expanded={detailOpen}
                       onClick={() => setGuestDetailOpen((prev) => ({ ...prev, [idx]: !prev[idx] }))}
                     >
-                      <span>{detailOpen ? '收起微调详情' : '展开微调详情（可选）'}</span>
+                      <span>{detailOpen ? t('收起微调详情', 'Hide details') : t('展开微调详情', 'Edit profile details')}</span>
                       <span className="chev">
                         <ChevronRightIcon />
                       </span>
@@ -692,78 +449,67 @@ export function SeatsConfigPanel({
                             type="text"
                             className="rp-input"
                             maxLength={60}
-                            aria-label={`列席顾问 ${idx + 1} 显示名`}
-                            placeholder="列席显示名（如：消费品定价专家）"
+                            aria-label={t(`特邀顾问 ${idx + 1} 显示名`, `Guest advisor ${idx + 1} name`)}
+                            placeholder={t('顾问名称', 'Advisor name')}
                             value={g.name}
                             onChange={(e) => updateGuest(idx, { name: e.target.value })}
                           />
                         </div>
 
-                        <div className="row">
-                          <label className="rp-check-row">
-                            <input
-                              type="checkbox"
-                              checked={Boolean(g.persona.simulatedDisclaimer)}
-                              onChange={(e) => updateGuestPersona(idx, { simulatedDisclaimer: e.target.checked })}
-                            />
-                            <span>外部人物风格模拟</span>
-                          </label>
-                        </div>
-
                         <div className="rp-persona-fields">
                           <label>
-                            <span>看问题角度</span>
+                            <span>{t('看问题角度', 'How they think')}</span>
                             <input
                               type="text"
                               className="rp-input"
-                              placeholder="平时怎么看一个生意或决定"
+                              placeholder={t('平时怎么看一个生意或决定', 'How they evaluate an idea')}
                               value={g.persona.mentalModel}
                               onChange={(e) => updateGuestPersona(idx, { mentalModel: e.target.value })}
                             />
                           </label>
                           <label>
-                            <span>常用经验</span>
+                            <span>{t('常用经验', 'Go-to rules of thumb')}</span>
                             <input
                               type="text"
                               className="rp-input"
-                              placeholder="平时常用的判断和试水手法"
+                              placeholder={t('平时常用的判断和试水手法', 'How they test assumptions')}
                               value={g.persona.heuristics}
                               onChange={(e) => updateGuestPersona(idx, { heuristics: e.target.value })}
                             />
                           </label>
                           <label>
-                            <span>绝不妥协</span>
+                            <span>{t('绝不妥协', 'Hard red lines')}</span>
                             <input
                               type="text"
                               className="rp-input"
-                              placeholder="碰了就反对的底线"
+                              placeholder={t('碰了就反对的底线', 'Deal-breakers they reject')}
                               value={g.persona.redLines}
                               onChange={(e) => updateGuestPersona(idx, { redLines: e.target.value })}
                             />
                           </label>
                           <label>
-                            <span>说话风格</span>
+                            <span>{t('说话风格', 'Speaking style')}</span>
                             <input
                               type="text"
                               className="rp-input"
-                              placeholder="沟通口吻与偏好"
+                              placeholder={t('沟通口吻与偏好', 'Tone and style')}
                               value={g.persona.tone}
                               onChange={(e) => updateGuestPersona(idx, { tone: e.target.value })}
                             />
                           </label>
                           <label>
-                            <span>容易忽略</span>
+                            <span>{t('容易忽略', 'Blind spots')}</span>
                             <input
                               type="text"
                               className="rp-input"
-                              placeholder="可能带有的盲区视角"
+                              placeholder={t('可能带有的盲区视角', 'What they tend to overlook')}
                               value={g.persona.blindSpots}
                               onChange={(e) => updateGuestPersona(idx, { blindSpots: e.target.value })}
                             />
                           </label>
                         </div>
                         <div className={`meta num rp-char-count${over ? ' neg' : ''}`}>
-                          人设总长 {totalLen} / {MAX_PERSONA_TOTAL_LEN}
+                          {totalLen} / {MAX_PERSONA_TOTAL_LEN}
                         </div>
                       </>
                     )}
@@ -778,9 +524,9 @@ export function SeatsConfigPanel({
       {error && <div className="rp-error">{error}</div>}
 
       <div className="rp-config-foot">
-        <span className="meta">{dirty ? '有未保存更改' : '已与当前会话同步'}</span>
+        <span className="meta">{dirty ? t('有未保存更改', 'Unsaved changes') : t('已与当前会话同步', 'Synced')}</span>
         <button type="button" className="btn primary" disabled={saving || !dirty} onClick={() => void handleSave()}>
-          {saving ? '保存中…' : '保存班子配置'}
+          {saving ? t('保存中…', 'Saving...') : t('保存班子配置', 'Save team')}
         </button>
       </div>
     </div>

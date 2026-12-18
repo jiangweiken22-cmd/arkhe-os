@@ -34,6 +34,8 @@
     "src/exportMarkdown.ts",
     "src/shellCopy.ts",
     "src/format.ts",
+    "src/i18n.ts",
+    "src/redactedShare.ts",
     "src/mixedMention.ts",
     "src/m33.test.ts"
   ]

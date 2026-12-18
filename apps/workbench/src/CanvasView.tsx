@@ -8,6 +8,7 @@ import {
   type BmcNineGridDiagnosis,
 } from './bmcCanvas';
 import { CloseIcon } from './icons';
+import { useAppPrefs } from './i18n';
 
 export interface CanvasViewProps {
   bmc: BmcNineGridDiagnosis;
@@ -17,14 +18,22 @@ export interface CanvasViewProps {
   onExcerpt?(label: string, text: string): void;
 }
 
-const STATUS_META: Record<CanvasCellStatus, { dot: string; label: string; cls: string }> = {
+const STATUS_META_ZH: Record<CanvasCellStatus, { dot: string; label: string; cls: string }> = {
   green: { dot: '🟢', label: BMC_CELL_STATUS_LABELS.green, cls: 'st-green' },
   yellow: { dot: '🟡', label: BMC_CELL_STATUS_LABELS.yellow, cls: 'st-yellow' },
   red: { dot: '🔴', label: BMC_CELL_STATUS_LABELS.red, cls: 'st-red' },
   blindspot: { dot: '⚪', label: BMC_CELL_STATUS_LABELS.blindspot, cls: 'st-blind' },
 };
 
+const STATUS_META_EN: Record<CanvasCellStatus, { dot: string; label: string; cls: string }> = {
+  green: { dot: '🟢', label: 'Solid', cls: 'st-green' },
+  yellow: { dot: '🟡', label: 'Needs proof', cls: 'st-yellow' },
+  red: { dot: '🔴', label: 'Risky', cls: 'st-red' },
+  blindspot: { dot: '⚪', label: 'Blind spot', cls: 'st-blind' },
+};
+
 export function CanvasView({ bmc, onOpenSeat, onFork, onSupplement, onExcerpt }: CanvasViewProps) {
+  const { t } = useAppPrefs();
   const [modalOpen, setModalOpen] = useState(false);
   const [activeConflictId, setActiveConflictId] = useState<string | null>(null);
 
@@ -36,10 +45,12 @@ export function CanvasView({ bmc, onOpenSeat, onFork, onSupplement, onExcerpt }:
   const renderConflictBanner = () => {
     if (bmc.conflicts.length === 0) return null;
     return (
-      <div className="canvas-conflicts-card" role="region" aria-label="两格打架提醒">
+      <div className="canvas-conflicts-card" role="region" aria-label={t('两格打架提醒', 'Conflicting boxes')}>
         <div className="canvas-conflicts-head">
-          <span className="canvas-conflicts-title">⚡ 两格前后矛盾（{bmc.conflicts.length} 处）</span>
-          <span className="meta">点击告警高亮对应两格</span>
+          <span className="canvas-conflicts-title">
+            {t(`⚡ 两格前后矛盾（${bmc.conflicts.length} 处）`, `⚡ ${bmc.conflicts.length} box conflicts`)}
+          </span>
+          <span className="meta">{t('点击告警高亮对应两格', 'Click to highlight both boxes')}</span>
         </div>
         <div className="canvas-conflicts">
           {bmc.conflicts.map((conflict) => {
@@ -85,13 +96,16 @@ export function CanvasView({ bmc, onOpenSeat, onFork, onSupplement, onExcerpt }:
     <div className="rp-canvas" data-canvas-template="fusion_bmc_9">
       <div className="canvas-head">
         <div>
-          <div className="h">{bmc.title}</div>
+          <div className="h">{t(bmc.title, '9-Box Business Check')}</div>
           <div className="meta num">
-            已覆盖 {bmc.coveredCount}/9 格 · {bmc.blindSpotCount} 处思考盲区 · {bmc.conflicts.length} 处跨格冲突
+            {t(
+              `已覆盖 ${bmc.coveredCount}/9 格 · ${bmc.blindSpotCount} 处思考盲区 · ${bmc.conflicts.length} 处跨格冲突`,
+              `Covered ${bmc.coveredCount}/9 · ${bmc.blindSpotCount} blind spots · ${bmc.conflicts.length} conflicts`,
+            )}
           </div>
         </div>
         <button type="button" className="btn ghost rp-btn-sm" onClick={() => setModalOpen(true)}>
-          九宫格全幅总览
+          {t('九宫格全幅总览', 'Full 9-box view')}
         </button>
       </div>
 
@@ -100,15 +114,15 @@ export function CanvasView({ bmc, onOpenSeat, onFork, onSupplement, onExcerpt }:
 
       {modalOpen && (
         <div className="overlay" onClick={() => setModalOpen(false)}>
-          <div className="dialog canvas-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label={bmc.title}>
+          <div className="dialog canvas-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label={t(bmc.title, '9-Box Business Check')}>
             <div className="dialog-head">
               <div>
-                <span className="t">{bmc.title}</span>
+                <span className="t">{t(bmc.title, '9-Box Business Check')}</span>
                 <span className="meta num" style={{ marginLeft: 10 }}>
-                  9 格融合体检 · 零重复归槽
+                  {t('9 格融合体检 · 零重复归槽', '9-box full overview')}
                 </span>
               </div>
-              <button type="button" className="icon-btn" aria-label="关闭全幅画布" onClick={() => setModalOpen(false)}>
+              <button type="button" className="icon-btn" aria-label={t('关闭全幅画布', 'Close full grid')} onClick={() => setModalOpen(false)}>
                 <CloseIcon />
               </button>
             </div>
@@ -134,6 +148,7 @@ function ConflictAlertRow({
   onFork?(premise: ForkPremise): void;
   onSupplement?(promptText: string): void;
 }) {
+  const { t } = useAppPrefs();
   return (
     <div
       className={`canvas-conflict-bar${conflict.severity === 'high' ? ' sev-high' : ''}${selected ? ' active' : ''}`}
@@ -143,7 +158,7 @@ function ConflictAlertRow({
         <span className="canvas-conflict-pair">
           <b>⚡ {conflict.headline}</b>
           <span className={`canvas-sev-tag ${conflict.severity}`}>
-            {conflict.severity === 'high' ? '明显前后矛盾' : '两头有点打架'}
+            {conflict.severity === 'high' ? t('明显前后矛盾', 'Major conflict') : t('两头有点打架', 'Tension')}
           </span>
         </span>
         <span className="canvas-conflict-summary">{conflict.summary}</span>
@@ -160,7 +175,7 @@ function ConflictAlertRow({
               })
             }
           >
-            换个假设重推
+            {t('换个设想试试', 'Try a new angle')}
           </button>
         )}
         {onSupplement && (
@@ -169,7 +184,7 @@ function ConflictAlertRow({
             className="canvas-act-btn"
             onClick={() => onSupplement(conflict.supplementPrompt)}
           >
-            补充这一点
+            {t('补充这一点', 'Fill this gap')}
           </button>
         )}
       </div>
@@ -194,7 +209,8 @@ function BmcCellCard({
   onSupplement?(promptText: string): void;
   onExcerpt?(label: string, text: string): void;
 }) {
-  const st = STATUS_META[cell.status];
+  const { isEn, t } = useAppPrefs();
+  const st = (isEn ? STATUS_META_EN : STATUS_META_ZH)[cell.status];
   const isBlindspot = cell.status === 'blindspot';
 
   return (
@@ -210,8 +226,8 @@ function BmcCellCard({
         </div>
         <div className="canvas-cell-tags">
           {hasConflict && (
-            <span className="canvas-conflict-edge-tag" title="这格跟别的格子前后对不上">
-              ⚡ 跨格冲突
+            <span className="canvas-conflict-edge-tag" title={t('这格跟别的格子前后对不上', 'Conflicts with another box')}>
+              {t('⚡ 跨格冲突', '⚡ Conflict')}
             </span>
           )}
           <span className={`canvas-status-tag ${st.cls}`}>{st.label}</span>
@@ -225,7 +241,10 @@ function BmcCellCard({
 
       {isBlindspot ? (
         <div className="canvas-blindspot-box">
-          <p className="canvas-blindspot-q">追问启发：{cell.blindspotPrompt}</p>
+          <p className="canvas-blindspot-q">
+            {t('追问启发：', 'Question to answer: ')}
+            {cell.blindspotPrompt}
+          </p>
           {cell.points.length > 0 && (
             <ul className="canvas-cell-pts">
               {cell.points.map((pt, i) => (
@@ -245,7 +264,7 @@ function BmcCellCard({
       <div className="canvas-cell-actions">
         {cell.utteranceIds[0] && onOpenSeat && (
           <button type="button" className="rp-link-btn" onClick={() => onOpenSeat(cell.utteranceIds[0])}>
-            看原话
+            {t('看原话', 'See quote')}
           </button>
         )}
         {onFork && (
@@ -259,7 +278,7 @@ function BmcCellCard({
               })
             }
           >
-            换个假设重推
+            {t('换个设想试试', 'Try a new angle')}
           </button>
         )}
         {onSupplement && (isBlindspot || hasConflict) && (
@@ -268,12 +287,16 @@ function BmcCellCard({
             className="rp-link-btn accent-link"
             onClick={() => onSupplement(cell.supplementPrompt)}
           >
-            补充这一点
+            {t('补充这一点', 'Fill this gap')}
           </button>
         )}
         {onExcerpt && !isBlindspot && cell.points[0] && (
-          <button type="button" className="rp-link-btn" onClick={() => onExcerpt(`九宫格·${cell.title}`, cell.points[0])}>
-            摘录
+          <button
+            type="button"
+            className="rp-link-btn"
+            onClick={() => onExcerpt(t(`九宫格·${cell.title}`, `Grid · ${cell.title}`), cell.points[0])}
+          >
+            {t('摘录', 'Clip')}
           </button>
         )}
       </div>

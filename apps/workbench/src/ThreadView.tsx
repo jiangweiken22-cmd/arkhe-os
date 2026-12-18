@@ -7,6 +7,7 @@ import {
   type CoreSeat,
   type ForkPremise,
   type PersonaSample,
+  type RoomChatMessage,
   type RuntimeInfo,
   type SeatId,
   type SeatSpec,
@@ -24,8 +25,8 @@ import type {
   OrcadSessionLink,
   ReferenceCase,
 } from './m18Types';
-import { copy } from './shellCopy';
-import { formatCny } from './format';
+import { getCopy } from './shellCopy';
+import { formatMoney } from './format';
 import { formatModelBadge } from './m19Helpers';
 import { AudienceChip } from './AudienceChip';
 import { BotDispatchAction } from './BotDispatchAction';
@@ -41,11 +42,8 @@ import { RichText } from './RichText';
 import { extractStopLoss } from './stopLoss';
 import { isDuplicateChatMentionNote } from './orcaWorkbench';
 import { plainBlockerReason, plainSuspendReason } from './plainCopy';
+import { useAppPrefs } from './i18n';
 
-/**
- * 对话流：把 ThreadItem 一条条渲染出来。
- * 文件名不能叫 Thread.tsx：和 thread.ts（Neon 的纯函数模块）在大小写不敏感的文件系统上会撞名。
- */
 export interface ThreadViewProps {
   thread: Thread;
   mode?: SessionMode;
@@ -75,10 +73,9 @@ export interface ThreadViewProps {
   onStartRun?(skipGrill?: boolean): void;
   onQuickGuideReply?(text: string): void;
   onFork?(premise: ForkPremise): void;
+  onSelectBranch?(sessionId: string): void;
   onExcerpt?(label: string, text: string): void;
-  /** 责任人被拒时总管的那句解释（服务端 owner 红线原文）；兼容旧调用方，优先取 OwnerAskItem.reason */
   ownerRetryReason: string | null;
-  /** 快照里的清晰度（0–1）；兼容旧调用方，优先取 ReadyItem.clarity */
   clarity: number | null;
   elapsedMs: number;
   selectedUtteranceId: string | null;
@@ -89,6 +86,7 @@ export interface ThreadViewProps {
   onChallenge?(utterance: SeatUtterance<SeatId>, question: string, newEvidence: string): Promise<ChallengeRecord | null>;
   chatReplies?: readonly ChatRoomReplyRecord[];
   chatStreams?: Readonly<Partial<Record<SeatId, string>>>;
+  roomMessages?: readonly RoomChatMessage[];
   onMentionSeat?(seatDisplayName: string): void;
   orcadLink?: OrcadSessionLink | null;
   syncingOrcad?: boolean;
@@ -140,9 +138,9 @@ export function ThreadView({
   onStartRun,
   onQuickGuideReply,
   onFork,
+  onSelectBranch,
   onExcerpt,
   ownerRetryReason,
-  clarity,
   elapsedMs,
   selectedUtteranceId,
   resuming,
@@ -152,6 +150,7 @@ export function ThreadView({
   onChallenge,
   chatReplies = [],
   chatStreams = {},
+  roomMessages = [],
   onMentionSeat,
   orcadLink = null,
   syncingOrcad = false,
@@ -169,6 +168,9 @@ export function ThreadView({
   onRerun,
   onExport,
 }: ThreadViewProps) {
+  const { locale, t } = useAppPrefs();
+  const c = getCopy(locale);
+
   const items = thread.items;
   const ownerAnswered = items.some((it) => it.kind === 'user' && it.role === 'owner');
   const processItem = items.find((it): it is ProcessItem => it.kind === 'process') ?? null;
@@ -241,11 +243,11 @@ export function ThreadView({
                       onClick={() =>
                         setNodeForkDraft({
                           key: item.id,
-                          text: `在第 ${item.turn.turn} 轮换个设想：`,
+                          text: t(`在第 ${item.turn.turn} 轮换个设想：`, `Try a new angle from turn ${item.turn.turn}: `),
                         })
                       }
                     >
-                      ↳ 换个设想试试
+                      {t('↳ 换个设想试试', '↳ Try a new angle')}
                     </button>
                   </div>
                 )}
@@ -254,8 +256,8 @@ export function ThreadView({
                     <input
                       type="text"
                       className="rp-input"
-                      aria-label="新设想内容"
-                      placeholder="写下想试的新设想…"
+                      aria-label={t('新设想内容', 'New branch assumption')}
+                      placeholder={t('写下想试的新设想…', 'Write the new assumption to test…')}
                       value={nodeForkDraft.text}
                       onChange={(e) => setNodeForkDraft((prev) => (prev ? { ...prev, text: e.target.value } : prev))}
                       onKeyDown={(e) => {
@@ -270,10 +272,10 @@ export function ThreadView({
                     />
                     <div className="row">
                       <button type="button" className="btn primary rp-btn-sm" disabled={!nodeForkDraft.text.trim()} onClick={submitThreadFork}>
-                        开平行分支
+                        {t('开平行分支', 'Create branch')}
                       </button>
                       <button type="button" className="btn ghost rp-btn-sm" onClick={() => setNodeForkDraft(null)}>
-                        取消
+                        {t('取消', 'Cancel')}
                       </button>
                     </div>
                   </div>
@@ -285,8 +287,12 @@ export function ThreadView({
             return (
               <div className="msg human-note-msg" key={item.id}>
                 <div className="human-note-pill">
-                  <span className="human-note-tag">中途插话 · {item.note.author}</span>
-                  <span><RichText text={item.note.text} /></span>
+                  <span className="human-note-tag">
+                    {t('中途插话', 'Side note')} · {item.note.author}
+                  </span>
+                  <span>
+                    <RichText text={item.note.text} />
+                  </span>
                   {onFork && (
                     <button
                       type="button"
@@ -294,11 +300,14 @@ export function ThreadView({
                       onClick={() =>
                         setNodeForkDraft({
                           key: item.id,
-                          text: `按刚才的想法换个设想：${item.note.text.slice(0, 80)}`,
+                          text: t(
+                            `按刚才的想法换个设想：${item.note.text.slice(0, 80)}`,
+                            `Try a branch based on: ${item.note.text.slice(0, 80)}`,
+                          ),
                         })
                       }
                     >
-                      ↳ 换个设想试试
+                      {t('↳ 换个设想试试', '↳ Try a new angle')}
                     </button>
                   )}
                 </div>
@@ -307,8 +316,8 @@ export function ThreadView({
                     <input
                       type="text"
                       className="rp-input"
-                      aria-label="新设想内容"
-                      placeholder="写下想试的新设想…"
+                      aria-label={t('新设想内容', 'New branch assumption')}
+                      placeholder={t('写下想试的新设想…', 'Write the new assumption to test…')}
                       value={nodeForkDraft.text}
                       onChange={(e) => setNodeForkDraft((prev) => (prev ? { ...prev, text: e.target.value } : prev))}
                       onKeyDown={(e) => {
@@ -323,10 +332,10 @@ export function ThreadView({
                     />
                     <div className="row">
                       <button type="button" className="btn primary rp-btn-sm" disabled={!nodeForkDraft.text.trim()} onClick={submitThreadFork}>
-                        开平行分支
+                        {t('开平行分支', 'Create branch')}
                       </button>
                       <button type="button" className="btn ghost rp-btn-sm" onClick={() => setNodeForkDraft(null)}>
-                        取消
+                        {t('取消', 'Cancel')}
                       </button>
                     </div>
                   </div>
@@ -334,11 +343,7 @@ export function ThreadView({
               </div>
             );
           case 'grill_q': {
-            const meta = [
-              copy.thread.steward,
-              defaultModelLabel,
-              copy.thread.question(item.index, item.total),
-            ]
+            const meta = [c.thread.steward, defaultModelLabel, c.thread.question(item.index, item.total)]
               .filter(Boolean)
               .join(' · ');
             return (
@@ -355,9 +360,9 @@ export function ThreadView({
             const withOwnerAsk = item.status === 'confirmed' && next?.kind === 'owner_ask' && !next.retry;
             return (
               <div className="msg bot" key={item.id}>
-                <div className="meta">{copy.thread.steward}</div>
+                <div className="meta">{c.thread.steward}</div>
                 {item.status === 'ask' ? (
-                  <p>{copy.thread.stopLossAsk}</p>
+                  <p>{c.thread.stopLossAsk}</p>
                 ) : (
                   <ConfirmChip item={item} onConfirm={onConfirmStopLoss} />
                 )}
@@ -371,7 +376,7 @@ export function ThreadView({
             const retryReason = item.reason ?? ownerRetryReason;
             return (
               <div className="msg bot" key={item.id}>
-                <div className="meta">{copy.thread.steward}</div>
+                <div className="meta">{c.thread.steward}</div>
                 {item.retry && retryReason && (
                   <p>
                     <RichText text={plainBlockerReason(retryReason)} />
@@ -385,8 +390,8 @@ export function ThreadView({
             const manualStart = !hasProcess && !thread.autoRun && Boolean(onStartRun);
             return (
               <div className="msg bot" key={item.id}>
-                <div className="meta">{metaLine(copy.thread.steward)}</div>
-                <p>{copy.thread.ready(item.seatTotal)}</p>
+                <div className="meta">{metaLine(c.thread.steward)}</div>
+                <p>{c.thread.ready(item.seatTotal)}</p>
                 {manualStart && (
                   <div className="row quick">
                     <button
@@ -395,10 +400,12 @@ export function ThreadView({
                       disabled={audienceDraft?.mode === 'draft'}
                       onClick={() => onStartRun?.(false)}
                     >
-                      让顾问团开聊
+                      {t('让顾问团开聊', 'Start advisor discussion')}
                     </button>
                     {audienceDraft?.mode === 'draft' && (
-                      <span className="meta">请先确认或关闭下方目标客户探风草稿</span>
+                      <span className="meta">
+                        {t('请先确认或关闭下方目标客户探风草稿', 'Confirm or turn off the buyer simulation draft below first')}
+                      </span>
                     )}
                   </div>
                 )}
@@ -408,7 +415,7 @@ export function ThreadView({
           case 'blocked':
             return (
               <div className="msg bot" key={item.id}>
-                <div className="meta">{copy.thread.steward}</div>
+                <div className="meta">{c.thread.steward}</div>
                 <ul>
                   {item.reasons.map((reason, k) => (
                     <li key={k}>
@@ -418,11 +425,11 @@ export function ThreadView({
                 </ul>
                 <div className="row quick">
                   <button className="btn primary" onClick={onRestart}>
-                    {copy.thread.restart}
+                    {c.thread.restart}
                   </button>
                   {onStartRun && (
                     <button type="button" className="btn ghost" onClick={() => onStartRun(true)}>
-                      跳过剩余校验，直接开辩
+                      {t('跳过剩余校验，直接开辩', 'Skip checks & start now')}
                     </button>
                   )}
                 </div>
@@ -432,10 +439,10 @@ export function ThreadView({
             return (
               <div key={item.id}>
                 <div className="suspend">
-                  <span className="grow">{copy.suspend.text}</span>
+                  <span className="grow">{c.suspend.text}</span>
                   <button className="btn primary" onClick={onResume} disabled={resuming}>
                     {resuming && <span className="spin" />}
-                    {resuming ? copy.suspend.resuming : copy.suspend.resume}
+                    {resuming ? c.suspend.resuming : c.suspend.resume}
                   </button>
                 </div>
                 {item.reason && (
@@ -462,6 +469,7 @@ export function ThreadView({
                   isOfflineReplay={isOfflineReplay}
                   chatReplies={chatReplies}
                   chatStreams={chatStreams}
+                  roomMessages={roomMessages}
                   selectedUtteranceId={selectedUtteranceId}
                   onMentionSeat={(name) => onMentionSeat?.(name)}
                   onOpenSeat={onOpenSeat}
@@ -476,6 +484,7 @@ export function ThreadView({
               <Fragment key={item.id}>
                 <VerdictCard
                   item={item}
+                  idea={snapshot?.idea ?? ''}
                   process={processItem}
                   audience={thread.audience}
                   seats={seats}
@@ -495,78 +504,31 @@ export function ThreadView({
                   orcadLink={orcadLink}
                   syncingOrcad={syncingOrcad}
                   onSyncOrcad={onSyncOrcad}
-                />
-                <div className="m34-verdict-bar" role="region" aria-label="方案对比与派活操作">
-                  <div className="m34-verdict-bar-top">
+                  compareOpen={compareOpen}
+                  onToggleCompare={() => setCompareOpen((v) => !v)}
+                  dispatchSlot={
                     <BotDispatchAction
                       sessionId={item.order.sessionId}
                       verdict={item}
                       audience={thread.audience}
                       seats={seats}
                       idea={snapshot?.idea ?? ''}
+                      compact
                     />
-                    <button
-                      type="button"
-                      className={`btn ghost${compareOpen ? ' active' : ''}`}
-                      aria-expanded={compareOpen}
-                      onClick={() => setCompareOpen((v) => !v)}
-                    >
-                      {compareOpen ? '收起多方案并排比一比' : '多方案并排比一比与准头校准'}
-                    </button>
-                    {onFork && (
-                      <button
-                        type="button"
-                        className="btn ghost"
-                        onClick={() =>
-                          setNodeForkDraft({
-                            key: item.id,
-                            text: '保留大方向，换一个关键设想再试一版：',
-                          })
-                        }
-                      >
-                        ↳ 换个设想试试
-                      </button>
-                    )}
-                  </div>
-                  {nodeForkDraft?.key === item.id && onFork && (
-                    <div className="m34-fork-box">
-                      <input
-                        type="text"
-                        className="rp-input"
-                        aria-label="新设想内容"
-                        placeholder="写下想改的前提或设想…"
-                        value={nodeForkDraft.text}
-                        onChange={(e) => setNodeForkDraft((prev) => (prev ? { ...prev, text: e.target.value } : prev))}
-                        onKeyDown={(e) => {
-                          if (e.nativeEvent.isComposing) return;
-                          if (e.key === 'Enter' && nodeForkDraft.text.trim()) {
-                            e.preventDefault();
-                            submitThreadFork();
-                          } else if (e.key === 'Escape') {
-                            setNodeForkDraft(null);
-                          }
-                        }}
-                      />
-                      <div className="row">
-                        <button type="button" className="btn primary rp-btn-sm" disabled={!nodeForkDraft.text.trim()} onClick={submitThreadFork}>
-                          开平行分支
-                        </button>
-                        <button type="button" className="btn ghost rp-btn-sm" onClick={() => setNodeForkDraft(null)}>
-                          取消
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                  {compareOpen && (
+                  }
+                />
+                {compareOpen && (
+                  <div className="m34-verdict-compare-wrap">
                     <ComparePanel
                       sessionId={item.order.sessionId}
                       snapshot={snapshot}
                       thread={thread}
                       seats={seats}
                       onFork={onFork}
+                      onSelectBranch={onSelectBranch}
                     />
-                  )}
-                </div>
+                  </div>
+                )}
               </Fragment>
             );
           default:
@@ -574,24 +536,18 @@ export function ThreadView({
         }
       })}
 
-      {/* M3.2 发起人私密心智锦囊：仅服务端按身份下发给发起人，内联不弹窗不抢焦点 */}
       {coachNotes.length > 0 &&
-        coachNotes.map((note) => (
-          <CoachCard
-            key={note.id}
-            note={note}
-            onDismiss={() => onDismissCoach?.()}
-          />
-        ))}
+        coachNotes.map((note) => <CoachCard key={note.id} note={note} onDismiss={() => onDismissCoach?.()} />)}
 
-      {/* 开辩前（如开放引导期）用户发起了 @专家 点名互动时，直接展示群聊互动气泡 */}
-      {!hasProcess && (chatReplies.length > 0 || Object.keys(chatStreams).length > 0) && (
+      {/* Render group stream pre-run whenever there are @advisor replies, streaming replies, OR human colleague messages */}
+      {!hasProcess && (chatReplies.length > 0 || Object.keys(chatStreams).length > 0 || roomMessages.length > 0) && (
         <OrcaGroupStream
           process={null}
           seats={seats}
           isOfflineReplay={isOfflineReplay}
           chatReplies={chatReplies}
           chatStreams={chatStreams}
+          roomMessages={roomMessages}
           selectedUtteranceId={selectedUtteranceId}
           onMentionSeat={(name) => onMentionSeat?.(name)}
           onOpenSeat={onOpenSeat}
@@ -601,27 +557,22 @@ export function ThreadView({
         />
       )}
 
-      {/* 开放式分诊 / 追问流式生成预览卡（实时渲染 guide.delta） */}
       {(waitingFirstGuide || (isOpenInquiry && guideStreamText.length > 0 && !hasProcess)) && (
-        <StreamingGuideCard
-          rawDelta={guideStreamText}
-          modelLabel={defaultModelLabel ?? 'claude-opus-5-5'}
-        />
+        <StreamingGuideCard rawDelta={guideStreamText} modelLabel={defaultModelLabel ?? 'claude-opus-5-5'} />
       )}
 
-      {/* 开跑前极简口语胶囊栏（班子 + 目标客户探风开关，零复杂表单） */}
       {showPreRunCapsules && (
         <div className="msg bot prerun-bar" key="prerun:capsules">
           {onSaveSeats && (
-            <div className="capsule-row" aria-label="顾问班子快捷切换">
-              <span className="capsule-title">顾问班子</span>
+            <div className="capsule-row" aria-label={t('顾问班子快捷切换', 'Advisor lineup')}>
+              <span className="capsule-title">{t('顾问班子', 'Advisors')}</span>
               <button
                 type="button"
                 className={`capsule-btn${currentPreset === 'standard' ? ' on' : ''}`}
                 disabled={savingSeats}
                 onClick={() => applyQuickPreset('standard')}
               >
-                标准 9 人顾问团
+                {t('标准 9 人顾问团', 'Standard 9 advisors')}
               </button>
               {SEAT_PRESETS.map((preset) => (
                 <button
@@ -629,10 +580,10 @@ export function ThreadView({
                   type="button"
                   className={`capsule-btn${currentPreset === preset.id ? ' on' : ''}`}
                   disabled={savingSeats}
-                  title={preset.desc}
+                  title={locale === 'en-US' ? preset.descEn : preset.desc}
                   onClick={() => applyQuickPreset(preset)}
                 >
-                  {preset.shortLabel}
+                  {locale === 'en-US' ? preset.shortLabelEn : preset.shortLabel}
                 </button>
               ))}
               {onOpenSeatsDrawer && (
@@ -642,14 +593,10 @@ export function ThreadView({
                     className="capsule-btn ghost-accent"
                     onClick={() => onOpenSeatsDrawer(true)}
                   >
-                    + 把队友经验变成顾问
+                    {t('+ 把队友经验变成顾问', '+ Add partner twin')}
                   </button>
-                  <button
-                    type="button"
-                    className="rp-link-btn"
-                    onClick={() => onOpenSeatsDrawer(false)}
-                  >
-                    微调关注点 / 自定义顾问
+                  <button type="button" className="rp-link-btn" onClick={() => onOpenSeatsDrawer(false)}>
+                    {t('微调关注点 / 自定义顾问', 'Customize advisors')}
                   </button>
                 </>
               )}
@@ -666,13 +613,15 @@ export function ThreadView({
 }
 
 function OwnerAsk({ onQuick }: { onQuick?: () => void }) {
+  const { locale } = useAppPrefs();
+  const c = getCopy(locale);
   return (
     <>
-      <p className="after-card">{copy.thread.ownerAsk}</p>
+      <p className="after-card">{c.thread.ownerAsk}</p>
       {onQuick && (
         <div className="row quick">
           <button className="btn ghost" onClick={onQuick}>
-            {copy.thread.ownerMe}
+            {c.thread.ownerMe}
           </button>
         </div>
       )}
@@ -680,8 +629,10 @@ function OwnerAsk({ onQuick }: { onQuick?: () => void }) {
   );
 }
 
-/** 止损线确认片（design.md §4.4）。只有“改一下”的编辑态是本地 UI 状态。 */
 function ConfirmChip({ item, onConfirm }: { item: StopLossItem; onConfirm(amount: number): void }) {
+  const { locale, currency } = useAppPrefs();
+  const c = getCopy(locale);
+  const money = (v: number) => formatMoney(v, currency, locale);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(item.amount !== null ? String(item.amount) : '');
   const [bad, setBad] = useState(false);
@@ -697,15 +648,15 @@ function ConfirmChip({ item, onConfirm }: { item: StopLossItem; onConfirm(amount
     onConfirm(guess.amount);
   };
 
-  const quote = item.source ? <div className="quote">{copy.thread.confirmQuote(item.source)}</div> : null;
+  const quote = item.source ? <div className="quote">{c.thread.confirmQuote(item.source)}</div> : null;
 
   if (item.status === 'confirmed') {
     return (
       <div className="card confirm">
-        <div className="lead">{copy.thread.confirmLead}</div>
+        <div className="lead">{c.thread.confirmLead}</div>
         <div className="big num">
-          {formatCny(amount)}
-          <span className="ok">{copy.thread.confirmed}</span>
+          {money(amount)}
+          <span className="ok">{c.thread.confirmed}</span>
         </div>
         {quote}
       </div>
@@ -715,13 +666,13 @@ function ConfirmChip({ item, onConfirm }: { item: StopLossItem; onConfirm(amount
   if (editing) {
     return (
       <div className="card confirm">
-        <div className="lead">{copy.thread.confirmLead}</div>
+        <div className="lead">{c.thread.confirmLead}</div>
         <div className="row">
           <input
             type="text"
             autoFocus
             value={draft}
-            aria-label={copy.thread.confirmInputLabel}
+            aria-label={c.thread.confirmInputLabel}
             onChange={(e) => {
               setDraft(e.target.value);
               setBad(false);
@@ -737,25 +688,25 @@ function ConfirmChip({ item, onConfirm }: { item: StopLossItem; onConfirm(amount
             }}
           />
           <button className="btn primary" onClick={submit}>
-            {copy.thread.confirmYes}
+            {c.thread.confirmYes}
           </button>
           <button className="btn ghost" onClick={() => setEditing(false)}>
-            {copy.thread.confirmCancel}
+            {c.thread.confirmCancel}
           </button>
         </div>
-        {bad && <div className="quote">{copy.thread.notANumber}</div>}
+        {bad && <div className="quote">{c.thread.notANumber}</div>}
       </div>
     );
   }
 
   return (
     <div className="card confirm">
-      <div className="lead">{copy.thread.confirmLead}</div>
-      <div className="big num">{formatCny(amount)}</div>
+      <div className="lead">{c.thread.confirmLead}</div>
+      <div className="big num">{money(amount)}</div>
       {quote}
       <div className="row">
         <button className="btn primary" onClick={() => onConfirm(amount)}>
-          {copy.thread.confirmYes}
+          {c.thread.confirmYes}
         </button>
         <button
           className="btn ghost"
@@ -765,7 +716,7 @@ function ConfirmChip({ item, onConfirm }: { item: StopLossItem; onConfirm(amount
             setEditing(true);
           }}
         >
-          {copy.thread.confirmEdit}
+          {c.thread.confirmEdit}
         </button>
       </div>
     </div>

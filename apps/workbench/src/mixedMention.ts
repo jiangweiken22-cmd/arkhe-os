@@ -2,6 +2,7 @@
  * M3.3 多真人 + AI 顾问 + 合伙人分身 `@` 混编前端候选项与解析器。
  * 独立模块，完全兼容既有 orcaWorkbench.ts，零冲突扩展真人参与者点名。
  */
+import type { UiLocale } from '@arkhe/i18n-locales';
 import {
   isGuestSeat,
   type ModelChannelBinding,
@@ -27,26 +28,28 @@ export function buildMixedMentionCandidates(
   seats?: readonly SeatSpec[],
   bindings?: readonly ModelChannelBinding[],
   participants?: readonly RoomParticipant[],
+  locale: UiLocale = 'zh-CN',
 ): MixedMentionCandidate[] {
-  const baseAi = buildMentionCandidates(seats, bindings);
+  const isEn = locale === 'en-US';
+  const baseAi = buildMentionCandidates(seats, bindings, locale);
   const out: MixedMentionCandidate[] = [];
 
   const humanList = (participants ?? []).filter((p) => p.online !== false);
   if (humanList.length > 0) {
     out.push({
       id: 'all',
-      label: '所有人',
-      aliases: ['所有人', '全体成员', 'everyone'],
-      badge: '真人和顾问一起回应',
+      label: isEn ? 'Everyone' : '所有人',
+      aliases: ['所有人', '全体成员', 'everyone', 'all'],
+      badge: isEn ? 'Teammates & advisors' : '真人和顾问一起回应',
       isAll: true,
       kind: 'group',
     });
     for (const p of humanList) {
       const roleNote = p.role === 'host'
-        ? '真人 · 房主'
+        ? (isEn ? 'Human · Host' : '真人 · 房主')
         : p.permission === 'speak'
-          ? `真人${p.roleTitle ? ` · ${p.roleTitle}` : ''}`
-          : '真人 · 旁听';
+          ? (isEn ? `Human${p.roleTitle ? ` · ${p.roleTitle}` : ''}` : `真人${p.roleTitle ? ` · ${p.roleTitle}` : ''}`)
+          : (isEn ? 'Human · Viewer' : '真人 · 旁听');
       out.push({
         id: `human:${p.id}` as SeatId,
         label: p.displayName,
@@ -60,7 +63,12 @@ export function buildMixedMentionCandidates(
 
   for (const item of baseAi) {
     if (item.isAll) {
-      out.push({ ...item, label: '全体顾问', badge: '召集多位顾问回应', kind: 'group' });
+      out.push({
+        ...item,
+        label: isEn ? 'All Advisors' : '全体顾问',
+        badge: isEn ? 'Ask multiple advisors' : '召集多位顾问回应',
+        kind: 'group',
+      });
       continue;
     }
     const isTwin = isGuestSeat(item.id);

@@ -1,10 +1,11 @@
 import { Fragment } from 'react';
-import type { ForkPremise, SeatId, SeatSpec, Stance } from '@arkhe/shared-contracts';
+import type { ForkPremise, RoomChatMessage, SeatId, SeatSpec, Stance } from '@arkhe/shared-contracts';
 import type { ChatRoomReplyRecord } from './m18Types';
 import type { ProcessItem, SeatEntry } from './thread';
 import { assembleOrcaGroupStream, seatAvatarMeta } from './orcaWorkbench';
-import { formatSecondsShort } from './format';
+import { formatClockTime, formatSecondsShort } from './format';
 import { formatModelBadge } from './m19Helpers';
+import { useAppPrefs } from './i18n';
 import { seatName } from './shellCopy';
 import { RichText } from './RichText';
 
@@ -14,6 +15,7 @@ export interface OrcaGroupStreamProps {
   isOfflineReplay?: boolean;
   chatReplies?: readonly ChatRoomReplyRecord[];
   chatStreams?: Readonly<Partial<Record<SeatId, string>>>;
+  roomMessages?: readonly RoomChatMessage[];
   selectedUtteranceId?: string | null;
   onMentionSeat(seatDisplayName: string): void;
   onOpenSeat(utteranceId: string): void;
@@ -22,29 +24,13 @@ export interface OrcaGroupStreamProps {
   onExcerpt?(label: string, text: string): void;
 }
 
-const GROUP_STANCE_LABELS: Record<Stance, string> = {
-  support: '支持',
-  conditional: '有条件推进',
-  oppose: '反对',
-};
-
-function stanceBadge(stance: Stance, veto?: boolean) {
-  if (veto) return <span className="stance s-veto">一票叫停</span>;
-  return <span className={`stance s-${stance}`}>{GROUP_STANCE_LABELS[stance]}</span>;
-}
-
-function modelAndChannelLabel(model: string, channel: string, isOfflineReplay?: boolean): string {
-  const base = formatModelBadge(model, { isOfflineReplay });
-  if (isOfflineReplay || !channel || channel === 'cassette' || channel === 'local') return base;
-  return `${base} · ${channel}`;
-}
-
 export function OrcaGroupStream({
   process,
   seats = [],
   isOfflineReplay = false,
   chatReplies = [],
   chatStreams = {},
+  roomMessages = [],
   selectedUtteranceId = null,
   onMentionSeat,
   onOpenSeat,
@@ -52,10 +38,39 @@ export function OrcaGroupStream({
   onFork,
   onExcerpt,
 }: OrcaGroupStreamProps) {
+  const { locale, isEn, t } = useAppPrefs();
   const model = assembleOrcaGroupStream(process, chatReplies);
   const streamingSeats = Object.entries(chatStreams).filter(([, txt]) => typeof txt === 'string') as Array<[SeatId, string]>;
-  const hasContent = model.rounds.length > 0 || model.chatTurns.length > 0 || streamingSeats.length > 0;
+
+  // 过滤掉已作为 AI @点名 turn 展示过的消息，确保纯 @真人 与真人同事聊天气泡清晰可见且不重复
+  const visibleHumanMessages = roomMessages.filter((rm) => {
+    if (rm.mentionedSeats.length === 0) return true;
+    return !chatReplies.some((rep) => rep.userMessage.trim() === rm.text.trim());
+  });
+
+  const hasContent =
+    model.rounds.length > 0
+    || model.chatTurns.length > 0
+    || streamingSeats.length > 0
+    || visibleHumanMessages.length > 0;
   if (!hasContent) return null;
+
+  const groupStanceLabels: Record<Stance, string> = {
+    support: t('支持', 'Support'),
+    conditional: t('有条件推进', 'Conditional'),
+    oppose: t('反对', 'Against'),
+  };
+
+  const stanceBadge = (stance: Stance, veto?: boolean) => {
+    if (veto) return <span className="stance s-veto">{t('一票叫停', 'Hold flag')}</span>;
+    return <span className={`stance s-${stance}`}>{groupStanceLabels[stance]}</span>;
+  };
+
+  const modelAndChannelLabel = (modelId: string, channel: string): string => {
+    const base = formatModelBadge(modelId, { isOfflineReplay });
+    if (isOfflineReplay || !channel || channel === 'cassette' || channel === 'local') return base;
+    return `${base}`;
+  };
 
   const presentSeats: SeatId[] =
     model.participantSeats.length > 0
@@ -65,25 +80,27 @@ export function OrcaGroupStream({
   const extraAvatarCount = Math.max(0, presentSeats.length - shownAvatars.length);
 
   const statusText = !process
-    ? '群聊直连 · 随时 @点名'
+    ? t('群聊直连 · 随时 @点名', 'Live room · @mention anytime')
     : process.status === 'done'
-      ? `已完成 ${process.rounds} 轮交锋`
+      ? (isEn ? `Completed ${process.rounds} rounds` : `已完成 ${process.rounds} 轮交锋`)
       : process.status === 'suspended'
-        ? '通道挂起 · 已保留发言'
-        : `第 ${process.rounds} 轮交锋中 · ${process.seatsDone}/${process.seatTotal}`;
+        ? t('通道暂停 · 已保留发言', 'Paused · Replies saved')
+        : (isEn
+            ? `Round ${process.rounds} · ${process.seatsDone}/${process.seatTotal}`
+            : `第 ${process.rounds} 轮交锋中 · ${process.seatsDone}/${process.seatTotal}`);
 
   return (
-    <section className="orca-room-stream" aria-label="专家群聊交锋流">
+    <section className="orca-room-stream" aria-label={t('群聊讨论流', 'Group discussion stream')}>
       <header className="orca-room-header">
         <div className="orca-room-meta">
           <div className="orca-avatar-cluster" aria-hidden="true">
             {shownAvatars.map((seatId) => {
-              const av = seatAvatarMeta(seatId, seats);
+              const av = seatAvatarMeta(seatId, seats, locale);
               return (
                 <span
                   key={seatId}
                   className={`orca-avatar sm tone-${av.tone}`}
-                  title={seatName(seatId, seats)}
+                  title={seatName(seatId, seats, locale)}
                 >
                   {av.initials}
                 </span>
@@ -92,7 +109,7 @@ export function OrcaGroupStream({
             {extraAvatarCount > 0 && <span className="orca-avatar sm tone-more">+{extraAvatarCount}</span>}
           </div>
           <div className="orca-room-title-wrap">
-            <span className="orca-room-title">专家群聊交锋室</span>
+            <span className="orca-room-title">{t('群聊交锋室', 'Live Discussion Room')}</span>
             <span className="orca-room-pill num">{statusText}</span>
           </div>
         </div>
@@ -103,15 +120,15 @@ export function OrcaGroupStream({
               className="orca-tool-btn"
               onClick={() => onOpenSeatsDrawer(true)}
             >
-              + 拉专家进群
+              {t('+ 拉顾问进群', '+ Add advisor')}
             </button>
           )}
           <button
             type="button"
             className="orca-tool-btn accent"
-            onClick={() => onMentionSeat('全体专家')}
+            onClick={() => onMentionSeat(t('全体顾问', 'All Advisors'))}
           >
-            @全体追问
+            {t('@全体追问', '@Ask all')}
           </button>
         </div>
       </header>
@@ -120,7 +137,11 @@ export function OrcaGroupStream({
         {model.rounds.map((section) => (
           <Fragment key={`r:${section.round}`}>
             <div className="orca-round-divider" role="separator">
-              <span>{section.title}</span>
+              <span>
+                {section.round === 1
+                  ? t('第 1 轮 · 各位顾问先各自给看法', 'Round 1 · Independent first takes')
+                  : t('第 2 轮 · 互相挑刺与补充', 'Round 2 · Pushback & counterpoints')}
+              </span>
             </div>
             {section.entries.map((entry) => (
               <SeatMessageCard
@@ -138,10 +159,70 @@ export function OrcaGroupStream({
           </Fragment>
         ))}
 
+        {visibleHumanMessages.length > 0 && (
+          <>
+            <div className="orca-round-divider" role="separator">
+              <span>{t('真人同事实时消息', 'Live teammate messages')}</span>
+            </div>
+            {visibleHumanMessages.map((msg) => {
+              const initial = [...(msg.senderName || '同')][0]?.toUpperCase() || 'T';
+              const roleLabel = msg.senderRole === 'host'
+                ? t('房主', 'Host')
+                : t('同事', 'Teammate');
+              return (
+                <article
+                  key={msg.id}
+                  className={`orca-seat-msg orca-human-msg role-${msg.senderRole}`}
+                  data-room-message={msg.id}
+                >
+                  <div className="orca-avatar tone-human" aria-hidden="true">
+                    {initial}
+                  </div>
+                  <div className="orca-msg-main">
+                    <div className="orca-msg-head">
+                      <b className="orca-msg-name">{msg.senderName}</b>
+                      <span className="orca-human-role-pill">{roleLabel}</span>
+                      {msg.mentionedHumans.length > 0 && (
+                        <span className="orca-human-ping-pill">
+                          @{msg.mentionedHumans.map((h) => h.displayName).join(' @')}
+                        </span>
+                      )}
+                      <span className="orca-msg-ms num">{formatClockTime(msg.createdAt)}</span>
+                    </div>
+                    <div className="orca-msg-body">
+                      <p className="orca-msg-claim">
+                        <RichText text={msg.text} />
+                      </p>
+                    </div>
+                    <div className="orca-msg-actions">
+                      <button
+                        type="button"
+                        className="orca-act-btn orca-act-mention"
+                        onClick={() => onMentionSeat(msg.senderName)}
+                      >
+                        {t(`@${msg.senderName}`, `@${msg.senderName}`)}
+                      </button>
+                      {onExcerpt && (
+                        <button
+                          type="button"
+                          className="orca-act-btn"
+                          onClick={() => onExcerpt(msg.senderName, msg.text)}
+                        >
+                          {t('摘入笔记', 'Save to notes')}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </>
+        )}
+
         {(model.chatTurns.length > 0 || streamingSeats.length > 0) && (
           <>
             <div className="orca-round-divider" role="separator">
-              <span>群内 @点名 实时追问</span>
+              <span>{t('群内 @点名 实时追问', 'Direct @mention follow-ups')}</span>
             </div>
             {model.chatTurns.map((turn) => (
               <div className="orca-chat-turn" key={turn.id}>
@@ -149,11 +230,14 @@ export function OrcaGroupStream({
                   <div className="orca-chat-user-bubble">
                     <span className="orca-chat-user-tag">{turn.author}</span>
                     <span>{turn.userMessage}</span>
+                    <span className="meta num">{formatClockTime(turn.createdAt)}</span>
                   </div>
                 </div>
                 {turn.replies.map((reply) => {
-                  const av = seatAvatarMeta(reply.seatId, seats);
-                  const display = reply.seatName || seatName(reply.seatId, seats);
+                  const av = seatAvatarMeta(reply.seatId, seats, locale);
+                  const display = isEn
+                    ? seatName(reply.seatId, seats, locale)
+                    : (reply.seatName || seatName(reply.seatId, seats, locale));
                   return (
                     <article
                       className="orca-seat-msg orca-chat-reply"
@@ -166,12 +250,14 @@ export function OrcaGroupStream({
                       <div className="orca-msg-main">
                         <div className="orca-msg-head">
                           <b className="orca-msg-name">{display}</b>
-                          <span className="orca-model-pill" title={`${reply.model} · ${reply.channel}`}>
-                            {modelAndChannelLabel(reply.model, reply.channel, isOfflineReplay)}
+                          <span className="orca-model-pill" data-audit-detail="true" title={reply.model}>
+                            {modelAndChannelLabel(reply.model, reply.channel)}
                           </span>
                           {stanceBadge(reply.stance)}
                           {reply.blockedSycophancy && (
-                            <span className="orca-sycophancy-lock">反滑跪证据锁 · 未见新数字实证维持原判</span>
+                            <span className="orca-sycophancy-lock">
+                              {t('未见新数字实证 · 维持原判', 'No new proof · Held firm')}
+                            </span>
                           )}
                         </div>
                         <div className="orca-msg-body">
@@ -189,9 +275,13 @@ export function OrcaGroupStream({
                           )}
                           {reply.flipCondition && (
                             <div className="orca-msg-flip">
-                              <span className="orca-flip-label">改主意条件</span>
+                              <span className="orca-flip-label">{t('改主意条件', 'What flips this')}</span>
                               <span>
-                                如果满足「<RichText text={reply.flipCondition} />」，我就改主意
+                                {isEn ? (
+                                  <>If "<RichText text={reply.flipCondition} />" holds true, I would reconsider</>
+                                ) : (
+                                  <>如果满足「<RichText text={reply.flipCondition} />」，我就改主意</>
+                                )}
                               </span>
                             </div>
                           )}
@@ -202,7 +292,7 @@ export function OrcaGroupStream({
                             className="orca-act-btn orca-act-mention"
                             onClick={() => onMentionSeat(display)}
                           >
-                            @追问TA
+                            {t('@追问TA', '@Ask follow-up')}
                           </button>
                           {reply.flipCondition && onFork && (
                             <button
@@ -212,20 +302,20 @@ export function OrcaGroupStream({
                                 onFork({
                                   kind: 'flip',
                                   fromSeat: reply.seatId,
-                                  text: `假设成立：${reply.flipCondition}`,
+                                  text: isEn ? `Assume: ${reply.flipCondition}` : `假设成立：${reply.flipCondition}`,
                                 })
                               }
                             >
-                              ↳ 按此假设分叉
+                              {t('↳ 换个设想试试', '↳ Test this assumption')}
                             </button>
                           )}
                           {onExcerpt && (
                             <button
                               type="button"
                               className="orca-act-btn"
-                              onClick={() => onExcerpt(`${display}·群聊回应`, reply.claim)}
+                              onClick={() => onExcerpt(`${display}`, reply.claim)}
                             >
-                              摘入笔记
+                              {t('摘入笔记', 'Save to notes')}
                             </button>
                           )}
                         </div>
@@ -237,8 +327,8 @@ export function OrcaGroupStream({
             ))}
 
             {streamingSeats.map(([seatId, text]) => {
-              const av = seatAvatarMeta(seatId, seats);
-              const display = seatName(seatId, seats);
+              const av = seatAvatarMeta(seatId, seats, locale);
+              const display = seatName(seatId, seats, locale);
               return (
                 <article
                   className="orca-seat-msg orca-chat-reply is-streaming"
@@ -251,11 +341,13 @@ export function OrcaGroupStream({
                   <div className="orca-msg-main">
                     <div className="orca-msg-head">
                       <b className="orca-msg-name">{display}</b>
-                      <span className="orca-streaming-pill">正在群内回应点名…</span>
+                      <span className="orca-streaming-pill">
+                        {t('正在回应点名…', 'Replying...')}
+                      </span>
                     </div>
                     <div className="orca-msg-body">
                       <p className="orca-msg-claim live">
-                        {text ? <RichText text={text} /> : '正在结合既有证据与反滑跪规则整理回应…'}
+                        {text ? <RichText text={text} /> : t('正在结合已有事实整理回应…', 'Reviewing facts to reply...')}
                         <span className="orca-cursor" aria-hidden="true" />
                       </p>
                     </div>
@@ -291,10 +383,21 @@ function SeatMessageCard({
   onFork,
   onExcerpt,
 }: SeatMessageCardProps) {
+  const { locale, isEn, t } = useAppPrefs();
   const u = entry.utterance;
-  const name = seatName(entry.seat, seats);
-  const av = seatAvatarMeta(entry.seat, seats);
+  const name = seatName(entry.seat, seats, locale);
+  const av = seatAvatarMeta(entry.seat, seats, locale);
   const isSpeaking = entry.status === 'running' || entry.status === 'rewriting';
+
+  const stanceLabel = (s: Stance, veto?: boolean) => {
+    if (veto) return <span className="stance s-veto">{t('一票叫停', 'Hold flag')}</span>;
+    const map: Record<Stance, string> = {
+      support: t('支持', 'Support'),
+      conditional: t('有条件推进', 'Conditional'),
+      oppose: t('反对', 'Against'),
+    };
+    return <span className={`stance s-${s}`}>{map[s]}</span>;
+  };
 
   return (
     <article
@@ -309,18 +412,20 @@ function SeatMessageCard({
         <div className="orca-msg-head">
           <b className="orca-msg-name">{name}</b>
           {u && (
-            <span className="orca-model-pill" title={`${u.model} · ${u.channel}`}>
-              {modelAndChannelLabel(u.model, u.channel, isOfflineReplay)}
+            <span className="orca-model-pill" data-audit-detail="true" title={u.model}>
+              {formatModelBadge(u.model, { isOfflineReplay })}
             </span>
           )}
           {u ? (
-            stanceBadge(u.stance, Boolean(u.veto))
+            stanceLabel(u.stance, Boolean(u.veto))
           ) : entry.status === 'rewriting' ? (
-            <span className="orca-streaming-pill warn">被要求拿出真数字，正在补…</span>
+            <span className="orca-streaming-pill warn">
+              {t('被要求拿出真数字，正在补…', 'Asked for harder facts — revising...')}
+            </span>
           ) : entry.status === 'waiting' ? (
-            <span className="orca-streaming-pill">通道挂起等待恢复</span>
+            <span className="orca-streaming-pill">{t('通道暂停等待恢复', 'Waiting to resume')}</span>
           ) : (
-            <span className="orca-streaming-pill">正在群内输入判断…</span>
+            <span className="orca-streaming-pill">{t('正在整理判断…', 'Thinking...')}</span>
           )}
           {entry.latencyMs !== null && (
             <span className="orca-msg-ms num">{formatSecondsShort(entry.latencyMs)}</span>
@@ -344,16 +449,26 @@ function SeatMessageCard({
               )}
               {u.flipCondition && (
                 <div className="orca-msg-flip">
-                  <span className="orca-flip-label">改主意条件</span>
+                  <span className="orca-flip-label">{t('改主意条件', 'What flips this')}</span>
                   <span>
-                    如果满足「<RichText text={u.flipCondition} />」，我就改主意
+                    {isEn ? (
+                      <>If "<RichText text={u.flipCondition} />" holds true, I would reconsider</>
+                    ) : (
+                      <>如果满足「<RichText text={u.flipCondition} />」，我就改主意</>
+                    )}
                   </span>
                 </div>
               )}
             </>
           ) : (
             <p className="orca-msg-claim live">
-              {entry.preview ? <RichText text={entry.preview} /> : entry.status === 'rewriting' ? '被要求拿出真数字，正在补…' : '正在群内输入判断…'}
+              {entry.preview ? (
+                <RichText text={entry.preview} />
+              ) : entry.status === 'rewriting' ? (
+                t('被要求拿出真数字，正在补…', 'Asked for harder facts — revising...')
+              ) : (
+                t('正在整理判断…', 'Thinking...')
+              )}
               {isSpeaking && <span className="orca-cursor" aria-hidden="true" />}
             </p>
           )}
@@ -366,7 +481,7 @@ function SeatMessageCard({
               className="orca-act-btn orca-act-mention"
               onClick={() => onMentionSeat(name)}
             >
-              @追问TA
+              {t('@追问TA', '@Ask follow-up')}
             </button>
             {u.flipCondition && onFork && (
               <button
@@ -376,11 +491,11 @@ function SeatMessageCard({
                   onFork({
                     kind: 'flip',
                     fromSeat: u.seat,
-                    text: `假设成立：${u.flipCondition}`,
+                    text: isEn ? `Assume: ${u.flipCondition}` : `假设成立：${u.flipCondition}`,
                   })
                 }
               >
-                ↳ 按此假设分叉
+                {t('↳ 换个设想试试', '↳ Test this assumption')}
               </button>
             )}
             <button
@@ -388,7 +503,7 @@ function SeatMessageCard({
               className="orca-act-btn"
               onClick={() => onOpenSeat(u.id)}
             >
-              依据与反驳
+              {t('依据与反驳', 'Facts & challenge')}
             </button>
             {onExcerpt && (
               <button
@@ -396,7 +511,7 @@ function SeatMessageCard({
                 className="orca-act-btn"
                 onClick={() => onExcerpt(name, u.claim)}
               >
-                摘入笔记
+                {t('摘入笔记', 'Save to notes')}
               </button>
             )}
           </div>

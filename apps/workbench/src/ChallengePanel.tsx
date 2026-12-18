@@ -3,6 +3,7 @@ import type { SeatId, SeatSpec, SeatUtterance } from '@arkhe/shared-contracts';
 import type { ChallengeRecord } from './m18Types';
 import { seatName } from './shellCopy';
 import { RichText } from './RichText';
+import { useAppPrefs } from './i18n';
 
 export interface ChallengePanelProps {
   utterance: SeatUtterance<SeatId>;
@@ -14,11 +15,6 @@ export interface ChallengePanelProps {
   onSubmit(utterance: SeatUtterance<SeatId>, question: string, newEvidence: string): Promise<ChallengeRecord | null>;
 }
 
-/**
- * 「点名追问 / 和顾问当面辩一辩」反滑跪交锋框：
- * - 两行简洁输入：① 你想反驳或追问他什么？ ② 手头有新证据/新数据吗？（选填）
- * - 没有新事实证据时顾问绝不讨好改口，直观呈现「不滑跪」壁垒。
- */
 export function ChallengePanel({
   utterance,
   seats,
@@ -28,11 +24,12 @@ export function ChallengePanel({
   compact = false,
   onSubmit,
 }: ChallengePanelProps) {
+  const { locale, t } = useAppPrefs();
   const [open, setOpen] = useState(defaultOpen);
   const [question, setQuestion] = useState('');
   const [newEvidence, setNewEvidence] = useState('');
 
-  const label = seatName(utterance.seat, seats);
+  const label = seatName(utterance.seat, seats, locale);
 
   const handleSend = async () => {
     if (!question.trim() || busy) return;
@@ -52,25 +49,28 @@ export function ChallengePanel({
           aria-expanded={open}
           onClick={() => setOpen((v) => !v)}
         >
-          {open ? '收起追问' : '追问这位顾问'}
+          {open ? t('收起追问', 'Hide follow-up') : t('追问这位顾问', 'Push back')}
         </button>
         {history.length > 0 && !open && (
-          <span className="meta num">已交锋 {history.length} 次</span>
+          <span className="meta num">{t(`已交锋 ${history.length} 次`, `${history.length} exchanges`)}</span>
         )}
       </div>
 
       {open && (
         <div className="challenge-box">
           <div className="challenge-head">
-            <span>和 {label} 当面辩一辩</span>
-            <span className="meta">没有新证据不会轻易改口</span>
+            <span>{t(`和 ${label} 当面辩一辩`, `Push back on ${label}`)}</span>
+            <span className="meta">{t('没有新证据不会轻易改口', 'Needs new facts to change stance')}</span>
           </div>
           <label className="challenge-field">
-            <span>你想反驳或追问他什么？</span>
+            <span>{t('你想反驳或追问他什么？', 'What do you want to challenge or ask?')}</span>
             <input
               type="text"
               className="rp-input"
-              placeholder={`比如：${label}，我觉得这个风险没有你想得那么大…`}
+              placeholder={t(
+                `比如：${label}，我觉得这个风险没有你想得那么大…`,
+                `e.g. ${label}, I think this risk is smaller than you expect…`,
+              )}
               value={question}
               onChange={(e) => setQuestion(e.target.value)}
               onKeyDown={(e) => {
@@ -83,11 +83,19 @@ export function ChallengePanel({
             />
           </label>
           <label className="challenge-field">
-            <span>手头有新证据/新数据吗？（选填——没有新证据他不会轻易改口）</span>
+            <span>
+              {t(
+                '手头有新证据/新数据吗？（选填——没有新证据他不会轻易改口）',
+                'Any new facts or numbers? (Optional — required to flip stance)',
+              )}
+            </span>
             <input
               type="text"
               className="rp-input"
-              placeholder="比如：已签 3 份意向合同 / 昨天实测 20 人有 6 人付了定金"
+              placeholder={t(
+                '比如：已签 3 份意向合同 / 昨天实测 20 人有 6 人付了定金',
+                'e.g. Signed 3 letters of intent / 6 of 20 paid a deposit yesterday',
+              )}
               value={newEvidence}
               onChange={(e) => setNewEvidence(e.target.value)}
               onKeyDown={(e) => {
@@ -106,10 +114,10 @@ export function ChallengePanel({
               disabled={!question.trim() || busy}
               onClick={() => void handleSend()}
             >
-              {busy ? '顾问核验中…' : '提交追问'}
+              {busy ? t('顾问核验中…', 'Checking…') : t('提交追问', 'Send')}
             </button>
             <button type="button" className="btn ghost rp-btn-sm" onClick={() => setOpen(false)}>
-              取消
+              {t('取消', 'Cancel')}
             </button>
           </div>
         </div>
@@ -120,17 +128,22 @@ export function ChallengePanel({
           {history.map((item) => (
             <div className="challenge-item" key={item.id}>
               <div className="challenge-q">
-                <b>你的追问：</b>
+                <b>{t('你的追问：', 'You asked: ')}</b>
                 {item.question}
-                {item.newEvidence && <div className="meta">补充新证据：{item.newEvidence}</div>}
+                {item.newEvidence && (
+                  <div className="meta">
+                    {t('补充新证据：', 'New facts: ')}
+                    {item.newEvidence}
+                  </div>
+                )}
               </div>
               <div className="challenge-a">
                 <span className={`stance ${item.verdict === 'revised' ? 's-conditional' : 's-oppose'}`}>
                   {item.verdict === 'revised'
-                    ? '有条件调整'
+                    ? t('有条件调整', 'Revised with condition')
                     : item.blockedSycophancy || item.lockedToOriginal
-                      ? '反滑跪锁拦截 · 维持原判断'
-                      : '维持原判断'}
+                      ? t('无新证据 · 维持原判断', 'No new evidence · Stance held')
+                      : t('维持原判断', 'Stance held')}
                 </span>
                 <span>
                   <RichText text={item.reply} />

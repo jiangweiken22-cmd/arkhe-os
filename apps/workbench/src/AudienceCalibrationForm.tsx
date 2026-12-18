@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { AudiencePanelSummary } from '@arkhe/shared-contracts';
+import { useAppPrefs } from './i18n';
 
 export interface AudienceCalibrationFormProps {
   panel: AudiencePanelSummary;
@@ -7,6 +8,7 @@ export interface AudienceCalibrationFormProps {
 }
 
 export function AudienceCalibrationForm({ panel, onCalibrate }: AudienceCalibrationFormProps) {
+  const { t } = useAppPrefs();
   const [open, setOpen] = useState(false);
   const [ratePct, setRatePct] = useState('15');
   const [sampleN, setSampleN] = useState('20');
@@ -26,7 +28,9 @@ export function AudienceCalibrationForm({ panel, onCalibrate }: AudienceCalibrat
         n: Math.round(n),
       });
       if (res) {
-        setDoneMsg(`已按真实小测试结果校准（累计实测 ${res.n} 次）`);
+        setDoneMsg(
+          t(`已按真实小测试结果校准（累计实测 ${res.n} 次）`, `Calibrated with real test (${res.n} tests logged)`),
+        );
         setOpen(false);
       }
     } finally {
@@ -37,14 +41,14 @@ export function AudienceCalibrationForm({ panel, onCalibrate }: AudienceCalibrat
   return (
     <div className="rp-cal-box">
       <button type="button" className="rp-link-btn" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-        {open ? '收起真实数据校准' : '用真实小测试结果校准预测'}
+        {open ? t('收起真实数据校准', 'Hide calibration') : t('用真实小测试结果校准预测', 'Calibrate with real test data')}
       </button>
       {doneMsg && <div className="meta num">{doneMsg}</div>}
       {open && (
         <div className="rp-cal-form">
           <div className="rp-cal-grid">
             <label>
-              <span>实测付费/意向率（%）</span>
+              <span>{t('实测付费/意向率（%）', 'Observed buy/intent rate (%)')}</span>
               <input
                 type="number"
                 className="rp-input num"
@@ -56,7 +60,7 @@ export function AudienceCalibrationForm({ panel, onCalibrate }: AudienceCalibrat
               />
             </label>
             <label>
-              <span>实测接触人数</span>
+              <span>{t('实测接触人数', 'People reached')}</span>
               <input
                 type="number"
                 className="rp-input num"
@@ -68,7 +72,7 @@ export function AudienceCalibrationForm({ panel, onCalibrate }: AudienceCalibrat
             </label>
           </div>
           <button type="button" className="btn primary rp-btn-sm" disabled={busy} onClick={() => void submit()}>
-            {busy ? '更新中…' : '更新校准参考'}
+            {busy ? t('更新中…', 'Updating…') : t('更新校准参考', 'Update calibration')}
           </button>
         </div>
       )}

@@ -1,5 +1,7 @@
-import type { CashflowProjection, InquiryKind } from '@arkhe/shared-contracts';
+import type { CashflowProjection, DataFeedAttachment, InquiryKind } from '@arkhe/shared-contracts';
+import { BILINGUAL_THINKING_TOOLS, type CurrencyCode, type UiLocale } from '@arkhe/i18n-locales';
 import { applyWhatIfCashflow, computeCashflowSummary, type CashflowSummary } from './cashflow.js';
+import { formatMoney } from './format.js';
 
 export type ThinkingToolId =
   | 'ev_tree'
@@ -113,6 +115,21 @@ export const THINKING_TOOLS: readonly ThinkingToolMeta[] = [
   },
 ];
 
+export function getThinkingTools(locale: UiLocale = 'zh-CN'): ThinkingToolMeta[] {
+  if (locale !== 'en-US') return [...THINKING_TOOLS];
+  return THINKING_TOOLS.map((tool) => {
+    const tr = BILINGUAL_THINKING_TOOLS[tool.id];
+    return tr
+      ? {
+          ...tool,
+          title: tr.title['en-US'],
+          subtitle: tr.subtitle['en-US'],
+          methodOrigin: tr.methodOrigin['en-US'],
+        }
+      : tool;
+  });
+}
+
 export interface PartnerContribution {
   id: string;
   name: string;
@@ -130,25 +147,18 @@ export interface FeatureItem {
   devCostCny: number;
 }
 
-export interface NegotiationStep {
-  id: string;
-  userLine: string;
-  counterLine: string;
-  riskHint: string;
-}
-
 export interface SingleLedgerState {
-  /** 单客价格（元） */
+  /** 单客价格 */
   unitPriceCny: number;
-  /** 单客直接成本（元） */
+  /** 单客直接成本 */
   unitCostCny: number;
   /** 月成交单数 */
   monthlyVolume: number;
-  /** 每月固定开销（房租/工资/服务器，元） */
+  /** 每月固定开销（房租/工资/服务器） */
   monthlyFixedCostCny: number;
-  /** 启动一次性投入（元） */
+  /** 启动一次性投入 */
   initialInvestCny: number;
-  /** 最多亏多少停手（元） */
+  /** 最多亏多少停手 */
   stopLossCny: number;
   /** 客户多久回款（天） */
   receivableDays: number;
@@ -162,7 +172,7 @@ export interface SingleLedgerState {
   revenueDeltaPct: number;
   /** 成本波动假设（-30..30） */
   costDeltaPct: number;
-  /** 守好老本行一年能赚多少（元） */
+  /** 守好老本行一年能赚多少 */
   keepCurrentAnnualProfitCny: number;
   /** 过往乐观偏差留出的安全余量（%，如 15 代表自动打 85 折） */
   optimismMarginPct: number;
@@ -176,31 +186,28 @@ export interface SingleLedgerState {
   jumpFlags: { newCustomer: boolean; newProduct: boolean; newRegion: boolean };
   /** 7 步不吵架顺序讨论当前步骤 0..6 */
   sevenStepIndex: number;
-  /** 谈判练手历史（支持退回上一句重来） */
-  negotiationHistory: NegotiationStep[];
+  /** 自动预填来源说明（如上传表格/跨项目准头校准） */
+  prefillNotes?: string[];
 }
 
 export interface ComputedThinkingTools {
-  /** 调整后的 12 个月现金流（与单一账本实时联动） */
   linkedCashflow: CashflowProjection;
   cashflowSummary: CashflowSummary;
-  /** 1. 走哪条路更划算 */
   evTree: {
     adjustedProbPct: number;
     upsideAnnualNetCny: number;
     downsideLossCny: number;
     expectedValueCny: number;
-    decisionKindLabel: '随时能退回的小试水' | '退不回来的大决定';
+    decisionKindLabel: string;
+    isIrreversible: boolean;
     verdictHint: string;
   };
-  /** 2. 一个角度一个角度看 */
   sevenSteps: Array<{
     step: number;
     label: string;
     prompt: string;
     livePoint: string;
   }>;
-  /** 3. 垫钱和回款会不会断流 */
   cashCycle: {
     cycleDays: number;
     workingCapitalGapCny: number;
@@ -208,45 +215,38 @@ export interface ComputedThinkingTools {
     worstCashCny: number;
     warning: string;
   };
-  /** 4. 合伙人怎么分股不伤和气 */
   partnerSplit: Array<{
     id: string;
     name: string;
     weightedPoints: number;
     sharePct: number;
   }>;
-  /** 5. 假设一年后做砸了，会死在哪 */
   preMortemQuadrants: Array<{
     title: string;
     riskLevel: 'high' | 'medium' | 'low';
     reason: string;
   }>;
-  /** 6. 先砍掉哪些没用功能 */
   kanoSummary: {
     mustCount: number;
     cutCount: number;
     savedCostCny: number;
     effectiveInvestCny: number;
   };
-  /** 7. 别人三个月能不能抄走 */
   moatSummary: {
     checkedCount: number;
     verdict: string;
   };
-  /** 8. 步子是不是迈太大了 */
   jumpSummary: {
     changedCount: number;
     riskLabel: string;
     advice: string;
   };
-  /** 11. 对比：如果不做这事 */
   keepCurrentCompare: {
     doNewAnnualCny: number;
     keepOldAnnualCny: number;
     incrementalDiffCny: number;
     worthSwitching: boolean;
   };
-  /** 12. 你过去估得准不准 */
   calibrationNote: {
     rawProbPct: number;
     adjustedProbPct: number;
@@ -265,6 +265,20 @@ export const MOAT_PLAIN_LABELS: readonly [string, string, string, string, string
   '手艺和流程磨了很久，别人照抄也做不出同样效果',
 ];
 
+export const MOAT_PLAIN_LABELS_EN: readonly [string, string, string, string, string, string, string] = [
+  'More users bring in even more users naturally',
+  'Switching away from you is painful for buyers (data, habits, or workflow)',
+  'You hold something rare others cannot buy (license, exclusive supply, or IP)',
+  'Higher volume makes your unit cost cheaper than smaller rivals',
+  'Your reputation lets you charge more without endless price wars',
+  'You focus on a niche big players will not touch because it hurts their old business',
+  'Your craft and process took years to hone and cannot be copied overnight',
+];
+
+export function getMoatPlainLabels(locale: UiLocale = 'zh-CN'): readonly string[] {
+  return locale === 'en-US' ? MOAT_PLAIN_LABELS_EN : MOAT_PLAIN_LABELS;
+}
+
 export const SEVEN_STEP_LABELS = [
   { label: '摆事实', prompt: '先只看已经拿到的数字和真实情况，不带立场' },
   { label: '凭直觉', prompt: '不讲道理，凭第一感觉这件事最让你心里发毛的是哪一点' },
@@ -275,59 +289,235 @@ export const SEVEN_STEP_LABELS = [
   { label: '定下一步', prompt: '只挑一件 48 小时内能自己做完的小验证，立刻动手' },
 ] as const;
 
+export const SEVEN_STEP_LABELS_EN = [
+  { label: 'Facts only', prompt: 'Look strictly at hard numbers and real facts without taking sides' },
+  { label: 'Gut check', prompt: 'Skip the logic for a second — what makes you uneasy about this?' },
+  { label: 'Weakest link', prompt: 'If this stalls in 90 days, which link breaks first?' },
+  { label: 'Real upside', prompt: 'If it works well, where does lasting profit come from?' },
+  { label: 'Lighter move', prompt: 'How could you test this for a fraction of the cost?' },
+  { label: 'Cash reality', prompt: 'Put cash lag, stop-loss, and staying put side by side' },
+  { label: '48h test', prompt: 'Pick one tiny check you can finish yourself in 48 hours' },
+] as const;
+
+export interface ExtractedLedgerPrefill {
+  patch: Partial<SingleLedgerState>;
+  matchedLabels: string[];
+}
+
+/** 从已上传的 PDF / Excel / CSV 附件统计中自动提取价格、成本、单量、固定开销、账期与投入数字。 */
+export function extractLedgerPrefillFromFiles(
+  files?: readonly DataFeedAttachment[],
+  locale: UiLocale = 'zh-CN',
+): ExtractedLedgerPrefill {
+  if (!files || files.length === 0) return { patch: {}, matchedLabels: [] };
+  const patch: Partial<SingleLedgerState> = {};
+  const matchedLabels: string[] = [];
+  const isEn = locale === 'en-US';
+
+  const applyStat = (name: string, avg: number, latest: number | undefined, sum: number) => {
+    const col = name.toLowerCase();
+    const val = Number.isFinite(latest) && (latest ?? 0) > 0 ? latest! : avg;
+    if (!Number.isFinite(val) || val <= 0) return;
+
+    if (patch.unitPriceCny === undefined && /(单价|客单|售价|定价|price|arpu|ticket|unit.?price)/i.test(col)) {
+      patch.unitPriceCny = Math.max(1, Math.round(val));
+      matchedLabels.push(isEn ? `Price from ${name}` : `单价取自「${name}」`);
+    } else if (patch.unitCostCny === undefined && /(单件成本|单位成本|进货价|拿货价|物料成本|unit.?cost|cogs)/i.test(col)) {
+      patch.unitCostCny = Math.max(0, Math.round(val));
+      matchedLabels.push(isEn ? `Unit cost from ${name}` : `单件成本取自「${name}」`);
+    } else if (patch.monthlyVolume === undefined && /(月单量|订单数|销量|成交数|客流|orders|volume|units|qty)/i.test(col)) {
+      patch.monthlyVolume = Math.max(1, Math.round(val));
+      matchedLabels.push(isEn ? `Monthly orders from ${name}` : `月单量取自「${name}」`);
+    } else if (patch.monthlyFixedCostCny === undefined && /(月固定|固定开销|房租|人力成本|工资|月费用|fixed.?cost|rent|payroll|overhead)/i.test(col)) {
+      patch.monthlyFixedCostCny = Math.max(0, Math.round(val));
+      matchedLabels.push(isEn ? `Monthly fixed cost from ${name}` : `月固定开销取自「${name}」`);
+    } else if (patch.initialInvestCny === undefined && /(启动投入|装修|初始投资|开模|预算|startup|invest|setup|capex)/i.test(col)) {
+      patch.initialInvestCny = Math.max(0, Math.round(sum > val * 2 && /明细|项/.test(col) ? sum : val));
+      matchedLabels.push(isEn ? `Upfront spend from ${name}` : `启动投入取自「${name}」`);
+    } else if (patch.receivableDays === undefined && /(回款|应收|账期|receivable|net.?days)/i.test(col)) {
+      patch.receivableDays = Math.max(0, Math.min(180, Math.round(val)));
+      matchedLabels.push(isEn ? `Payout lag from ${name}` : `回款天数取自「${name}」`);
+    } else if (patch.payableDays === undefined && /(应付|供应商账期|payable)/i.test(col)) {
+      patch.payableDays = Math.max(0, Math.min(180, Math.round(val)));
+      matchedLabels.push(isEn ? `Supplier credit from ${name}` : `供应商账期取自「${name}」`);
+    }
+  };
+
+  for (const file of files) {
+    for (const sheet of file.sheets ?? []) {
+      for (const st of sheet.numericStats ?? []) {
+        applyStat(st.column, st.avg, st.latest, st.sum);
+      }
+    }
+    for (const metric of file.extractedMetrics ?? []) {
+      const m = /^([^:：=]+)[:：=]\s*(?:[^\d-]*)(\d[\d,.]*)\s*(万|k|K)?/.exec(metric.trim());
+      if (!m) continue;
+      let num = Number(m[2].replace(/,/g, ''));
+      if (!Number.isFinite(num) || num <= 0) continue;
+      if (m[3] === '万') num *= 10_000;
+      else if (m[3] === 'k' || m[3] === 'K') num *= 1_000;
+      applyStat(m[1].trim(), num, num, num);
+    }
+  }
+
+  return { patch, matchedLabels };
+}
+
+/** 从议题原话提取合理初始价格与启动投入，避免全场景千篇一律套用同一套假模板数字。 */
+function extractHintsFromIdea(idea?: string): Partial<SingleLedgerState> {
+  if (!idea?.trim()) return {};
+  const text = idea.trim();
+  const patch: Partial<SingleLedgerState> = {};
+
+  const priceMatch =
+    /(?:定价|售价|客单价|收费|单价|月卡|包月)\s*[约大概为是]?\s*[¥$€£]?\s*(\d+(?:\.\d+)?)\s*(?:元|块|\/月|\/年|\/次|\/人)?/i.exec(text) ??
+    /[¥$€£]\s*(\d+(?:\.\d+)?)\s*(?:\/mo|\/month|\/yr|\/unit|per)/i.exec(text);
+  if (priceMatch) {
+    const p = Math.round(Number(priceMatch[1]));
+    if (Number.isFinite(p) && p >= 5 && p <= 50_000) {
+      patch.unitPriceCny = p;
+      patch.unitCostCny = Math.round(p * 0.35);
+    }
+  }
+
+  const investMatch =
+    /(?:投|投入|预算|启动资金|启动费|invest|budget)\s*[约大概为是]?\s*[¥$€£]?\s*(\d+(?:\.\d+)?)\s*(万|k|K|元|块)?/i.exec(text);
+  if (investMatch) {
+    let amt = Number(investMatch[1]);
+    const unit = investMatch[2];
+    if (unit === '万') amt *= 10_000;
+    else if (unit === 'k' || unit === 'K') amt *= 1_000;
+    if (Number.isFinite(amt) && amt >= 500) {
+      patch.initialInvestCny = Math.round(amt);
+    }
+  }
+
+  return patch;
+}
+
+function ledgerStorageKey(sessionId: string): string {
+  return `arkhe.m35.ledger.${sessionId}`;
+}
+
+export function loadSessionLedger(sessionId: string): SingleLedgerState | null {
+  try {
+    const raw = (globalThis as { localStorage?: Storage }).localStorage?.getItem(ledgerStorageKey(sessionId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SingleLedgerState>;
+    if (!parsed || typeof parsed.unitPriceCny !== 'number' || !Array.isArray(parsed.partners) || !Array.isArray(parsed.features)) {
+      return null;
+    }
+    return parsed as SingleLedgerState;
+  } catch {
+    return null;
+  }
+}
+
+export function saveSessionLedger(sessionId: string, ledger: SingleLedgerState): void {
+  try {
+    (globalThis as { localStorage?: Storage }).localStorage?.setItem(ledgerStorageKey(sessionId), JSON.stringify(ledger));
+  } catch {
+    /* ignore quota */
+  }
+}
+
 export function createInitialLedgerState(opts: {
+  idea?: string;
   stopLossCny?: number;
   cashflow?: CashflowProjection | null;
   calibrationK?: number | null;
+  calibrationSafetyMarginPct?: number | null;
+  files?: readonly DataFeedAttachment[];
+  locale?: UiLocale;
 } = {}): SingleLedgerState {
-  const stopLoss = opts.stopLossCny && opts.stopLossCny > 0 ? opts.stopLossCny : 80_000;
-  const calK = typeof opts.calibrationK === 'number' && Number.isFinite(opts.calibrationK) ? opts.calibrationK : 0.78;
-  // 按过往校准系数折算安全余量（0%–35%）
-  const optimismMarginPct = Math.max(0, Math.min(35, Math.round((1 - Math.min(1, calK)) * 60)));
+  const locale = opts.locale ?? 'zh-CN';
+  const isEn = locale === 'en-US';
+  const ideaHints = extractHintsFromIdea(opts.idea);
+  const filePrefill = extractLedgerPrefillFromFiles(opts.files, locale);
+
+  const stopLoss =
+    opts.stopLossCny && opts.stopLossCny > 0
+      ? opts.stopLossCny
+      : filePrefill.patch.initialInvestCny ?? ideaHints.initialInvestCny ?? 50_000;
+
+  let optimismMarginPct: number;
+  const prefillNotes: string[] = [...filePrefill.matchedLabels];
+  if (typeof opts.calibrationSafetyMarginPct === 'number' && Number.isFinite(opts.calibrationSafetyMarginPct)) {
+    optimismMarginPct = Math.max(0, Math.min(35, Math.round(opts.calibrationSafetyMarginPct)));
+    if (optimismMarginPct > 0) {
+      prefillNotes.push(
+        isEn
+          ? `Safety cushion auto-set to ${optimismMarginPct}% from past forecasts`
+          : `已按跨项目历史准头自动留出 ${optimismMarginPct}% 安全余量`,
+      );
+    }
+  } else {
+    const calK = typeof opts.calibrationK === 'number' && Number.isFinite(opts.calibrationK) ? opts.calibrationK : 0.85;
+    optimismMarginPct = Math.max(0, Math.min(35, Math.round((1 - Math.min(1, calK)) * 60)));
+  }
+
+  const unitPriceCny = filePrefill.patch.unitPriceCny ?? ideaHints.unitPriceCny ?? 150;
+  const unitCostCny =
+    filePrefill.patch.unitCostCny ??
+    ideaHints.unitCostCny ??
+    Math.round(unitPriceCny * 0.35);
+  const initialInvestCny =
+    filePrefill.patch.initialInvestCny ??
+    ideaHints.initialInvestCny ??
+    Math.round(stopLoss * 0.65);
+
+  const baseFeatures: FeatureItem[] = isEn
+    ? [
+        { id: 'f-1', name: 'Core delivery & payment flow', bucket: 'must_have', devCostCny: Math.round(initialInvestCny * 0.25) },
+        { id: 'f-2', name: 'Basic support & refund path', bucket: 'must_have', devCostCny: Math.round(initialInvestCny * 0.12) },
+        { id: 'f-3', name: 'Repeat-buyer follow-up reminders', bucket: 'delighter', devCostCny: Math.round(initialInvestCny * 0.15) },
+        { id: 'f-4', name: 'Nice-to-have polish & extra bells', bucket: 'cut_now', devCostCny: Math.round(initialInvestCny * 0.3) },
+      ]
+    : [
+        { id: 'f-1', name: '首版核心交付与收款流程', bucket: 'must_have', devCostCny: Math.round(initialInvestCny * 0.25) },
+        { id: 'f-2', name: '基础售后与退改兜底', bucket: 'must_have', devCostCny: Math.round(initialInvestCny * 0.12) },
+        { id: 'f-3', name: '老客回访与复购提醒', bucket: 'delighter', devCostCny: Math.round(initialInvestCny * 0.15) },
+        { id: 'f-4', name: '锦上添花的装饰性功能', bucket: 'cut_now', devCostCny: Math.round(initialInvestCny * 0.3) },
+      ];
 
   return {
-    unitPriceCny: 299,
-    unitCostCny: 110,
-    monthlyVolume: 180,
-    monthlyFixedCostCny: 24_000,
-    initialInvestCny: Math.round(stopLoss * 0.75),
+    unitPriceCny,
+    unitCostCny,
+    monthlyVolume: filePrefill.patch.monthlyVolume ?? 120,
+    monthlyFixedCostCny: filePrefill.patch.monthlyFixedCostCny ?? Math.round(stopLoss * 0.25),
+    initialInvestCny,
     stopLossCny: stopLoss,
-    receivableDays: 30,
-    payableDays: 15,
-    inventoryDays: 15,
+    receivableDays: filePrefill.patch.receivableDays ?? 15,
+    payableDays: filePrefill.patch.payableDays ?? 15,
+    inventoryDays: filePrefill.patch.inventoryDays ?? 10,
     successProbPct: 55,
     revenueDeltaPct: 0,
     costDeltaPct: 0,
     keepCurrentAnnualProfitCny: 120_000,
     optimismMarginPct,
     partners: [
-      { id: 'p-founder', name: '发起人（我）', cashCny: Math.round(stopLoss * 0.6), monthlyHours: 160, hourlyValueCny: 200 },
-      { id: 'p-partner', name: '合伙人', cashCny: Math.round(stopLoss * 0.2), monthlyHours: 120, hourlyValueCny: 200 },
+      { id: 'p-founder', name: isEn ? 'Founder (Me)' : '发起人（我）', cashCny: Math.round(stopLoss * 0.6), monthlyHours: 160, hourlyValueCny: 200 },
+      { id: 'p-partner', name: isEn ? 'Partner' : '合伙人', cashCny: Math.round(stopLoss * 0.2), monthlyHours: 120, hourlyValueCny: 200 },
     ],
-    features: [
-      { id: 'f-1', name: '核心下单与收款', bucket: 'must_have', devCostCny: 12_000 },
-      { id: 'f-2', name: '基础售后与退款入口', bucket: 'must_have', devCostCny: 6_000 },
-      { id: 'f-3', name: '老客复购提醒', bucket: 'delighter', devCostCny: 8_000 },
-      { id: 'f-4', name: '炫酷后台大屏与多级权限', bucket: 'cut_now', devCostCny: 28_000 },
-    ],
+    features: baseFeatures,
     moatFlags: [false, true, false, false, false, true, false],
     jumpFlags: { newCustomer: false, newProduct: true, newRegion: false },
     sevenStepIndex: 0,
-    negotiationHistory: [],
+    ...(prefillNotes.length > 0 ? { prefillNotes } : {}),
   };
 }
 
 /** 根据用户第一句话自动挑出唯一 1 个最合用的小工具（Opus §三.2 渐进披露）。 */
 export function pickPrimaryToolId(idea: string, kind?: InquiryKind | null, hasCashflow = false): ThinkingToolId {
   const s = idea.trim();
-  if (kind === 'equity' || /(分股|股权|合伙|出资|干股|分红)/.test(s)) return 'slicing_pie';
-  if (/(账期|垫钱|回款|压货|现金流|垫资|赊账|货款)/.test(s)) return 'ccc_cash';
-  if (/(谈判|砍价|合同|报价|谈条件|房东|供应商)/.test(s)) return 'negotiation';
-  if (/(抄走|竞争|大厂|护城河|壁垒|对手)/.test(s)) return 'seven_powers';
-  if (/(功能|砍掉|先做哪|MVP|版本|需求太多)/.test(s)) return 'kano';
-  if (/(死穴|做砸|失败|泼冷水|风险|坑)/.test(s)) return 'pre_mortem';
-  if (/(不做了|守着|老本行|辞职|换赛道|机会成本)/.test(s)) return 'base_zero';
-  if (/(出海|跨行|转型|扩张|新市场|同时做)/.test(s)) return 'ansoff';
+  if (kind === 'equity' || /(分股|股权|合伙|出资|干股|分红|equity|split|co-?founder)/i.test(s)) return 'slicing_pie';
+  if (/(账期|垫钱|回款|压货|现金流|垫资|赊账|货款|cash\s*flow|net\s*60|receivable|working capital)/i.test(s)) return 'ccc_cash';
+  if (/(谈判|砍价|合同|报价|谈条件|房东|供应商|negotiat|landlord|contract|supplier)/i.test(s)) return 'negotiation';
+  if (/(抄走|竞争|大厂|护城河|壁垒|对手|copy|competitor|rival)/i.test(s)) return 'seven_powers';
+  if (/(功能|砍掉|先做哪|版本|需求太多|feature|cut|scope|v1)/i.test(s)) return 'kano';
+  if (/(死穴|做砸|失败|泼冷水|风险|坑|fail|risk|wrong|weak spot)/i.test(s)) return 'pre_mortem';
+  if (/(不做了|守着|老本行|辞职|换赛道|机会成本|stay put|quit|keep my)/i.test(s)) return 'base_zero';
+  if (/(出海|跨行|转型|扩张|新市场|同时做|overseas|expand|new market|cross-border)/i.test(s)) return 'ansoff';
   if (hasCashflow) return 'ev_tree';
   return 'ev_tree';
 }
@@ -342,7 +532,6 @@ export function buildLinkedCashflow(ledger: SingleLedgerState, baseCashflow?: Ca
   const lagMonths = Math.min(4, Math.floor(cycleDays / 30));
 
   if (baseCashflow) {
-    // 叠加账本滑块（收入/成本波动 + 账期延后 + 砍功能省下的启动费）
     const scaled = applyWhatIfCashflow(baseCashflow, ledger.revenueDeltaPct, ledger.costDeltaPct);
     const shiftSeries = (arr: readonly number[]) =>
       arr.map((v, i) => {
@@ -392,7 +581,11 @@ export function buildLinkedCashflow(ledger: SingleLedgerState, baseCashflow?: Ca
 export function computeAllThinkingTools(
   ledger: SingleLedgerState,
   baseCashflow?: CashflowProjection | null,
+  locale: UiLocale = 'zh-CN',
+  currency: CurrencyCode = 'CNY',
 ): ComputedThinkingTools {
+  const isEn = locale === 'en-US';
+  const fmt = (n: number) => formatMoney(n, currency, locale);
   const cutSavings = ledger.features
     .filter((f) => f.bucket === 'cut_now')
     .reduce((acc, f) => acc + Math.max(0, f.devCostCny), 0);
@@ -400,21 +593,18 @@ export function computeAllThinkingTools(
   const linkedCashflow = buildLinkedCashflow(ledger, baseCashflow);
   const cashflowSummary = computeCashflowSummary(linkedCashflow);
 
-  // 步子迈太大时，自动额外提示风险并压低保守胜率
   const changedCount =
     (ledger.jumpFlags.newCustomer ? 1 : 0)
     + (ledger.jumpFlags.newProduct ? 1 : 0)
     + (ledger.jumpFlags.newRegion ? 1 : 0);
   const jumpPenaltyPct = changedCount >= 3 ? 12 : changedCount === 2 ? 6 : 0;
 
-  // 12. 过往准头校准：自动按乐观程度留出安全余量
   const adjustedProbPct = Math.max(
     5,
     Math.min(95, Math.round(ledger.successProbPct * (1 - ledger.optimismMarginPct / 100) - jumpPenaltyPct)),
   );
   const p = adjustedProbPct / 100;
 
-  // 1. 走哪条路更划算（期望净收益 + 可退回判定）
   const upsideAnnualNetCny = Math.max(0, Math.round(cashflowSummary.cumOptimistic[11] ?? 0));
   const downsideLossCny = Math.max(
     effectiveInvest,
@@ -422,15 +612,22 @@ export function computeAllThinkingTools(
   );
   const expectedValueCny = Math.round(p * upsideAnnualNetCny - (1 - p) * downsideLossCny);
   const isIrreversible = effectiveInvest >= ledger.stopLossCny * 0.9 || downsideLossCny >= 100_000;
-  const decisionKindLabel = isIrreversible ? '退不回来的大决定' : '随时能退回的小试水';
+  const decisionKindLabel = isIrreversible
+    ? (isEn ? 'Hard-to-undo big bet' : '退不回来的大决定')
+    : (isEn ? 'Easy-to-reverse small test' : '随时能退回的小试水');
   const verdictHint =
     expectedValueCny > ledger.keepCurrentAnnualProfitCny * 0.25
-      ? '平均算下来有正赚头，但先盯住最差情况别跌穿停手线'
+      ? (isEn
+          ? 'The average payoff looks positive — still watch the worst-case drop against your stop-loss.'
+          : '平均算下来有正赚头，但先盯住最差情况别跌穿停手线')
       : expectedValueCny > 0
-        ? '勉强打平略赚，建议先缩成更轻的小试水再放量'
-        : '按当前假设平均算下来不划算，要么提价降本、要么先砍启动投入';
+        ? (isEn
+            ? 'Barely positive — shrink this into a lighter test before scaling up.'
+            : '勉强打平略赚，建议先缩成更轻的小试水再放量')
+        : (isEn
+            ? 'On these numbers it loses money on average — raise price, trim costs, or cut upfront spend first.'
+            : '按当前假设平均算下来不划算，要么提价降本、要么先砍启动投入');
 
-  // 3. 垫钱和回款会不会断流
   const cycleDays = Math.round(ledger.inventoryDays + ledger.receivableDays - ledger.payableDays);
   const dailyOutflow = Math.max(
     0,
@@ -447,18 +644,25 @@ export function computeAllThinkingTools(
   });
   const cashWarning =
     cashflowSummary.pessimisticBreachMonth !== null
-      ? `第 ${cashflowSummary.pessimisticBreachMonth} 个月悲观情况下会跌穿停手线，先压账期或收预付款`
+      ? (isEn
+          ? `Worst case crosses your stop-loss in month ${cashflowSummary.pessimisticBreachMonth} — shorten payout lag or ask for deposits.`
+          : `第 ${cashflowSummary.pessimisticBreachMonth} 个月悲观情况下会跌穿停手线，先压账期或收预付款`)
       : cycleDays > 45
-        ? `垫钱周期长达 ${cycleDays} 天，生意越做大反而越缺现金`
+        ? (isEn
+            ? `Cash sits tied up for ${cycleDays} days — growing faster will drain cash faster.`
+            : `垫钱周期长达 ${cycleDays} 天，生意越做大反而越缺现金`)
         : cycleDays <= 0
-          ? '先收钱后付货，现金压力小，容错高'
-          : `大约要提前垫 ${cycleDays} 天的周转金，记得留够备用金`;
+          ? (isEn
+              ? 'You collect money before paying suppliers — low cash stress.'
+              : '先收钱后付货，现金压力小，容错高')
+          : (isEn
+              ? `Keep roughly ${cycleDays} days of cash buffer ready for timing gaps.`
+              : `大约要提前垫 ${cycleDays} 天的周转金，记得留够备用金`);
 
-  // 4. 合伙人怎么分股不伤和气（真金白银按 2 倍风险折算，出力按 1 倍折算）
   const rawPoints = ledger.partners.map((pt) => {
     const cashPoints = Math.max(0, pt.cashCny) * 2;
     const sweatPoints = Math.max(0, pt.monthlyHours) * Math.max(0, pt.hourlyValueCny) * 6;
-    return { id: pt.id, name: pt.name || '合伙人', weightedPoints: cashPoints + sweatPoints };
+    return { id: pt.id, name: pt.name || (isEn ? 'Partner' : '合伙人'), weightedPoints: cashPoints + sweatPoints };
   });
   const totalPoints = rawPoints.reduce((s, x) => s + x.weightedPoints, 0);
   const partnerSplit = rawPoints.map((x) => ({
@@ -466,41 +670,49 @@ export function computeAllThinkingTools(
     sharePct: totalPoints > 0 ? Math.round((x.weightedPoints / totalPoints) * 1000) / 10 : 0,
   }));
 
-  // 5. 假设一年后做砸了，会死在哪（四类死因与账本实时联动）
   const unitMargin = ledger.unitPriceCny - ledger.unitCostCny;
   const preMortemQuadrants = [
     {
-      title: '客户不买单',
+      title: isEn ? 'Buyers do not pay' : '客户不买单',
       riskLevel: (unitMargin <= 0 || adjustedProbPct < 40 ? 'high' : 'medium') as 'high' | 'medium' | 'low',
       reason:
         unitMargin <= 0
-          ? '单价还没盖住单件成本，卖一单亏一单'
-          : `按留出安全余量后的成算（${adjustedProbPct}%），得先拿 3 笔真定金证明不是自嗨`,
+          ? (isEn ? 'Price does not even cover direct cost — every sale loses money.' : '单价还没盖住单件成本，卖一单亏一单')
+          : (isEn
+              ? `After the safety cushion (${adjustedProbPct}% odds), get 3 paid deposits before building.`
+              : `按留出安全余量后的成算（${adjustedProbPct}%），得先拿 3 笔真定金证明不是自嗨`),
     },
     {
-      title: '现金撑不住',
+      title: isEn ? 'Cash runs out' : '现金撑不住',
       riskLevel: (cashflowSummary.pessimisticBreachMonth !== null || cycleDays > 45 ? 'high' : 'medium') as 'high' | 'medium' | 'low',
       reason: cashWarning,
     },
     {
-      title: '团队或交付掉链子',
+      title: isEn ? 'Team or delivery slips' : '团队或交付掉链子',
       riskLevel: (changedCount >= 2 ? 'high' : 'low') as 'high' | 'medium' | 'low',
       reason:
         changedCount >= 2
-          ? `同时换了 ${changedCount} 样东西，人手和经验大概率跟不上`
-          : '先砍掉非必需功能，把首版做轻做稳',
+          ? (isEn
+              ? `Changing ${changedCount} big things at once will stretch your hands and know-how.`
+              : `同时换了 ${changedCount} 样东西，人手和经验大概率跟不上`)
+          : (isEn
+              ? 'Cut non-essential extras first so version one stays light and reliable.'
+              : '先砍掉非必需功能，把首版做轻做稳'),
     },
     {
-      title: '对手抄走或风向突变',
+      title: isEn ? 'Copied or market shifts' : '对手抄走或风向突变',
       riskLevel: (ledger.moatFlags.filter(Boolean).length <= 1 ? 'high' : 'medium') as 'high' | 'medium' | 'low',
       reason:
         ledger.moatFlags.filter(Boolean).length <= 1
-          ? '目前几乎没有抄不走的底牌，卖火后容易被同行打价格战'
-          : '有一定防抄底牌，重点盯住老客留存',
+          ? (isEn
+              ? 'Almost nothing stops a rival from copying this and starting a price war.'
+              : '目前几乎没有抄不走的底牌，卖火后容易被同行打价格战')
+          : (isEn
+              ? 'You have some staying power — keep a close eye on repeat buyers.'
+              : '有一定防抄底牌，重点盯住老客留存'),
     },
   ];
 
-  // 6. 先砍掉哪些没用功能
   const kanoSummary = {
     mustCount: ledger.features.filter((f) => f.bucket === 'must_have').length,
     cutCount: ledger.features.filter((f) => f.bucket === 'cut_now').length,
@@ -508,29 +720,32 @@ export function computeAllThinkingTools(
     effectiveInvestCny: effectiveInvest,
   };
 
-  // 7. 别人三个月能不能抄走
   const checkedCount = ledger.moatFlags.filter(Boolean).length;
   const moatSummary = {
     checkedCount,
     verdict:
       checkedCount >= 3
-        ? '有实打实的底牌，同行三个月很难直接抄走'
+        ? (isEn ? 'Solid staying power — hard for rivals to clone in 90 days.' : '有实打实的底牌，同行三个月很难直接抄走')
         : checkedCount >= 1
-          ? '有一点门槛，但还不够厚，别靠烧钱铺摊子'
-          : '几乎裸奔，谁有流量都能三个月抄一套一样的，先想清楚靠什么留住客户',
+          ? (isEn ? 'Some edge, but still thin — avoid heavy upfront spending.' : '有一点门槛，但还不够厚，别靠烧钱铺摊子')
+          : (isEn ? 'Wide open to copycats — figure out why buyers will stay before scaling.' : '几乎裸奔，谁有流量都能三个月抄一套一样的，先想清楚靠什么留住客户'),
   };
 
-  // 8. 步子是不是迈太大了
   const jumpSummary = {
     changedCount,
-    riskLabel: changedCount >= 3 ? '三样全换，风险极高' : changedCount === 2 ? '两样一起换，步子偏大' : changedCount === 1 ? '只换一样，步子稳' : '在老地盘深耕，最稳',
+    riskLabel: isEn
+      ? (changedCount >= 3 ? 'All 3 changed — very high risk' : changedCount === 2 ? '2 changed — big leap' : changedCount === 1 ? '1 changed — steady step' : 'Same lane — safest')
+      : (changedCount >= 3 ? '三样全换，风险极高' : changedCount === 2 ? '两样一起换，步子偏大' : changedCount === 1 ? '只换一样，步子稳' : '在老地盘深耕，最稳'),
     advice:
       changedCount >= 2
-        ? '建议先把其中一样固定住（比如先只卖给老客户，或者先只卖现有产品），跑通再扩'
-        : '改动范围可控，可以小步快跑试水',
+        ? (isEn
+            ? 'Lock at least one factor down first (e.g. sell to existing buyers first), then expand.'
+            : '建议先把其中一样固定住（比如先只卖给老客户，或者先只卖现有产品），跑通再扩')
+        : (isEn
+            ? 'Manageable jump — good shape for a small, fast test.'
+            : '改动范围可控，可以小步快跑试水'),
   };
 
-  // 11. 对比：如果不做这事
   const doNewAnnualCny = Math.round(cashflowSummary.baseTotal);
   const keepOldAnnualCny = Math.round(ledger.keepCurrentAnnualProfitCny);
   const incrementalDiffCny = doNewAnnualCny - keepOldAnnualCny;
@@ -541,17 +756,29 @@ export function computeAllThinkingTools(
     worthSwitching: incrementalDiffCny > 0,
   };
 
-  // 2. 一个角度一个角度看（实时引用单一账本数据）
-  const sevenSteps = SEVEN_STEP_LABELS.map((s, idx) => {
-    const livePoints = [
-      `当前单价 ${ledger.unitPriceCny} 元、单件成本 ${ledger.unitCostCny} 元、启动投入 ${effectiveInvest} 元，回款周期 ${cycleDays} 天。`,
-      `这件事目前属于「${decisionKindLabel}」，最坏可能亏到 ${downsideLossCny} 元。`,
-      preMortemQuadrants.find((q) => q.riskLevel === 'high')?.reason ?? cashWarning,
-      `顺利的话一年净进账约 ${upsideAnnualNetCny} 元，比守老本行多出 ${incrementalDiffCny} 元。`,
-      cutSavings > 0 ? `先砍掉 ${kanoSummary.cutCount} 个没用功能已省下 ${cutSavings} 元，还能把账期改收预付款。` : '把非核心功能先砍掉，首版只留收款和核心体验。',
-      `平均算下来期望净回报 ${expectedValueCny} 元，悲观最深回撤 ${Math.abs(Math.min(0, Math.round(cashflowSummary.worstDrawdown)))} 元。`,
-      '48 小时内找 3 个真实买家，拿收款码或预售意向书测一次真掏钱。',
-    ];
+  const stepMeta = isEn ? SEVEN_STEP_LABELS_EN : SEVEN_STEP_LABELS;
+  const sevenSteps = stepMeta.map((s, idx) => {
+    const livePoints = isEn
+      ? [
+          `Price ${fmt(ledger.unitPriceCny)}, unit cost ${fmt(ledger.unitCostCny)}, upfront ${fmt(effectiveInvest)}, cash lag ${cycleDays} days.`,
+          `This looks like a "${decisionKindLabel}" with worst-case loss around ${fmt(downsideLossCny)}.`,
+          preMortemQuadrants.find((q) => q.riskLevel === 'high')?.reason ?? cashWarning,
+          `If things go well, annual net is about ${fmt(upsideAnnualNetCny)} (${incrementalDiffCny >= 0 ? '+' : ''}${fmt(incrementalDiffCny)} vs staying put).`,
+          cutSavings > 0
+            ? `Cutting ${kanoSummary.cutCount} extras already saves ${fmt(cutSavings)}, and asking for deposits trims cash lag.`
+            : 'Trim nice-to-have extras first so version one stays lean.',
+          `Average payoff is ${fmt(expectedValueCny)}, with worst-case drop of ${fmt(Math.abs(Math.min(0, Math.round(cashflowSummary.worstDrawdown))))}.`,
+          'Within 48 hours, ask 3 real buyers for a paid deposit or written pre-order.',
+        ]
+      : [
+          `当前单价 ${fmt(ledger.unitPriceCny)}、单件成本 ${fmt(ledger.unitCostCny)}、启动投入 ${fmt(effectiveInvest)}，回款周期 ${cycleDays} 天。`,
+          `这件事目前属于「${decisionKindLabel}」，最坏可能亏到 ${fmt(downsideLossCny)}。`,
+          preMortemQuadrants.find((q) => q.riskLevel === 'high')?.reason ?? cashWarning,
+          `顺利的话一年净进账约 ${fmt(upsideAnnualNetCny)}，比守老本行差额 ${fmt(incrementalDiffCny)}。`,
+          cutSavings > 0 ? `先砍掉 ${kanoSummary.cutCount} 个没用功能已省下 ${fmt(cutSavings)}，还能把账期改收预付款。` : '把非核心功能先砍掉，首版只留收款和核心体验。',
+          `平均算下来期望净回报 ${fmt(expectedValueCny)}，悲观最深回撤 ${fmt(Math.abs(Math.min(0, Math.round(cashflowSummary.worstDrawdown))))}。`,
+          '48 小时内找 3 个真实买家，拿收款码或预售意向书测一次真掏钱。',
+        ];
     return {
       step: idx + 1,
       label: s.label,
@@ -566,8 +793,12 @@ export function computeAllThinkingTools(
     safetyMarginPct: ledger.optimismMarginPct + jumpPenaltyPct,
     plainHint:
       ledger.optimismMarginPct > 0
-        ? `按你过往估数的偏乐观程度，已自动扣掉 ${ledger.optimismMarginPct}% 的水分`
-        : '目前按你填的原始把握来算，记得 30 天后回来核对一次真实结果',
+        ? (isEn
+            ? `Trimmed ${ledger.optimismMarginPct}% off your optimism based on past forecast checks.`
+            : `按你过往估数的偏乐观程度，已自动扣掉 ${ledger.optimismMarginPct}% 的水分`)
+        : (isEn
+            ? 'Using your raw odds for now — come back in 30 days to log what really happened.'
+            : '目前按你填的原始把握来算，记得 30 天后回来核对一次真实结果'),
   };
 
   return {
@@ -579,6 +810,7 @@ export function computeAllThinkingTools(
       downsideLossCny,
       expectedValueCny,
       decisionKindLabel,
+      isIrreversible,
       verdictHint,
     },
     sevenSteps,
@@ -596,36 +828,5 @@ export function computeAllThinkingTools(
     jumpSummary,
     keepCurrentCompare,
     calibrationNote,
-  };
-}
-
-/** 本地确定性谈判陪练回应（支持一步步退回重练，引用当前账本底线）。 */
-export function simulateNegotiationReply(
-  userLine: string,
-  ledger: SingleLedgerState,
-): { counterLine: string; riskHint: string } {
-  const clean = userLine.trim();
-  if (/(降价|打折|便宜|优惠|少算)/.test(clean)) {
-    const floorPrice = Math.round(ledger.unitCostCny * 1.35);
-    return {
-      counterLine: `行，那你再让 15%，账期拉到 60 天，我今天就能拍板。`,
-      riskHint: `小心被同时压价和拉账期：你的保本底价大约 ${floorPrice} 元，让价就必须换现款或预付。`,
-    };
-  }
-  if (/(预付|定金|全款|现结|先付)/.test(clean)) {
-    return {
-      counterLine: `先付全款风险全在我这边，要不首单先付 30% 定金，验收完 15 天内结清？`,
-      riskHint: `这是好信号：只要把账期锁在 15 天内，你的垫钱压力会直接砍半。`,
-    };
-  }
-  if (/(不做了|算了|换一家|退出|底线)/.test(clean)) {
-    return {
-      counterLine: `别急着走，条件还能谈。你最在意的是单价还是回款时间，咱们挑一样先定下来。`,
-      riskHint: `守住底线有效：记住如果不做这单、守老本行一年还有 ${ledger.keepCurrentAnnualProfitCny} 元，别做亏本买卖。`,
-    };
-  }
-  return {
-    counterLine: `听起来不错，但同类报价普遍比你低两成，你凭什么值这个价？`,
-    riskHint: `对方在试探你的底气：直接亮出你能帮他省下的具体钱或时间，别急着自己先降价。`,
   };
 }

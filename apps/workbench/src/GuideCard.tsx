@@ -6,10 +6,11 @@ import {
   extractStreamingGuidePreview,
   extractUndecidedPremiseLabel,
   formatModelBadge,
+  getZeroPressureExitLabel,
   UndecidedPremisesContext,
-  ZERO_PRESSURE_EXIT_LABEL,
 } from './m19Helpers';
 import { RichText } from './RichText';
+import { useAppPrefs } from './i18n';
 
 export interface GuideCardProps {
   turn: ExtendedGuideTurn;
@@ -25,7 +26,6 @@ export interface GuideCardProps {
   } | null;
   isOfflineReplay?: boolean;
   onQuickReply(text: string): void;
-  /** M3.1 零压力出口独立回调（绝不混入 onQuickReply 普通回答路径） */
   onDeferPremise?(premiseLabel: string, questionText: string): void;
   onStartDebate(): void;
   onGround?(): void;
@@ -47,6 +47,7 @@ export function GuideCard({
   onGround,
   onExcerpt,
 }: GuideCardProps) {
+  const { locale, t } = useAppPrefs();
   const [metaOpen, setMetaOpen] = useState(false);
   const [knowledgeOpen, setKnowledgeOpen] = useState(false);
   const undecidedCtx = useContext(UndecidedPremisesContext);
@@ -64,23 +65,24 @@ export function GuideCard({
   const takeText = turn.preliminaryTake?.trim() || (turn.turn === 1 ? turn.diagnosis?.trim() || '' : '');
   const diagnosisText = turn.diagnosis?.trim() || '';
   const showDiagnosis = Boolean(diagnosisText) && (turn.turn > 1 || !takeText) && diagnosisText !== takeText;
-  const knowledge = (isLatest || turn.turn === 1 || Boolean(turn.groundingBrief || turn.matchedFrameworks?.length || turn.referenceCases?.length))
-    ? deriveSessionKnowledge({
-        idea: idea || turn.restated,
-        turn,
-        localOverride: isLatest ? localKnowledge : null,
-      })
-    : null;
+  const knowledge =
+    isLatest || turn.turn === 1 || Boolean(turn.groundingBrief || turn.matchedFrameworks?.length || turn.referenceCases?.length)
+      ? deriveSessionKnowledge({
+          idea: idea || turn.restated,
+          turn,
+          localOverride: isLatest ? localKnowledge : null,
+        })
+      : null;
 
   return (
     <article className="msg bot guide-card" data-guide-turn={turn.turn} data-kind={turn.kind}>
       <div className="guide-head">
         <div className="guide-head-left">
-          <span className="guide-speaker">总管</span>
+          <span className="guide-speaker">{t('总管', 'Lead')}</span>
           <button
             type="button"
             className="model-tag"
-            title="点击查看本次调用的通道与耗时"
+            title={t('点击查看本次耗时', 'Click to view run timing')}
             onClick={() => setMetaOpen((v) => !v)}
           >
             · {modelLabel}
@@ -88,38 +90,50 @@ export function GuideCard({
           <span className="guide-topic-pill">{turn.topicLabel}</span>
         </div>
         {turn.skipStreak > 0 && (
-          <span className="guide-meta-pill">已跳过 {turn.skipStreak} 题</span>
+          <span className="guide-meta-pill">{t(`已跳过 ${turn.skipStreak} 题`, `Skipped ${turn.skipStreak}`)}</span>
         )}
       </div>
 
       {metaOpen && (
-        <div className="model-meta-popover num">
-          <span>模型：{turn.modelUsed}</span>
-          <span>通道：{turn.channelUsed}</span>
-          <span>模式：{turn.liveModel && !isOfflineReplay ? '实时模型' : '离线回放 / 兜底'}</span>
-          {turn.latencyMs !== undefined && <span>耗时：{formatSeconds(turn.latencyMs)}</span>}
+        <div className="model-meta-popover num" data-audit-detail="true">
+          <span>
+            {t('模型：', 'Model: ')}
+            {turn.modelUsed}
+          </span>
+          <span>
+            {t('通道：', 'Channel: ')}
+            {turn.channelUsed}
+          </span>
+          <span>
+            {t('模式：', 'Mode: ')}
+            {turn.liveModel && !isOfflineReplay ? t('实时模型', 'Live') : t('离线回看', 'Offline')}
+          </span>
+          {turn.latencyMs !== undefined && (
+            <span>
+              {t('耗时：', 'Time: ')}
+              {formatSeconds(turn.latencyMs, locale)}
+            </span>
+          )}
         </div>
       )}
 
-      {/* 1. 一句话复述 */}
       {turn.restated && (
         <p className="guide-restated">
           <RichText text={turn.restated} />
         </p>
       )}
 
-      {/* 2. 首轮初步看法（先给价值再提问） */}
       {takeText && (
         <div className="guide-take">
           <div className="guide-sec-head">
-            <span className="guide-sec-label">初步看法</span>
+            <span className="guide-sec-label">{t('初步看法', 'Initial read')}</span>
             {onExcerpt && (
               <button
                 type="button"
                 className="excerpt-btn"
-                onClick={() => onExcerpt('总管初步看法', takeText)}
+                onClick={() => onExcerpt(t('总管初步看法', 'Lead initial read'), takeText)}
               >
-                摘录进笔记
+                {t('摘录进笔记', 'Clip to notes')}
               </button>
             )}
           </div>
@@ -129,17 +143,15 @@ export function GuideCard({
         </div>
       )}
 
-      {/* 追问轮承接 / 跳过确认说明（避免紧邻重复渲染与初步看法完全相同的文本） */}
       {showDiagnosis && (
         <p className="guide-diagnosis">
           <RichText text={diagnosisText} />
         </p>
       )}
 
-      {/* 3. 2 条容易忽略的思考盲点 */}
       {turn.blindSpots.length > 0 && turn.turn === 1 && (
         <div className="guide-blindspots">
-          <div className="guide-sec-label">你可能没想到的两个盲点</div>
+          <div className="guide-sec-label">{t('你可能没想到的两个盲点', 'Two blind spots worth watching')}</div>
           <ul>
             {turn.blindSpots.map((spot, idx) => (
               <li key={idx}>
@@ -151,9 +163,9 @@ export function GuideCard({
                     <button
                       type="button"
                       className="excerpt-btn"
-                      onClick={() => onExcerpt(`盲点 ${idx + 1}`, spot)}
+                      onClick={() => onExcerpt(t(`盲点 ${idx + 1}`, `Blind spot ${idx + 1}`), spot)}
                     >
-                      摘录
+                      {t('摘录', 'Clip')}
                     </button>
                   )}
                 </div>
@@ -163,9 +175,8 @@ export function GuideCard({
         </div>
       )}
 
-      {/* 3.5 全网补数溯源 + 经管学科框架/正反商业案例卡片 */}
       {knowledge && (knowledge.frameworks.length > 0 || knowledge.cases.length > 0 || knowledge.evidence.length > 0) && (
-        <div className="guide-knowledge-card" role="region" aria-label="参考过的方法和真实案例">
+        <div className="guide-knowledge-card" role="region" aria-label={t('参考过的方法和真实案例', 'Reference methods & real cases')}>
           <div className="guide-k-head">
             <button
               type="button"
@@ -173,12 +184,15 @@ export function GuideCard({
               aria-expanded={knowledgeOpen}
               onClick={() => setKnowledgeOpen((v) => !v)}
             >
-              <span className="guide-sec-label">参考过的方法和真实案例</span>
+              <span className="guide-sec-label">{t('参考过的方法和真实案例', 'Reference methods & real cases')}</span>
               <span className={`ground-badge ${knowledge.hasLiveWeb ? 'live' : 'corpus'}`}>
-                {knowledge.hasLiveWeb ? '实时全网检索' : '经管基准语料库'}
+                {knowledge.hasLiveWeb ? t('实时全网检索', 'Live web search') : t('基准案例库', 'Reference cases')}
               </span>
               <span className="meta num">
-                {knowledge.frameworks.length} 框架 · {knowledge.cases.length} 案例 · {knowledge.evidence.length} 证据
+                {t(
+                  `${knowledge.frameworks.length} 方法 · ${knowledge.cases.length} 案例 · ${knowledge.evidence.length} 证据`,
+                  `${knowledge.frameworks.length} guides · ${knowledge.cases.length} cases · ${knowledge.evidence.length} sources`,
+                )}
               </span>
             </button>
             {isLatest && onGround && (
@@ -192,7 +206,7 @@ export function GuideCard({
                 }}
               >
                 {grounding && <span className="spin" />}
-                {grounding ? '正在补数…' : '全网与案例补数'}
+                {grounding ? t('正在补数…', 'Searching…') : t('全网与案例补数', 'Search live facts')}
               </button>
             )}
           </div>
@@ -203,7 +217,7 @@ export function GuideCard({
 
               {knowledge.frameworks.length > 0 && (
                 <div className="guide-k-group">
-                  <div className="guide-k-sub">匹配经管理论与定量红线</div>
+                  <div className="guide-k-sub">{t('参考方法与红线', 'Reference checks & guardrails')}</div>
                   <div className="guide-fw-list">
                     {knowledge.frameworks.slice(0, 3).map((fw, idx) => (
                       <div className="guide-fw-item" key={fw.id ?? `${fw.name}:${idx}`}>
@@ -212,7 +226,12 @@ export function GuideCard({
                           {fw.domain && <span className="guide-k-tag">{fw.domain}</span>}
                         </div>
                         {fw.summary && <div className="guide-fw-desc">{fw.summary}</div>}
-                        {fw.redline && <div className="guide-fw-redline">定量红线：{fw.redline}</div>}
+                        {fw.redline && (
+                          <div className="guide-fw-redline">
+                            {t('红线：', 'Guardrail: ')}
+                            {fw.redline}
+                          </div>
+                        )}
                       </div>
                     ))}
                   </div>
@@ -221,29 +240,22 @@ export function GuideCard({
 
               {knowledge.cases.length > 0 && (
                 <div className="guide-k-group">
-                  <div className="guide-k-sub">真实商业正反案例警示</div>
+                  <div className="guide-k-sub">{t('真实正反案例警示', 'Real-world examples')}</div>
                   <div className="guide-case-list">
                     {knowledge.cases.slice(0, 3).map((rc, idx) => {
                       const isPos = rc.outcome === 'positive';
                       const isNeg = rc.outcome === 'negative';
-                      const tagLabel = isPos ? '正例' : isNeg ? '反例' : '对照';
+                      const tagLabel = isPos ? t('正例', 'Worked') : isNeg ? t('反例', 'Failed') : t('对照', 'Compare');
                       return (
                         <div className="guide-case-item" key={rc.id ?? `${rc.title}:${idx}`}>
                           <div className="guide-case-top">
-                            <span className={`case-outcome-tag ${isPos ? 'pos' : isNeg ? 'neg' : 'mix'}`}>
-                              {tagLabel}
-                            </span>
+                            <span className={`case-outcome-tag ${isPos ? 'pos' : isNeg ? 'neg' : 'mix'}`}>{tagLabel}</span>
                             <b>{rc.title}</b>
                           </div>
                           <div className="guide-case-lesson">{rc.lesson}</div>
                           {rc.url && (
-                            <a
-                              className="guide-src-link"
-                              href={rc.url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                            >
-                              查看出处 ↗
+                            <a className="guide-src-link" href={rc.url} target="_blank" rel="noopener noreferrer">
+                              {t('查看出处 ↗', 'Source ↗')}
                             </a>
                           )}
                         </div>
@@ -255,23 +267,18 @@ export function GuideCard({
 
               {knowledge.evidence.length > 0 && (
                 <div className="guide-k-group">
-                  <div className="guide-k-sub">外部补数证据胶囊</div>
+                  <div className="guide-k-sub">{t('外部参考资料', 'External references')}</div>
                   <div className="guide-ev-list">
                     {knowledge.evidence.slice(0, 4).map((ev, idx) => {
                       const live = isLiveWebSource(ev.sourceType, ev.url);
                       return (
                         <div className="guide-ev-capsule" key={ev.id ?? `${ev.title}:${idx}`}>
                           <span className={`ground-badge ${live ? 'live' : 'corpus'}`}>
-                            {live ? '实时全网检索' : '经管基准语料库'}
+                            {live ? t('实时全网检索', 'Live web') : t('基准案例库', 'Reference')}
                           </span>
                           <div className="guide-ev-main">
                             {ev.url ? (
-                              <a
-                                className="guide-src-link"
-                                href={ev.url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                              >
+                              <a className="guide-src-link" href={ev.url} target="_blank" rel="noopener noreferrer">
                                 {ev.title} ↗
                               </a>
                             ) : (
@@ -285,9 +292,9 @@ export function GuideCard({
                             <button
                               type="button"
                               className="excerpt-btn"
-                              onClick={() => onExcerpt(`证据·${ev.title}`, ev.snippet || ev.summary || ev.title)}
+                              onClick={() => onExcerpt(t(`证据·${ev.title}`, `Source · ${ev.title}`), ev.snippet || ev.summary || ev.title)}
                             >
-                              摘录
+                              {t('摘录', 'Clip')}
                             </button>
                           )}
                         </div>
@@ -301,30 +308,34 @@ export function GuideCard({
         </div>
       )}
 
-      {/* 4. 决策要素进度轻提示（去掉“第 1/5 问”计数） */}
       {!hasProcess && turn.missing.length > 0 && (
         <div className="guide-missing-line">
-          <span className="guide-missing-label">还差：</span>
-          <span>{turn.missing.join('、')}</span>
+          <span className="guide-missing-label">{t('还差：', 'Still open: ')}</span>
+          <span>{turn.missing.join(locale === 'en-US' ? ', ' : '、')}</span>
         </div>
       )}
 
-      {/* 5. 严格单题追问 + 直挂快捷选项 */}
       {turn.nextQuestion && (
         <div className="guide-question-box">
           <div className="guide-q-title">
-            <span className="guide-q-seat">{turn.nextQuestion.seatLabel}追问</span>
+            <span className="guide-q-seat">
+              {turn.nextQuestion.seatLabel}
+              {t('追问', ' asks')}
+            </span>
             <p className="guide-q-text">
               <RichText text={turn.nextQuestion.question} />
             </p>
           </div>
           {turn.nextQuestion.whyItMatters && (
-            <div className="guide-q-why">为什么关键：{turn.nextQuestion.whyItMatters}</div>
+            <div className="guide-q-why">
+              {t('为什么关键：', 'Why it matters: ')}
+              {turn.nextQuestion.whyItMatters}
+            </div>
           )}
           {isLatest && !hasProcess && (
             <div className="guide-answer-controls">
               {turn.nextQuestion.quickOptions.length > 0 && (
-                <div className="guide-options" role="group" aria-label="快捷回答选项">
+                <div className="guide-options" role="group" aria-label={t('快捷回答选项', 'Quick replies')}>
                   {turn.nextQuestion.quickOptions.map((opt) => (
                     <button
                       key={opt}
@@ -346,7 +357,7 @@ export function GuideCard({
                   disabled={busy}
                   onClick={handleDeferPremise}
                 >
-                  {ZERO_PRESSURE_EXIT_LABEL}
+                  {getZeroPressureExitLabel(locale)}
                 </button>
               </div>
             </div>
@@ -354,7 +365,6 @@ export function GuideCard({
         </div>
       )}
 
-      {/* 6. 底部操控栏：随时直接开辩 + 动态选席透明提示 */}
       {isLatest && !hasProcess && (
         <div className="guide-foot">
           <button
@@ -363,7 +373,7 @@ export function GuideCard({
             disabled={busy}
             onClick={onStartDebate}
           >
-            直接让专家团开辩
+            {t('直接让顾问团开聊', 'Start advisor discussion')}
           </button>
           <span className="guide-roles-hint" title={turn.recommendedRoleSummary}>
             {turn.recommendedRoleSummary}
@@ -374,7 +384,6 @@ export function GuideCard({
   );
 }
 
-/** 首轮/追问流式输出中的增量渲染卡（解析 guide.delta 里的 restated 与 preliminaryTake） */
 export function StreamingGuideCard({
   rawDelta,
   modelLabel,
@@ -382,25 +391,26 @@ export function StreamingGuideCard({
   rawDelta: string;
   modelLabel: string;
 }) {
+  const { t } = useAppPrefs();
   const preview = extractStreamingGuidePreview(rawDelta);
   return (
     <article className="msg bot guide-card streaming" aria-live="polite">
       <div className="guide-head">
         <div className="guide-head-left">
           <span className="spin" />
-          <span className="guide-speaker">总管</span>
+          <span className="guide-speaker">{t('总管', 'Lead')}</span>
           <span className="model-tag">· {modelLabel}</span>
-          <span className="guide-topic-pill">正在读你说的话…</span>
+          <span className="guide-topic-pill">{t('正在读你说的话…', 'Reading your message…')}</span>
         </div>
       </div>
       {preview.restated ? (
         <p className="guide-restated">{preview.restated}</p>
       ) : (
-        <p className="meta">在看这是什么事、该请哪几位顾问…</p>
+        <p className="meta">{t('在看这是什么事、该请哪几位顾问…', 'Figuring out the topic and picking the right advisors…')}</p>
       )}
       {preview.preliminaryTake && (
         <div className="guide-take">
-          <div className="guide-sec-label">初步看法（生成中）</div>
+          <div className="guide-sec-label">{t('初步看法（生成中）', 'Initial read (writing…)')}</div>
           <p className="guide-take-body">{preview.preliminaryTake}</p>
         </div>
       )}
