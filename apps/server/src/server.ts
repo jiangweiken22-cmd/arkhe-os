@@ -7,33 +7,52 @@ import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { AddressInfo } from 'node:net';
 import {
-  BUSINESS_TEMPLATES,
+  blindVoteBallotsToHumanOpinions,
+  buildBlindVoteView,
   buildCanvasDiagnosis,
   buildDecisionMap,
   buildDynamicSeatsForInquiry,
   buildFallbackGuideTurn,
+  buildFallbackNegotiationReply,
   buildGuideDecisionMap,
   buildGuidePrompt,
+  buildNegotiationSummary,
+  buildNegotiationTurnPrompt,
   buildSeatsForBusinessTemplate,
   buildSeatsFromGuideTurn,
+  BUSINESS_TEMPLATES,
   classifyInquiryTopic,
+  DEFAULT_BLIND_VOTE_DURATION_SEC,
   deriveAudienceDraft,
   detectBusinessTemplate,
+  distillPartnerTwinProfile,
+  estimatePartnerFidelityPct,
   evaluateHoldoutBaseline,
+  evaluateNegotiationReply,
   evaluateProblemCharter,
   extractJson,
   filterCoachNotesForViewer,
+  formatDataFeedsForPrompt,
   generatePrivateCoachNote,
   groundInformationGaps,
   isSkipOrIrrelevant,
   isStartNowCommand,
   isValidDedicatedOwner,
   matchKnowledgeForInquiry,
+  MAX_BLIND_VOTE_DURATION_SEC,
+  MAX_DATA_FEED_BYTES,
+  mergeMobileSurveyIntoPartner,
+  MIN_BLIND_VOTE_DURATION_SEC,
   parseGuideReply,
+  parseLocalDataFeed,
+  PARTNER_MOBILE_SURVEY_QUESTIONS,
+  PARTNER_QUESTIONNAIRE_3MIN,
   redact,
+  renderQrSvg,
   REPEATED_SETBACK_WINDOW_MS,
   resolveRsiRuntimeConfig,
   restore,
+  rewindNegotiationTurns,
   runRebuttalGate,
   runRsiIteration,
   simulateAudience,
@@ -50,6 +69,7 @@ import {
   type RsiPatchCategory,
   type RsiRuntimeConfig,
   type RsiSessionSnapshotInput,
+  type StoredBlindVoteRound,
 } from '@arkhe/core-engine';
 import { initOrchestration, step, type OrchestrationInput } from '@arkhe/core-engine/orchestrator';
 import {
@@ -66,11 +86,15 @@ import {
   type AudienceMode,
   type AudiencePanelSummary,
   type AudienceSegment,
+  type BlindVoteBallot,
+  type BlindVoteRoundView,
+  type BlindVoteStance,
   type BusinessTemplateId,
   type ChannelBinding,
   type ChannelId,
   type ChatRoomReplyRecord,
   type CoreSeat,
+  type DataFeedAttachment,
   type DecisionMap,
   type Edition,
   type EvidenceRef,
@@ -81,12 +105,26 @@ import {
   type HumanOpinion,
   type Locale,
   type MidRunNote,
+  type NegotiationDifficulty,
+  type NegotiationRehearsal,
+  type NegotiationTurn,
   type OrcadSessionLink,
+  type PartnerMobileSurveyAnswer,
+  type PartnerMobileSurveyLink,
+  type PartnerMobileSurveyView,
+  type PartnerNegotiationProfile,
+  type PartnerQuestionnaireAnswer,
   type PersonaCard,
   type PersonaSample,
   type Prediction,
   type PrivacyMode,
   type PurchaseIntent,
+  type RoomChatMessage,
+  type RoomInviteCreated,
+  type RoomInviteSummary,
+  type RoomParticipant,
+  type RoomParticipantPermission,
+  type RoomStateSnapshot,
   type RuntimeInfo,
   type SeatCallRequest,
   type SeatChannel,
@@ -133,7 +171,15 @@ import {
   type ServerHoldoutQuestion,
   type ServerStoredPersona,
 } from './personaHoldout.js';
-import { Store, type ExtendedServerEvent, type SessionRow } from './store.js';
+import {
+  buildCollabExtraContext,
+  detectLanIpv4,
+  isAllowedHostHeader,
+  isAllowedOriginHeader,
+  resolveMixedMentionTargets,
+  resolveSafeBindHost,
+} from './m33Collab.js';
+import { Store, type ExtendedServerEvent, type RoomInviteRow, type RoomParticipantRow, type SessionRow } from './store.js';
 
 export type {
   HoldoutBlindQuestion,
@@ -198,7 +244,15 @@ export interface AppOptions {
   coachModelCaller?: CoachModelCaller;
   /** 可选注入本地小时函数（用于确定性测试深夜不可逆触发） */
   localHour?: () => number;
+  /** M3.3 允许局域网私有 IPv4 访问（不绑 0.0.0.0，仅放行明确私有局域网 Host） */
+  allowLan?: boolean;
+  /** M3.3 可选覆盖局域网 IPv4（单测可确定性注入） */
+  lanIp?: string;
 }
+
+type AuthContext =
+  | { kind: 'host' }
+  | { kind: 'guest'; sessionId: string; participant: RoomParticipantRow };
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -227,13 +281,14 @@ export function createApp(o: AppOptions): Server {
   const audienceDir = o.audienceDir ?? '.arkhe/audience';
   const audienceTimeoutMs = o.audienceTimeoutMs ?? 180_000;
   const runAudienceSim = o.audienceSimulator ?? simulateAudience;
-  const subs = new Map<string, Set<{ viewerId: string; write: (id: number | null, ev: ExtendedServerEvent) => void }>>();
+  const subs = new Map<string, Set<{ viewerId: string; isGuest: boolean; write: (id: number | null, ev: ExtendedServerEvent) => void }>>();
   const inFlightGuides = new Set<string>();
   const inFlightMentions = new Set<string>();
   const inFlightOrcadSyncs = new Set<string>();
   const inFlightCoach = new Set<string>();
   let privacyMode: PrivacyMode = router.isOfflineConfidentialMode() ? 'offline_confidential' : 'masked';
   const abort = new AbortController();
+  const resolveLanIp = () => o.lanIp ?? detectLanIpv4();
   const predictHoldout = o.predictHoldoutAnswers ?? createDefaultHoldoutPredictor(router, abort.signal);
   const orcadClient = o.orcadClient ?? new OrcadRuntimeClient({ now });
   const isOrcadReplay = (): boolean => {
@@ -360,8 +415,19 @@ export function createApp(o: AppOptions): Server {
 
   const publish = (sid: string, id: number | null, ev: ExtendedServerEvent) => {
     for (const sub of subs.get(sid) ?? []) {
-      // M3.2 私密心智教练红线：服务端按发起人身份过滤，绝不向其他参会人推送
-      if (ev.type === 'coach.note' && sub.viewerId !== ev.note.initiatorId) continue;
+      // M3.2 / M3.3 私密心智教练红线：服务端按发起人身份过滤，绝不向来宾或非发起人推送
+      if (ev.type === 'coach.note' && (sub.isGuest || sub.viewerId !== ev.note.initiatorId)) continue;
+      // M3.3 盲投红线：未开票事件绝不下发任何选票详情或个人 myBallot 给他人
+      if (ev.type === 'blind_vote.update' && ev.round.status === 'open') {
+        const sanitizedRound: BlindVoteRoundView = {
+          ...ev.round,
+          myBallot: undefined,
+          ballots: undefined,
+          summary: undefined,
+        };
+        sub.write(id, { type: 'blind_vote.update', round: sanitizedRound });
+        continue;
+      }
       sub.write(id, ev);
     }
   };
@@ -667,6 +733,7 @@ export function createApp(o: AppOptions): Server {
       ? (latestGuide?.premiseGaps?.length ? latestGuide.premiseGaps : latestGuide?.missing)
       : undefined;
     const owner = r.owner || (r.locale === 'en-US' ? 'Decision Owner' : '发起人');
+    const dataFeedPrompt = formatDataFeedsForPrompt(store.listDataFeeds(r.id), 1500);
     store.saveOrch(r.id, initOrchestration({
       sessionId: r.id,
       edition: r.edition,
@@ -674,7 +741,7 @@ export function createApp(o: AppOptions): Server {
       idea: r.idea,
       stopLossCny: r.stopLossCny,
       owner,
-      grillAnswers: [...r.answers, ...guideContext],
+      grillAnswers: [...r.answers, ...guideContext, ...(dataFeedPrompt ? [dataFeedPrompt] : [])],
       seats: r.seats,
       mode: r.mode,
       premise: r.premise,
@@ -828,7 +895,77 @@ export function createApp(o: AppOptions): Server {
     return undefined;
   }
 
-  function buildSnapshot(r: SessionRow, viewerId?: string | null) {
+  function getSessionParticipantsWithHost(r: SessionRow): RoomParticipant[] {
+    const guests = store.listRoomParticipants(r.id);
+    const hostName = r.owner?.trim() || '发起人';
+    const host: RoomParticipant = {
+      id: r.initiatorId,
+      sessionId: r.id,
+      displayName: hostName,
+      roleTitle: '房主',
+      role: 'host',
+      permission: 'speak',
+      joinedAt: 0,
+      lastSeenAt: now(),
+      online: true,
+    };
+    return [host, ...guests];
+  }
+
+  function formatInviteSummary(inv: RoomInviteRow, t: number): RoomInviteSummary {
+    const status: RoomInviteSummary['status'] = inv.revokedAt
+      ? 'revoked'
+      : inv.usedAt
+        ? 'used'
+        : t >= inv.expiresAt
+          ? 'expired'
+          : 'active';
+    return {
+      id: inv.id,
+      sessionId: inv.sessionId,
+      ...(inv.label ? { label: inv.label } : {}),
+      shortCode: inv.shortCode,
+      tokenPreview: `${inv.token.slice(0, 6)}…${inv.token.slice(-4)}`,
+      defaultPermission: inv.defaultPermission,
+      createdAt: inv.createdAt,
+      expiresAt: inv.expiresAt,
+      usedAt: inv.usedAt,
+      ...(inv.usedByName ? { usedByName: inv.usedByName } : {}),
+      revokedAt: inv.revokedAt,
+      status,
+    };
+  }
+
+  function syncRevealedBallotsToHumanOpinions(r: SessionRow, round: StoredBlindVoteRound, ballots: readonly BlindVoteBallot[]) {
+    if (ballots.length === 0) return;
+    const existingIds = new Set(store.getHumanOpinions(r.id).map((o) => o.id));
+    const opinions = blindVoteBallotsToHumanOpinions(round, ballots);
+    for (const op of opinions) {
+      if (!existingIds.has(op.id)) {
+        store.addHumanOpinion(r.id, op);
+      }
+    }
+  }
+
+  function resolveBlindVoteRoundView(
+    r: SessionRow,
+    round: StoredBlindVoteRound,
+    viewerId: string | null,
+    t: number,
+  ): BlindVoteRoundView {
+    let cur = round;
+    const ballots = store.listBlindVoteBallots(round.id);
+    if (cur.status === 'open' && t >= cur.endsAt) {
+      cur = store.markBlindVoteRevealed(cur.id, cur.endsAt) ?? { ...cur, status: 'revealed', revealedAt: cur.endsAt };
+      syncRevealedBallotsToHumanOpinions(r, cur, ballots);
+      const revealedForBroadcast = buildBlindVoteView(cur, ballots, null, t, r.orch?.utterances);
+      record(r.id, { type: 'blind_vote.update', round: revealedForBroadcast });
+    }
+    return buildBlindVoteView(cur, ballots, viewerId, t, r.orch?.utterances);
+  }
+
+  function buildSnapshot(r: SessionRow, viewerId?: string | null, isGuest = false) {
+    const t = now();
     const rebuttals = store.getRebuttals(r.id);
     const decisionMap = computeLiveDecisionMap(r, rebuttals);
     const canvas = buildCanvasDiagnosis({
@@ -844,8 +981,19 @@ export function createApp(o: AppOptions): Server {
     });
     const { matchedFrameworks, referenceCases } = computeSessionKnowledge(r);
     const bridgedGrounding = bridgeGroundingBrief(r.groundingBrief);
-    const resolvedViewer = viewerId === undefined ? r.initiatorId : viewerId;
-    const coachNotes = filterCoachNotesForViewer(store.listCoachNotes(r.id), r.initiatorId, resolvedViewer);
+    const resolvedViewer = isGuest ? (viewerId ?? '__guest__') : (viewerId === undefined ? r.initiatorId : viewerId);
+    // M3.3 硬红线：私密心智教练对来宾永不可见（服务端拦截，不依赖前端）
+    const coachNotes = isGuest
+      ? undefined
+      : filterCoachNotesForViewer(store.listCoachNotes(r.id), r.initiatorId, resolvedViewer);
+    const rounds = store.listBlindVoteRounds(r.id);
+    const blindVoteViews = rounds.map((rd) => resolveBlindVoteRoundView(r, rd, resolvedViewer, t));
+    const activeBlindVote = blindVoteViews.find((v) => v.status === 'open') ?? blindVoteViews[0] ?? null;
+    const blindVoteHistory = blindVoteViews.filter((v) => v.status === 'revealed');
+    const dataFeeds = store.listDataFeeds(r.id);
+    const roomParticipants = getSessionParticipantsWithHost(r);
+    const roomMessages = store.listRoomMessages(r.id);
+    const negotiations = isGuest ? undefined : store.listNegotiationRehearsals({ sessionId: r.id });
     return {
       id: r.id,
       edition: r.edition,
@@ -875,17 +1023,23 @@ export function createApp(o: AppOptions): Server {
       orcadLink: store.getOrcadLink(r.id),
       businessTemplateId: r.businessTemplateId ?? detectBusinessTemplate(r.idea, r.answers).id,
       privacyMode,
+      roomParticipants,
+      roomMessages,
+      activeBlindVote,
+      blindVoteHistory,
+      dataFeeds,
+      ...(negotiations ? { negotiations } : {}),
       ...(coachNotes !== undefined ? { coachNotes } : {}),
       ...(bridgedGrounding ? { groundingBrief: bridgedGrounding } : {}),
       ...(decisionMap ? { decisionMap } : {}),
       capabilities: {
         challenge: true,
         humanOpinions: true,
-        distillPersona: true,
+        distillPersona: !isGuest,
         grounding: true,
-        rsi: true,
-        coach: true,
-        localRadar: true,
+        rsi: !isGuest,
+        coach: !isGuest,
+        localRadar: !isGuest,
       },
     };
   }
@@ -1008,12 +1162,154 @@ export function createApp(o: AppOptions): Server {
     };
   }
 
-  async function route(req: IncomingMessage, res: ServerResponse, url: URL) {
+  async function runNegotiationTwinTurn(input: {
+    personaName: string;
+    card: PersonaCard;
+    profile?: PartnerNegotiationProfile;
+    rehearsal: NegotiationRehearsal;
+    userMessage: string;
+    concession?: string;
+    evidence?: string;
+    round: number;
+  }): Promise<NegotiationTurn> {
+    const fallback = buildFallbackNegotiationReply({
+      personaName: input.personaName,
+      card: input.card,
+      profile: input.profile,
+      rehearsal: input.rehearsal,
+      userMessage: input.userMessage,
+      concession: input.concession,
+      evidence: input.evidence,
+      round: input.round,
+    });
+    const { system, prompt, unredact } = buildNegotiationTurnPrompt(input);
+    let evaluated = fallback;
+    let model = 'offline-twin';
+    let channel = 'local';
+    try {
+      const avail = router.availableChannelIds();
+      const live = router.channelRuntimeInfo();
+      const nonReplay = live.find((c) => !c.isReplay && c.state !== 'open');
+      if (nonReplay && avail.includes(nonReplay.id)) {
+        const res = await router.rawCall(
+          nonReplay.id,
+          { seat: 'guest:negotiation-twin', system, prompt, timeoutMs: 25_000, round: 1, attempt: 0 },
+          abort.signal,
+        );
+        evaluated = evaluateNegotiationReply({
+          rawText: res.text,
+          unredact,
+          fallback,
+          userMessage: input.userMessage,
+          concession: input.concession,
+          evidence: input.evidence,
+          myBottomLine: input.rehearsal.myBottomLine,
+        });
+        model = res.model;
+        channel = res.channel;
+      }
+    } catch {
+      /* 断网或通道异常时回退确定性分身画像回应 */
+    }
+    return {
+      id: randomUUID(),
+      round: input.round,
+      speaker: 'partner_twin',
+      message: evaluated.reply,
+      stance: evaluated.stance,
+      pressureTactic: evaluated.pressureTactic,
+      unspokenConcern: evaluated.unspokenConcern,
+      concessionCondition: evaluated.concessionCondition,
+      dealProbability: evaluated.dealProbability,
+      coachTip: evaluated.coachTip,
+      model,
+      channel,
+      createdAt: now(),
+    };
+  }
+
+  function syncPersonaNegotiationSources(personaId: string) {
+    const existing = store.getPersona(personaId) as (ServerStoredPersona & { negotiationProfile?: PartnerNegotiationProfile }) | undefined;
+    if (!existing) return;
+    const rehearsals = store.listNegotiationRehearsals({ personaId });
+    const totalRounds = rehearsals.reduce((acc, r) => acc + r.turns.filter((t) => t.speaker === 'user').length, 0);
+    const rewindCount = rehearsals.reduce((acc, r) => acc + (r.rewindCount ?? 0), 0);
+    const curProfile = existing.negotiationProfile;
+    const prevSources = curProfile?.sources ?? {
+      chatHistory: { imported: (curProfile?.chatSampleCount ?? 0) > 0, messageCount: curProfile?.chatSampleCount ?? 0 },
+      mobileSurvey: { completed: false, answeredCount: 0 },
+      negotiationRehearsal: { practiced: false, rehearsalCount: 0, totalRounds: 0, rewindCount: 0 },
+    };
+    const nextSources = {
+      ...prevSources,
+      negotiationRehearsal: {
+        practiced: rehearsals.length > 0,
+        rehearsalCount: rehearsals.length,
+        totalRounds,
+        rewindCount,
+      },
+    };
+    const estimatedFidelityPct = estimatePartnerFidelityPct({
+      quoteCount: Math.max(curProfile?.chatSampleCount ?? 0, curProfile?.catchphrases.length ?? 0),
+      mobileSurveyCount: nextSources.mobileSurvey.answeredCount,
+      rehearsalRounds: totalRounds,
+    });
+    const nextProfile: PartnerNegotiationProfile = {
+      ...(curProfile ?? {
+        chatSampleCount: 0,
+        catchphrases: [],
+        riskAppetite: '先跑小试点看数据',
+        conflictStyle: '拿账本与事实摊开谈',
+        bottomLine: existing.card.redLines,
+        negotiationPosture: '等价交换、条件绑定',
+        concessionTrigger: '真实预付款或阶段里程碑',
+        speakingTone: existing.card.tone,
+        openingStyle: '先核对底线与核心分歧',
+      }),
+      sources: nextSources,
+      estimatedFidelityPct,
+    };
+    store.updatePersonaProfile(
+      personaId,
+      {
+        negotiationProfile: nextProfile,
+        ...(existing.verified ? {} : { fidelityPct: estimatedFidelityPct }),
+      },
+      now(),
+    );
+  }
+
+  function sanitizePersonaResponse(p: ServerStoredPersona & { negotiationProfile?: PartnerNegotiationProfile }) {
+    const base = sanitizePersonaForHttp(p);
+    return {
+      ...base,
+      ...(p.negotiationProfile ? { negotiationProfile: p.negotiationProfile } : {}),
+    };
+  }
+
+  async function route(req: IncomingMessage, res: ServerResponse, url: URL, auth: AuthContext, port: number) {
     const m = (re: RegExp) => re.exec(url.pathname);
     const json = (status: number, v: unknown) => { res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(v)); };
     let g: RegExpExecArray | null;
 
+    const assertHost = () => {
+      if (auth.kind !== 'host') throw new HttpError(403, 'forbidden: 仅房主可执行此操作');
+    };
+    const assertSessionAccess = (sid: string) => {
+      if (auth.kind === 'guest' && auth.sessionId !== sid) {
+        throw new HttpError(403, 'forbidden: 来宾令牌仅限受邀房间使用');
+      }
+    };
+    const assertCanSpeak = (sid: string) => {
+      assertSessionAccess(sid);
+      if (auth.kind === 'guest' && auth.participant.permission !== 'speak') {
+        throw new HttpError(403, '当前为只读旁听权限，请等待房主在界面上放行发言');
+      }
+    };
+
     const resolveViewerId = (fallback: string): string => {
+      // M3.3 安全红线：来宾身份由服务端令牌强制锁定，绝不信任客户端伪造的 x-arkhe-viewer-id
+      if (auth.kind === 'guest') return auth.participant.id;
       const header = req.headers['x-arkhe-viewer-id'];
       if (typeof header === 'string' && header.trim()) return header.trim().slice(0, 80);
       const param = url.searchParams.get('viewer');
@@ -1021,12 +1317,17 @@ export function createApp(o: AppOptions): Server {
       return fallback;
     };
 
-    if (req.method === 'GET' && url.pathname === '/api/sessions') return json(200, store.list());
+    if (req.method === 'GET' && url.pathname === '/api/sessions') {
+      assertHost();
+      return json(200, store.list());
+    }
     if (req.method === 'GET' && (g = m(/^\/api\/sessions\/([\w-]+)$/))) {
+      assertSessionAccess(g[1]);
       const r = session(g[1]);
-      return json(200, buildSnapshot(r, resolveViewerId(r.initiatorId)));
+      return json(200, buildSnapshot(r, resolveViewerId(r.initiatorId), auth.kind === 'guest'));
     }
     if (req.method === 'POST' && url.pathname === '/api/sessions') {
+      assertHost();
       const b = await body(req);
       if (!EDITIONS.includes(b.edition) || !LOCALES.includes(b.locale)) throw new HttpError(400, 'edition / locale invalid');
       const source: SessionSource = b.source === undefined ? 'web' : b.source;
@@ -1080,6 +1381,7 @@ export function createApp(o: AppOptions): Server {
       return json(201, { id, state: 'grilling', source, seats: parsedSeats });
     }
     if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/guide$/))) {
+      assertHost();
       const b = await body(req);
       const r = session(g[1]);
       if (r.orch) throw new HttpError(409, 'guide closed: session already running');
@@ -1111,6 +1413,7 @@ export function createApp(o: AppOptions): Server {
       }
     }
     if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/ground$/))) {
+      assertHost();
       const b = await body(req);
       const r = session(g[1]);
       if (r.orch?.state === 'issued') {
@@ -1181,13 +1484,16 @@ export function createApp(o: AppOptions): Server {
       });
     }
     if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/notes$/))) {
+      assertCanSpeak(g[1]);
       const b = await body(req);
       const r = session(g[1]);
       if (r.orch?.state === 'issued') {
         throw new HttpError(409, 'session issued: please use /fork to test a new premise');
       }
       const rawText = text(b.text, 'text', 300);
-      const author = typeof b.author === 'string' && b.author.trim() ? b.author.trim().slice(0, 40) : '我';
+      const author = auth.kind === 'guest'
+        ? auth.participant.displayName
+        : (typeof b.author === 'string' && b.author.trim() ? b.author.trim().slice(0, 40) : '我');
       const note: MidRunNote = {
         id: randomUUID(),
         author,
@@ -1204,6 +1510,7 @@ export function createApp(o: AppOptions): Server {
       return json(201, { note, humanNotes });
     }
     if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/fork$/))) {
+      assertHost();
       const b = await body(req);
       const r = session(g[1]);
       if (!b.premise || typeof b.premise !== 'object' || Array.isArray(b.premise)) {
@@ -1257,6 +1564,7 @@ export function createApp(o: AppOptions): Server {
       });
     }
     if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/grill$/))) {
+      assertHost();
       const b = await body(req); // 先读完请求体，再同步读库-校验-写回，中间不让出事件循环
       const r = session(g[1]);
       if (r.orch) throw new HttpError(409, 'grill closed: session already running');
@@ -1270,6 +1578,7 @@ export function createApp(o: AppOptions): Server {
       return json(200, grillStatus(r));
     }
     if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/seats$/))) {
+      assertHost();
       const b = await body(req);
       const r = session(g[1]);
       if (r.orch) throw new HttpError(409, 'seats locked: session already running');
@@ -1279,6 +1588,7 @@ export function createApp(o: AppOptions): Server {
       return json(200, { seats });
     }
     if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/audience$/))) {
+      assertHost();
       const b = await body(req);
       const r = session(g[1]);
       if (r.orch) throw new HttpError(409, 'audience config locked: session already running');
@@ -1348,6 +1658,7 @@ export function createApp(o: AppOptions): Server {
       return json(200, store.updateAudienceCalibration(kObs, rawN, scope, now(), predictionId));
     }
     if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/run$/))) {
+      assertHost();
       const b = await body(req);
       const r = session(g[1]);
       const skipGrill = r.mode === 'open_inquiry' || Boolean(b.skipGrill);
@@ -1356,35 +1667,54 @@ export function createApp(o: AppOptions): Server {
       return json(202, { id: r.id });
     }
     if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/resume$/))) {
+      assertHost();
       const r = session(g[1]);
       if (r.orch?.state !== 'suspended') throw new HttpError(409, `not suspended: ${r.orch?.state ?? 'grilling'}`);
       drive(r.id, { type: 'resume', now: now() });
       return json(202, { id: r.id });
     }
     if (req.method === 'GET' && (g = m(/^\/api\/sessions\/([\w-]+)\/events$/))) {
+      assertSessionAccess(g[1]);
       const r = session(g[1]);
       const sid = r.id;
+      const isGuest = auth.kind === 'guest';
       const viewerId = resolveViewerId(r.initiatorId);
       const last = Number(req.headers['last-event-id'] ?? url.searchParams.get('lastEventId') ?? 0) || 0;
-      const filterEvent = (ev: ExtendedServerEvent): boolean =>
-        ev.type !== 'coach.note' || viewerId === ev.note.initiatorId;
+      const filterEvent = (ev: ExtendedServerEvent): boolean => {
+        if (ev.type === 'coach.note') return !isGuest && viewerId === ev.note.initiatorId;
+        return true;
+      };
+      const scrubEvent = (ev: ExtendedServerEvent): ExtendedServerEvent => {
+        if (ev.type === 'blind_vote.update' && ev.round.status === 'open') {
+          return {
+            type: 'blind_vote.update',
+            round: { ...ev.round, myBallot: undefined, ballots: undefined, summary: undefined },
+          };
+        }
+        return ev;
+      };
       if (url.searchParams.get('format') === 'json') {
         const list = store.eventsAfter(sid, last)
           .map(e => ({ id: e.id, ev: JSON.parse(e.data) as ExtendedServerEvent }))
-          .filter((item) => filterEvent(item.ev));
+          .filter((item) => filterEvent(item.ev))
+          .map((item) => ({ id: item.id, ev: scrubEvent(item.ev) }));
         return json(200, list);
       }
       res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache', connection: 'keep-alive' });
-      // 回放与订阅在同一同步段内完成，中间不会漏事件；私密锦囊严格按发起人身份过滤
+      // 回放与订阅在同一同步段内完成，中间不会漏事件；私密锦囊严格按发起人身份过滤，来宾永不可见
       for (const e of store.eventsAfter(sid, last)) {
         try {
           const parsed = JSON.parse(e.data) as ExtendedServerEvent;
           if (!filterEvent(parsed)) continue;
+          const clean = scrubEvent(parsed);
+          res.write(`id: ${e.id}\ndata: ${JSON.stringify(clean)}\n\n`);
+          continue;
         } catch {}
         res.write(`id: ${e.id}\ndata: ${e.data}\n\n`);
       }
       const sub = {
         viewerId,
+        isGuest,
         write: (id: number | null, ev: ExtendedServerEvent) =>
           res.write(`${id === null ? '' : `id: ${id}\n`}data: ${JSON.stringify(ev)}\n\n`),
       };
@@ -1395,6 +1725,7 @@ export function createApp(o: AppOptions): Server {
       return;
     }
     if (req.method === 'GET' && (g = m(/^\/api\/sessions\/([\w-]+)\/audit$/))) {
+      assertSessionAccess(g[1]);
       const r = session(g[1]);
       if (!r.orch?.audit) throw new HttpError(409, `no audit yet: ${r.orch?.state ?? 'grilling'}`);
       const rebuttals = store.getRebuttals(r.id);
@@ -1403,6 +1734,7 @@ export function createApp(o: AppOptions): Server {
       return json(200, { ...r.orch.audit, rebuttalBlocks, rebuttals });
     }
     if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/challenge$/))) {
+      assertCanSpeak(g[1]);
       const b = await body(req);
       const r = session(g[1]);
       const seatId = text(b.seatId, 'seatId', 80) as SeatId;
@@ -1541,6 +1873,7 @@ export function createApp(o: AppOptions): Server {
       return json(200, { rebuttal, snapshot: buildSnapshot(fresh) });
     }
     if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/human-opinions$/))) {
+      assertCanSpeak(g[1]);
       const b = await body(req);
       const r = session(g[1]);
       const authorName = text(b.authorName, 'authorName', 60);
@@ -1575,26 +1908,166 @@ export function createApp(o: AppOptions): Server {
       return json(201, { opinion, humanOpinions, ...(decisionMap ? { decisionMap } : {}) });
     }
     if (req.method === 'GET' && url.pathname === '/api/personas') {
-      return json(200, store.listPersonas().map(sanitizePersonaForHttp));
+      assertHost();
+      return json(200, store.listPersonas().map((p) => sanitizePersonaResponse(p)));
+    }
+    if (req.method === 'GET' && url.pathname === '/api/personas/questionnaire') {
+      assertHost();
+      return json(200, {
+        questionnaire: PARTNER_QUESTIONNAIRE_3MIN,
+        mobileSurveyQuestions: PARTNER_MOBILE_SURVEY_QUESTIONS,
+      });
     }
     if (req.method === 'GET' && (g = m(/^\/api\/personas\/([\w-]+)$/))) {
+      assertHost();
       const existing = store.getPersona(g[1]);
       if (!existing) throw new HttpError(404, 'persona not found');
-      return json(200, sanitizePersonaForHttp(existing));
+      return json(200, sanitizePersonaResponse(existing));
     }
     if (req.method === 'POST' && url.pathname === '/api/personas/distill') {
+      assertHost();
       const b = await body(req);
       const name = text(b.name, 'name', 60);
       const notes = typeof b.notes === 'string' ? b.notes.trim().slice(0, MAX_TEXT) : '';
       const quotes = Array.isArray(b.quotes) ? b.quotes.filter((x: unknown): x is string => typeof x === 'string' && x.trim().length > 0).map((x: string) => x.trim().slice(0, 300)).slice(0, 10) : [];
       const preferences = Array.isArray(b.preferences) ? b.preferences.filter((x: unknown): x is string => typeof x === 'string' && x.trim().length > 0).map((x: string) => x.trim().slice(0, 200)).slice(0, 10) : [];
       const consentConfirmed = Boolean(b.consentConfirmed);
+      const chatTranscript = typeof b.chatTranscript === 'string' ? b.chatTranscript.trim().slice(0, 48_000) : undefined;
+      const targetSpeaker = typeof b.targetSpeaker === 'string' ? b.targetSpeaker.trim().slice(0, 40) : undefined;
+      const roleTitle = typeof b.roleTitle === 'string' ? b.roleTitle.trim().slice(0, 40) : undefined;
+      const questionnaire: PartnerQuestionnaireAnswer[] | undefined = Array.isArray(b.questionnaire)
+        ? b.questionnaire
+            .filter((x: any) => x && typeof x.questionId === 'string' && typeof x.value === 'string')
+            .map((x: any) => ({
+              questionId: x.questionId,
+              value: x.value,
+              ...(typeof x.note === 'string' && x.note.trim() ? { note: x.note.trim().slice(0, 120) } : {}),
+            }))
+        : undefined;
       const t = now();
       const { persona, optionSwapMap } = distillPersonaFromMaterials({ id: randomUUID(), name, notes, quotes, preferences, consentConfirmed, now: t });
+      if (chatTranscript || (questionnaire && questionnaire.length > 0) || targetSpeaker || roleTitle) {
+        const enriched = distillPartnerTwinProfile({
+          name,
+          roleTitle,
+          notes,
+          quotes,
+          preferences,
+          chatTranscript,
+          targetSpeaker,
+          questionnaire,
+        });
+        persona.card = enriched.card;
+        if (enriched.negotiationProfile.estimatedFidelityPct !== undefined) {
+          persona.fidelityPct = enriched.negotiationProfile.estimatedFidelityPct;
+        }
+        store.savePersona(persona, optionSwapMap);
+        const updated = store.updatePersonaProfile(
+          persona.id,
+          { card: enriched.card, negotiationProfile: enriched.negotiationProfile, fidelityPct: persona.fidelityPct },
+          t,
+        )!;
+        return json(201, {
+          ...sanitizePersonaResponse(updated),
+          extractedSpeakers: enriched.speakers,
+          extractedQuotes: enriched.extractedQuotes,
+        });
+      }
       store.savePersona(persona, optionSwapMap);
-      return json(201, sanitizePersonaForHttp(persona));
+      return json(201, sanitizePersonaResponse(persona));
+    }
+    if (req.method === 'POST' && (g = m(/^\/api\/personas\/([\w-]+)\/chat-import$/))) {
+      assertHost();
+      const existing = store.getPersona(g[1]) as (ServerStoredPersona & { negotiationProfile?: PartnerNegotiationProfile }) | undefined;
+      if (!existing) throw new HttpError(404, 'persona not found');
+      const b = await body(req);
+      const chatTranscript = text(b.chatTranscript, 'chatTranscript', 48_000);
+      const targetSpeaker = typeof b.targetSpeaker === 'string' ? b.targetSpeaker.trim().slice(0, 40) : undefined;
+      const enriched = distillPartnerTwinProfile({
+        name: existing.name,
+        roleTitle: existing.negotiationProfile?.roleTitle,
+        notes: existing.card.mentalModel,
+        quotes: existing.negotiationProfile?.catchphrases ?? [],
+        chatTranscript,
+        targetSpeaker,
+      });
+      const prevSurvey = existing.negotiationProfile?.sources?.mobileSurvey;
+      const prevReh = existing.negotiationProfile?.sources?.negotiationRehearsal;
+      const mergedProfile: PartnerNegotiationProfile = {
+        ...enriched.negotiationProfile,
+        ...(existing.negotiationProfile?.teamDivergenceCard ? { teamDivergenceCard: existing.negotiationProfile.teamDivergenceCard } : {}),
+        sources: {
+          chatHistory: enriched.negotiationProfile.sources!.chatHistory,
+          mobileSurvey: prevSurvey ?? { completed: false, answeredCount: 0 },
+          negotiationRehearsal: prevReh ?? { practiced: false, rehearsalCount: 0, totalRounds: 0, rewindCount: 0 },
+        },
+        estimatedFidelityPct: estimatePartnerFidelityPct({
+          quoteCount: Math.max(enriched.negotiationProfile.chatSampleCount, enriched.extractedQuotes.length),
+          mobileSurveyCount: prevSurvey?.answeredCount ?? 0,
+          rehearsalRounds: prevReh?.totalRounds ?? 0,
+        }),
+      };
+      const updated = store.updatePersonaProfile(
+        existing.id,
+        {
+          card: enriched.card,
+          negotiationProfile: mergedProfile,
+          ...(existing.verified ? {} : { fidelityPct: mergedProfile.estimatedFidelityPct }),
+        },
+        now(),
+      )!;
+      return json(200, {
+        persona: sanitizePersonaResponse(updated),
+        extractedSpeakers: enriched.speakers,
+        extractedQuotes: enriched.extractedQuotes,
+      });
+    }
+    if (req.method === 'POST' && (g = m(/^\/api\/personas\/([\w-]+)\/survey-link$/))) {
+      assertHost();
+      const existing = store.getPersona(g[1]);
+      if (!existing) throw new HttpError(404, 'persona not found');
+      const b = await body(req);
+      const expiresHours = typeof b.expiresInHours === 'number' && Number.isFinite(b.expiresInHours)
+        ? Math.max(1, Math.min(72, Math.floor(b.expiresInHours)))
+        : 24;
+      let teamChoices: Record<string, 0 | 1> | undefined;
+      if (b.teamChoices && typeof b.teamChoices === 'object' && !Array.isArray(b.teamChoices)) {
+        teamChoices = {};
+        for (const [k, v] of Object.entries(b.teamChoices as Record<string, unknown>)) {
+          if (v === 0 || v === 1) teamChoices[k] = v;
+        }
+      }
+      const t = now();
+      const surveyToken = `${randomUUID()}-${randomBytes(6).toString('hex')}`;
+      const lanIp = resolveLanIp();
+      const surveyRow = store.createPartnerSurvey({
+        id: randomUUID(),
+        personaId: existing.id,
+        personaName: existing.name,
+        token: surveyToken,
+        ...(teamChoices ? { teamChoices } : {}),
+        createdAt: t,
+        expiresAt: t + expiresHours * 3_600_000,
+        submittedAt: null,
+      });
+      const surveyUrl = `http://${lanIp}:${port}/#survey=${surveyToken}`;
+      const localSurveyUrl = `http://127.0.0.1:${port}/#survey=${surveyToken}`;
+      const link: PartnerMobileSurveyLink = {
+        id: surveyRow.id,
+        personaId: existing.id,
+        personaName: existing.name,
+        token: surveyToken,
+        lanIp,
+        surveyUrl,
+        localSurveyUrl,
+        status: 'pending',
+        expiresAt: surveyRow.expiresAt,
+        submittedAt: null,
+      };
+      return json(201, { ...link, qrSvg: renderQrSvg(surveyUrl) });
     }
     if (req.method === 'POST' && (g = m(/^\/api\/personas\/([\w-]+)\/verify$/))) {
+      assertHost();
       const b = await body(req);
       const existing = store.getPersona(g[1]);
       if (!existing) throw new HttpError(404, 'persona not found');
@@ -1654,9 +2127,11 @@ export function createApp(o: AppOptions): Server {
       return json(200, sanitizePersonaForHttp(updated));
     }
     if (req.method === 'GET' && url.pathname === '/api/rsi/status') {
+      assertHost();
       return json(200, buildRsiStatusPayload());
     }
     if (req.method === 'POST' && url.pathname === '/api/rsi/iterate') {
+      assertHost();
       const b = await body(req);
       const includeDefaultCandidates = b.includeDefaultCandidates !== false;
       let extraCandidates: RsiCandidatePatch[] | undefined;
@@ -1729,6 +2204,7 @@ export function createApp(o: AppOptions): Server {
       return json(200, { ...status, report, status, promotedCount, message });
     }
     if (req.method === 'GET' && url.pathname === '/api/orcad/status') {
+      assertHost();
       const forceRefresh = url.searchParams.get('force') === '1' || url.searchParams.get('refresh') === '1';
       const status = await orcadClient.getStatus(router.channelRuntimeInfo(), {
         isReplay: isOrcadReplay(),
@@ -1737,6 +2213,7 @@ export function createApp(o: AppOptions): Server {
       return json(200, status);
     }
     if (req.method === 'GET' && url.pathname === '/api/agents/radar') {
+      assertHost();
       const forceRefresh = url.searchParams.get('force') === '1' || url.searchParams.get('refresh') === '1';
       const orcadStatus = await orcadClient.getStatus(router.channelRuntimeInfo(), {
         isReplay: isOrcadReplay(),
@@ -1753,6 +2230,7 @@ export function createApp(o: AppOptions): Server {
       return json(200, report);
     }
     if (req.method === 'POST' && url.pathname === '/api/privacy/mode') {
+      assertHost();
       const b = await body(req);
       const nextMode: PrivacyMode = b.mode === 'offline_confidential' ? 'offline_confidential' : b.mode === 'masked' ? 'masked' : (() => {
         throw new HttpError(400, 'mode must be masked | offline_confidential');
@@ -1776,6 +2254,7 @@ export function createApp(o: AppOptions): Server {
       })));
     }
     if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/template$/))) {
+      assertHost();
       const b = await body(req);
       const r = session(g[1]);
       if (r.orch) throw new HttpError(409, 'seats locked: session already running');
@@ -1793,6 +2272,7 @@ export function createApp(o: AppOptions): Server {
       return json(200, { businessTemplateId: tplId, seats: nextSeats });
     }
     if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/coach\/dismiss$/))) {
+      assertHost();
       const r = session(g[1]);
       const viewerId = resolveViewerId(r.initiatorId);
       if (viewerId !== r.initiatorId) {
@@ -1802,6 +2282,7 @@ export function createApp(o: AppOptions): Server {
       return json(200, { dismissed: true, preference });
     }
     if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/coach\/evaluate$/))) {
+      assertHost();
       const b = await body(req);
       const r = session(g[1]);
       const viewerId = resolveViewerId(r.initiatorId);
@@ -1814,16 +2295,453 @@ export function createApp(o: AppOptions): Server {
       return json(200, { delivered: Boolean(note), note });
     }
     if (req.method === 'GET' && url.pathname === '/api/coach/preference') {
+      assertHost();
       const viewerId = resolveViewerId('initiator-local');
       return json(200, store.getCoachPreference(viewerId));
     }
     if (req.method === 'PUT' && url.pathname === '/api/coach/preference') {
+      assertHost();
       const b = await body(req);
       if (typeof b.enabled !== 'boolean') throw new HttpError(400, 'enabled must be a boolean');
       const viewerId = resolveViewerId('initiator-local');
       return json(200, store.setCoachPreference(b.enabled, viewerId, now()));
     }
+    /* ---------- M3.3 局域网一次性邀请、来宾权限放行、30 秒盲投、本地喂数、1v1 谈判预演 ---------- */
+    if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/invites$/))) {
+      assertHost();
+      const r = session(g[1]);
+      const b = await body(req);
+      const label = typeof b.label === 'string' && b.label.trim() ? b.label.trim().slice(0, 40) : undefined;
+      const expiresInMinutes = typeof b.expiresInMinutes === 'number' && Number.isFinite(b.expiresInMinutes)
+        ? Math.max(1, Math.min(120, Math.floor(b.expiresInMinutes)))
+        : 15;
+      // 来宾默认只读旁听，升级为发言需房主在界面明确放行
+      const defaultPermission: RoomParticipantPermission = b.defaultPermission === 'speak' ? 'speak' : 'read_only';
+      const t = now();
+      const inviteToken = `${randomUUID()}-${randomBytes(8).toString('hex')}`;
+      const shortCode = inviteToken.slice(0, 8);
+      const lanIp = resolveLanIp();
+      const inv = store.createRoomInvite({
+        id: randomUUID(),
+        sessionId: r.id,
+        token: inviteToken,
+        shortCode,
+        ...(label ? { label } : {}),
+        defaultPermission,
+        createdAt: t,
+        expiresAt: t + expiresInMinutes * 60_000,
+        usedAt: null,
+        usedById: null,
+        usedByName: null,
+        revokedAt: null,
+      });
+      const joinUrl = `http://${lanIp}:${port}/#join=${inviteToken}&s=${r.id}`;
+      const shortUrl = `http://${lanIp}:${port}/#j=${inviteToken}`;
+      const localJoinUrl = `http://127.0.0.1:${port}/#join=${inviteToken}&s=${r.id}`;
+      const created: RoomInviteCreated & { qrSvg: string } = {
+        ...formatInviteSummary(inv, t),
+        token: inviteToken,
+        lanIp,
+        joinUrl,
+        shortUrl,
+        localJoinUrl,
+        qrSvg: renderQrSvg(shortUrl),
+      };
+      return json(201, created);
+    }
+    if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/invites\/([\w-]+)\/revoke$/))) {
+      assertHost();
+      const r = session(g[1]);
+      const ok = store.revokeRoomInvite(r.id, g[2], now());
+      if (!ok) throw new HttpError(404, 'invite not found or already used/revoked');
+      return json(200, { revoked: true });
+    }
+    if (req.method === 'GET' && (g = m(/^\/api\/sessions\/([\w-]+)\/room$/))) {
+      assertSessionAccess(g[1]);
+      const r = session(g[1]);
+      const t = now();
+      const viewerId = resolveViewerId(r.initiatorId);
+      const rounds = store.listBlindVoteRounds(r.id);
+      const views = rounds.map((rd) => resolveBlindVoteRoundView(r, rd, viewerId, t));
+      const room: RoomStateSnapshot = {
+        sessionId: r.id,
+        lanIp: resolveLanIp(),
+        port,
+        participants: getSessionParticipantsWithHost(r),
+        invites: auth.kind === 'host' ? store.listRoomInvites(r.id).map((inv) => formatInviteSummary(inv, t)) : [],
+        activeBlindVote: views.find((v) => v.status === 'open') ?? views[0] ?? null,
+        blindVoteHistory: views.filter((v) => v.status === 'revealed'),
+        viewerRole: auth.kind === 'guest' ? 'guest_human' : 'host',
+        viewerPermission: auth.kind === 'guest' ? auth.participant.permission : 'speak',
+        viewerId,
+        viewerName: auth.kind === 'guest' ? auth.participant.displayName : (r.owner?.trim() || '发起人'),
+      };
+      return json(200, room);
+    }
+    if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/participants\/([^/]+)\/permission$/))) {
+      assertHost();
+      const r = session(g[1]);
+      const participantId = decodeURIComponent(g[2]);
+      const b = await body(req);
+      if (b.permission !== 'read_only' && b.permission !== 'speak') {
+        throw new HttpError(400, 'permission must be read_only | speak');
+      }
+      const updated = store.updateParticipantPermission(r.id, participantId, b.permission, now());
+      if (!updated) throw new HttpError(404, 'participant not found');
+      record(r.id, { type: 'room.participant', participant: updated, action: 'permission_changed' });
+      return json(200, { participant: updated, participants: getSessionParticipantsWithHost(r) });
+    }
+    if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/participants\/([^/]+)\/kick$/))) {
+      assertHost();
+      const r = session(g[1]);
+      const participantId = decodeURIComponent(g[2]);
+      const kicked = store.kickRoomParticipant(r.id, participantId, now());
+      if (!kicked) throw new HttpError(404, 'participant not found');
+      record(r.id, { type: 'room.participant', participant: kicked, action: 'kicked' });
+      return json(200, { kicked: true, participants: getSessionParticipantsWithHost(r) });
+    }
+    if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/room\/message$/))) {
+      assertCanSpeak(g[1]);
+      const r = session(g[1]);
+      const b = await body(req);
+      const message = text(b.message, 'message', 1500);
+      const participants = getSessionParticipantsWithHost(r);
+      const mixed = resolveMixedMentionTargets({
+        message,
+        targetSeats: [],
+        sessionSeats: r.seats,
+        participants,
+        latestGuide: r.guide.at(-1),
+      });
+      const senderId = auth.kind === 'guest' ? auth.participant.id : r.initiatorId;
+      const senderName = auth.kind === 'guest'
+        ? auth.participant.displayName
+        : (typeof b.author === 'string' && b.author.trim() ? b.author.trim().slice(0, 40) : (r.owner?.trim() || '发起人'));
+      const roomMessage: RoomChatMessage = {
+        id: randomUUID(),
+        sessionId: r.id,
+        senderId,
+        senderName,
+        senderRole: auth.kind === 'guest' ? 'guest_human' : 'host',
+        text: message,
+        mentionedHumans: mixed.mentionedHumans,
+        mentionedSeats: [],
+        createdAt: now(),
+      };
+      store.insertRoomMessage(roomMessage);
+      record(r.id, { type: 'room.message', message: roomMessage });
+      return json(201, { roomMessage });
+    }
+    if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/blind-vote\/start$/))) {
+      assertHost();
+      const r = session(g[1]);
+      const b = await body(req);
+      const question = typeof b.question === 'string' && b.question.trim() ? b.question.trim().slice(0, 300) : r.idea.slice(0, 300);
+      const durationSec = typeof b.durationSec === 'number' && Number.isFinite(b.durationSec)
+        ? Math.max(MIN_BLIND_VOTE_DURATION_SEC, Math.min(MAX_BLIND_VOTE_DURATION_SEC, Math.floor(b.durationSec)))
+        : DEFAULT_BLIND_VOTE_DURATION_SEC;
+      const anonymous = b.anonymous !== false;
+      const t = now();
+      const round = store.createBlindVoteRound({
+        id: randomUUID(),
+        sessionId: r.id,
+        question,
+        durationSec,
+        anonymous,
+        status: 'open',
+        startedAt: t,
+        endsAt: t + durationSec * 1000,
+        revealedAt: null,
+        createdBy: resolveViewerId(r.initiatorId),
+      });
+      const broadcastView = buildBlindVoteView(round, [], null, t, r.orch?.utterances);
+      record(r.id, { type: 'blind_vote.update', round: broadcastView });
+      return json(201, { round: buildBlindVoteView(round, [], resolveViewerId(r.initiatorId), t, r.orch?.utterances) });
+    }
+    if (req.method === 'GET' && (g = m(/^\/api\/sessions\/([\w-]+)\/blind-vote$/))) {
+      assertSessionAccess(g[1]);
+      const r = session(g[1]);
+      const t = now();
+      const viewerId = resolveViewerId(r.initiatorId);
+      const rounds = store.listBlindVoteRounds(r.id).map((rd) => resolveBlindVoteRoundView(r, rd, viewerId, t));
+      return json(200, {
+        active: rounds.find((v) => v.status === 'open') ?? rounds[0] ?? null,
+        rounds,
+      });
+    }
+    if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/blind-vote\/([\w-]+)\/cast$/))) {
+      assertSessionAccess(g[1]);
+      const r = session(g[1]);
+      const round = store.getBlindVoteRound(g[2]);
+      if (!round || round.sessionId !== r.id) throw new HttpError(404, 'blind vote round not found');
+      const b = await body(req);
+      const t = now();
+      if (round.status === 'revealed' || t >= round.endsAt) {
+        // 到点自动揭晓并拒绝迟交投票
+        resolveBlindVoteRoundView(r, round, resolveViewerId(r.initiatorId), t);
+        throw new HttpError(409, '本轮 30 秒盲投已截止揭晓，无法再修改或补投');
+      }
+      const allowed: readonly BlindVoteStance[] = ['support', 'conditional', 'oppose'];
+      if (typeof b.stance !== 'string' || !allowed.includes(b.stance as BlindVoteStance)) {
+        throw new HttpError(400, 'stance must be support | conditional | oppose');
+      }
+      const reason = text(b.reason, 'reason', 400);
+      const confidence = typeof b.confidence === 'number' && Number.isFinite(b.confidence)
+        ? Math.max(1, Math.min(5, Math.round(b.confidence)))
+        : 3;
+      const voterId = resolveViewerId(r.initiatorId);
+      const voterName = auth.kind === 'guest'
+        ? auth.participant.displayName
+        : (typeof b.voterName === 'string' && b.voterName.trim() ? b.voterName.trim().slice(0, 40) : (r.owner?.trim() || '发起人'));
+      const roleTitle = auth.kind === 'guest'
+        ? auth.participant.roleTitle
+        : (typeof b.roleTitle === 'string' && b.roleTitle.trim() ? b.roleTitle.trim().slice(0, 40) : '房主');
+      const ballots = store.upsertBlindVoteBallot(round.id, {
+        voterId,
+        voterName,
+        ...(roleTitle ? { roleTitle } : {}),
+        stance: b.stance as BlindVoteStance,
+        reason,
+        confidence,
+        submittedAt: t,
+      });
+      // 广播仅含提交人数与已锁票人 ID，严格不泄露他人 stance / reason
+      const broadcastView = buildBlindVoteView(round, ballots, null, t, r.orch?.utterances);
+      publish(r.id, null, { type: 'blind_vote.update', round: broadcastView });
+      return json(200, { round: buildBlindVoteView(round, ballots, voterId, t, r.orch?.utterances) });
+    }
+    if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/blind-vote\/([\w-]+)\/reveal$/))) {
+      assertHost();
+      const r = session(g[1]);
+      const round = store.getBlindVoteRound(g[2]);
+      if (!round || round.sessionId !== r.id) throw new HttpError(404, 'blind vote round not found');
+      const t = now();
+      const revealed = store.markBlindVoteRevealed(round.id, t) ?? { ...round, status: 'revealed' as const, revealedAt: t };
+      const ballots = store.listBlindVoteBallots(round.id);
+      syncRevealedBallotsToHumanOpinions(r, revealed, ballots);
+      const fullView = buildBlindVoteView(revealed, ballots, null, t, r.orch?.utterances);
+      record(r.id, { type: 'blind_vote.update', round: fullView });
+      const fresh = store.get(r.id)!;
+      const decisionMap = computeLiveDecisionMap(fresh, store.getRebuttals(r.id));
+      return json(200, {
+        round: buildBlindVoteView(revealed, ballots, resolveViewerId(r.initiatorId), t, r.orch?.utterances),
+        ...(decisionMap ? { decisionMap } : {}),
+      });
+    }
+    if (req.method === 'GET' && (g = m(/^\/api\/sessions\/([\w-]+)\/files$/))) {
+      assertSessionAccess(g[1]);
+      const r = session(g[1]);
+      return json(200, { files: store.listDataFeeds(r.id) });
+    }
+    if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/files$/))) {
+      assertCanSpeak(g[1]);
+      const r = session(g[1]);
+      const contentType = String(req.headers['content-type'] ?? '').toLowerCase();
+      let fileName = '';
+      let mimeType: string | undefined;
+      let fileBuf: Buffer;
+      let uploadedBy = auth.kind === 'guest' ? auth.participant.displayName : (r.owner?.trim() || '我');
+
+      if (contentType.includes('application/json')) {
+        const b = await bodyWithLimit(req, Math.ceil(MAX_DATA_FEED_BYTES * 1.45) + 16_384);
+        fileName = text(b.fileName, 'fileName', 160);
+        mimeType = typeof b.mimeType === 'string' ? b.mimeType : undefined;
+        if (typeof b.contentBase64 === 'string' && b.contentBase64.length > 0) {
+          fileBuf = Buffer.from(b.contentBase64, 'base64');
+        } else if (typeof b.contentText === 'string' && b.contentText.length > 0) {
+          fileBuf = Buffer.from(b.contentText, 'utf8');
+        } else {
+          throw new HttpError(400, '请提供 contentBase64 或 contentText 文件内容');
+        }
+        if (auth.kind === 'host' && typeof b.uploadedBy === 'string' && b.uploadedBy.trim()) {
+          uploadedBy = b.uploadedBy.trim().slice(0, 40);
+        }
+      } else {
+        const rawHeaderName = req.headers['x-arkhe-filename'];
+        fileName = typeof rawHeaderName === 'string' && rawHeaderName.trim()
+          ? decodeURIComponent(rawHeaderName.trim()).slice(0, 160)
+          : '';
+        if (!fileName) throw new HttpError(400, '二进制上传需携带 x-arkhe-filename 请求头');
+        mimeType = contentType || undefined;
+        fileBuf = await rawBodyWithLimit(req, MAX_DATA_FEED_BYTES);
+      }
+
+      let attachment: DataFeedAttachment;
+      try {
+        attachment = parseLocalDataFeed({
+          id: randomUUID(),
+          sessionId: r.id,
+          fileName,
+          mimeType,
+          buffer: fileBuf,
+          uploadedBy,
+          uploadedAt: now(),
+        });
+      } catch (err: any) {
+        // 解析失败明确报错给用户，绝不静默吞掉或编造数字
+        throw new HttpError(422, String(err?.message ?? '本地文件解析失败，请检查文件格式是否完整'));
+      }
+      const files = store.insertDataFeed(attachment);
+      record(r.id, { type: 'data_feed.added', attachment });
+      return json(201, { attachment, files });
+    }
+    if (req.method === 'DELETE' && (g = m(/^\/api\/sessions\/([\w-]+)\/files\/([\w-]+)$/))) {
+      assertHost();
+      const r = session(g[1]);
+      const deleted = store.deleteDataFeed(r.id, g[2]);
+      if (!deleted) throw new HttpError(404, 'file not found');
+      record(r.id, { type: 'data_feed.removed', fileId: g[2] });
+      return json(200, { deleted: true, files: store.listDataFeeds(r.id) });
+    }
+    if (req.method === 'GET' && url.pathname === '/api/negotiations') {
+      assertHost();
+      const sessionId = url.searchParams.get('sessionId') || undefined;
+      const personaId = url.searchParams.get('personaId') || undefined;
+      return json(200, store.listNegotiationRehearsals({ sessionId, personaId }));
+    }
+    if (req.method === 'GET' && (g = m(/^\/api\/negotiations\/([\w-]+)$/))) {
+      assertHost();
+      const reh = store.getNegotiationRehearsal(g[1]);
+      if (!reh) throw new HttpError(404, 'negotiation rehearsal not found');
+      return json(200, reh);
+    }
+    if (req.method === 'POST' && url.pathname === '/api/negotiations') {
+      assertHost();
+      const b = await body(req);
+      const personaId = text(b.personaId, 'personaId', 80);
+      const persona = store.getPersona(personaId) as (ServerStoredPersona & { negotiationProfile?: PartnerNegotiationProfile }) | undefined;
+      if (!persona) throw new HttpError(404, 'persona not found');
+      const topic = text(b.topic, 'topic', 300);
+      const myGoal = text(b.myGoal, 'myGoal', 300);
+      const myBottomLine = text(b.myBottomLine, 'myBottomLine', 300);
+      const openingOffer = typeof b.openingOffer === 'string' && b.openingOffer.trim() ? b.openingOffer.trim().slice(0, 600) : undefined;
+      const difficulty: NegotiationDifficulty =
+        b.difficulty === 'tough' || b.difficulty === 'cooperative' ? b.difficulty : 'realistic';
+      const sessionId = typeof b.sessionId === 'string' && b.sessionId.trim() ? b.sessionId.trim() : null;
+      if (sessionId) session(sessionId);
+
+      const t = now();
+      const openingMsg = openingOffer || `今天想和你敲定「${topic}」，我的目标是「${myGoal}」。`;
+      const userTurn: NegotiationTurn = {
+        id: randomUUID(),
+        round: 1,
+        speaker: 'user',
+        message: openingMsg,
+        createdAt: t,
+      };
+      const rehearsal: NegotiationRehearsal = {
+        id: randomUUID(),
+        sessionId,
+        personaId: persona.id,
+        personaName: persona.name,
+        topic,
+        myGoal,
+        myBottomLine,
+        ...(openingOffer ? { openingOffer } : {}),
+        difficulty,
+        status: 'active',
+        rewindCount: 0,
+        turns: [userTurn],
+        summary: null,
+        createdAt: t,
+        updatedAt: t,
+      };
+      const twinTurn = await runNegotiationTwinTurn({
+        personaName: persona.name,
+        card: persona.card,
+        profile: persona.negotiationProfile,
+        rehearsal,
+        userMessage: openingMsg,
+        round: 1,
+      });
+      rehearsal.turns.push(twinTurn);
+      rehearsal.updatedAt = now();
+      store.saveNegotiationRehearsal(rehearsal);
+      syncPersonaNegotiationSources(persona.id);
+      if (sessionId) record(sessionId, { type: 'negotiation.updated', rehearsal });
+      return json(201, { rehearsal, userTurn, twinTurn });
+    }
+    if (req.method === 'POST' && (g = m(/^\/api\/negotiations\/([\w-]+)\/turn$/))) {
+      assertHost();
+      const reh = store.getNegotiationRehearsal(g[1]);
+      if (!reh) throw new HttpError(404, 'negotiation rehearsal not found');
+      const persona = store.getPersona(reh.personaId) as (ServerStoredPersona & { negotiationProfile?: PartnerNegotiationProfile }) | undefined;
+      if (!persona) throw new HttpError(404, 'persona not found');
+      const b = await body(req);
+      const message = text(b.message, 'message', 1000);
+      const concession = typeof b.concession === 'string' && b.concession.trim() ? b.concession.trim().slice(0, 300) : undefined;
+      const evidence = typeof b.evidence === 'string' && b.evidence.trim() ? b.evidence.trim().slice(0, 600) : undefined;
+      const nextRound = reh.turns.reduce((mx, t) => Math.max(mx, t.round), 0) + 1;
+      const userTurn: NegotiationTurn = {
+        id: randomUUID(),
+        round: nextRound,
+        speaker: 'user',
+        message,
+        ...(concession ? { concession } : {}),
+        ...(evidence ? { evidence } : {}),
+        createdAt: now(),
+      };
+      const twinTurn = await runNegotiationTwinTurn({
+        personaName: persona.name,
+        card: persona.card,
+        profile: persona.negotiationProfile,
+        rehearsal: reh,
+        userMessage: message,
+        concession,
+        evidence,
+        round: nextRound,
+      });
+      const updated: NegotiationRehearsal = {
+        ...reh,
+        status: 'active',
+        summary: null,
+        turns: [...reh.turns, userTurn, twinTurn],
+        updatedAt: now(),
+      };
+      store.saveNegotiationRehearsal(updated);
+      syncPersonaNegotiationSources(persona.id);
+      if (updated.sessionId) record(updated.sessionId, { type: 'negotiation.updated', rehearsal: updated });
+      return json(200, { rehearsal: updated, userTurn, twinTurn });
+    }
+    if (req.method === 'POST' && (g = m(/^\/api\/negotiations\/([\w-]+)\/rewind$/))) {
+      assertHost();
+      const reh = store.getNegotiationRehearsal(g[1]);
+      if (!reh) throw new HttpError(404, 'negotiation rehearsal not found');
+      const b = await body(req);
+      const toRound = typeof b.toRound === 'number' && Number.isFinite(b.toRound) ? Math.floor(b.toRound) : -1;
+      if (toRound < 0) throw new HttpError(400, 'toRound must be a non-negative integer');
+      const nextTurns = rewindNegotiationTurns(reh.turns, toRound);
+      const updated: NegotiationRehearsal = {
+        ...reh,
+        status: 'active',
+        summary: null,
+        rewindCount: (reh.rewindCount ?? 0) + 1,
+        turns: nextTurns,
+        updatedAt: now(),
+      };
+      store.saveNegotiationRehearsal(updated);
+      syncPersonaNegotiationSources(reh.personaId);
+      if (updated.sessionId) record(updated.sessionId, { type: 'negotiation.updated', rehearsal: updated });
+      return json(200, { rehearsal: updated });
+    }
+    if (req.method === 'POST' && (g = m(/^\/api\/negotiations\/([\w-]+)\/summary$/))) {
+      assertHost();
+      const reh = store.getNegotiationRehearsal(g[1]);
+      if (!reh) throw new HttpError(404, 'negotiation rehearsal not found');
+      const persona = store.getPersona(reh.personaId) as (ServerStoredPersona & { negotiationProfile?: PartnerNegotiationProfile }) | undefined;
+      const summary = buildNegotiationSummary(reh, persona?.negotiationProfile, now());
+      const updated: NegotiationRehearsal = {
+        ...reh,
+        status: 'completed',
+        summary,
+        updatedAt: now(),
+      };
+      store.saveNegotiationRehearsal(updated);
+      if (updated.sessionId) record(updated.sessionId, { type: 'negotiation.updated', rehearsal: updated });
+      return json(200, { rehearsal: updated, summary });
+    }
     if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/mention$/))) {
+      assertCanSpeak(g[1]);
       const b = await body(req);
       const r = session(g[1]);
       if (r.orch?.state === 'suspended') {
@@ -1835,12 +2753,47 @@ export function createApp(o: AppOptions): Server {
         : typeof b.newEvidence === 'string'
           ? b.newEvidence.trim().slice(0, MAX_TEXT) || undefined
           : (() => { throw new HttpError(400, 'newEvidence must be a string'); })();
-      const author = typeof b.author === 'string' && b.author.trim() ? b.author.trim().slice(0, 40) : '我';
+      const author = auth.kind === 'guest'
+        ? auth.participant.displayName
+        : (typeof b.author === 'string' && b.author.trim() ? b.author.trim().slice(0, 40) : (r.owner?.trim() || '我'));
 
-      const resolved = resolveMentionTargets(message, b.targetSeats, r.seats, r.guide.at(-1));
+      const participants = getSessionParticipantsWithHost(r);
+      const resolved = resolveMixedMentionTargets({
+        message,
+        targetSeats: b.targetSeats,
+        targetHumanIds: b.targetHumanIds,
+        sessionSeats: r.seats,
+        participants,
+        latestGuide: r.guide.at(-1),
+      });
       if (resolved.error) throw new HttpError(400, resolved.error);
-      if (inFlightMentions.has(r.id)) {
+      if (resolved.targetSeats.length > 0 && inFlightMentions.has(r.id)) {
         throw new HttpError(409, 'mention already in progress for this session');
+      }
+
+      const senderId = auth.kind === 'guest' ? auth.participant.id : r.initiatorId;
+      const roomMessage: RoomChatMessage = {
+        id: randomUUID(),
+        sessionId: r.id,
+        senderId,
+        senderName: author,
+        senderRole: auth.kind === 'guest' ? 'guest_human' : 'host',
+        text: message,
+        mentionedHumans: resolved.mentionedHumans,
+        mentionedSeats: resolved.targetSeats,
+        createdAt: now(),
+      };
+      store.insertRoomMessage(roomMessage);
+      record(r.id, { type: 'room.message', message: roomMessage });
+
+      // 若本条只 @ 了房间内真人（未点名任何 AI 顾问或分身），直接返回真人协同消息，不强行触发 AI 抢答
+      if (resolved.targetSeats.length === 0) {
+        return json(200, {
+          roomMessage,
+          mentionedHumans: resolved.mentionedHumans,
+          replies: [],
+          failedSeats: [],
+        });
       }
 
       inFlightMentions.add(r.id);
@@ -1857,7 +2810,14 @@ export function createApp(o: AppOptions): Server {
         }
         record(r.id, { type: 'human.note', note: userNote });
 
-        const seatTasks = resolved.targets.map(async (seatId) => {
+        const extraCollabContext = buildCollabExtraContext({
+          dataFeeds: store.listDataFeeds(r.id),
+          roomMessages: store.listRoomMessages(r.id),
+          participants,
+        });
+        const mergedEvidence = [newEvidence, extraCollabContext].filter(Boolean).join('\n') || undefined;
+
+        const seatTasks = resolved.targetSeats.map(async (seatId) => {
           record(r.id, { type: 'seat.chat.start', seat: seatId, author });
           const prior = findLatestUtterance(r, seatId);
           const seatSpec = r.seats.find((s) => s.id === seatId);
@@ -1866,7 +2826,7 @@ export function createApp(o: AppOptions): Server {
             row: r,
             seatId,
             message,
-            newEvidence,
+            newEvidence: mergedEvidence,
             author,
             prior,
           });
@@ -1931,7 +2891,7 @@ export function createApp(o: AppOptions): Server {
               failedSeats.push({ seat: item.value.seat, error: item.value.error });
             }
           } else {
-            const seatId = resolved.targets[idx];
+            const seatId = resolved.targetSeats[idx];
             const errMsg = String(item.reason?.message ?? item.reason);
             record(r.id, { type: 'seat.chat.error', seat: seatId, error: errMsg });
             failedSeats.push({ seat: seatId, error: errMsg });
@@ -1944,12 +2904,13 @@ export function createApp(o: AppOptions): Server {
             failedSeats,
           });
         }
-        return json(200, { userNote, replies, failedSeats });
+        return json(200, { userNote, roomMessage, mentionedHumans: resolved.mentionedHumans, replies, failedSeats });
       } finally {
         inFlightMentions.delete(r.id);
       }
     }
     if (req.method === 'POST' && (g = m(/^\/api\/sessions\/([\w-]+)\/orcad-sync$/))) {
+      assertHost();
       const b = await body(req);
       const r = session(g[1]);
       const actionRaw = b.action === undefined ? 'sync_gate' : b.action;
@@ -2014,20 +2975,166 @@ export function createApp(o: AppOptions): Server {
     throw new HttpError(404, 'not found');
   }
 
+  async function handlePublicCollabRoute(req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
+    const json = (status: number, v: unknown) => { res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(v)); };
+
+    // 1) 局域网一次性入房令牌核销（无需房主令牌，核销一次立即失效；默认只读旁听权限）
+    if (req.method === 'POST' && url.pathname === '/api/invites/redeem') {
+      const b = await body(req);
+      const inviteToken = text(b.token, 'token', 128);
+      const displayName = text(b.displayName, 'displayName', 40);
+      const roleTitle = typeof b.roleTitle === 'string' && b.roleTitle.trim() ? b.roleTitle.trim().slice(0, 40) : undefined;
+      const t = now();
+
+      const result = store.tx(() => {
+        const inv = store.getRoomInviteByToken(inviteToken);
+        if (!inv) throw new HttpError(404, '入房链接不存在或已失效');
+        if (inv.revokedAt) throw new HttpError(410, '该入房链接已被房主作废');
+        if (inv.usedAt) throw new HttpError(410, '该一次性入房链接已被使用，请让房主重新生成');
+        if (t >= inv.expiresAt) throw new HttpError(410, '该入房链接已过期，请让房主重新生成');
+        const sess = store.get(inv.sessionId);
+        if (!sess) throw new HttpError(404, '对应讨论房间不存在');
+
+        const participantId = `guest-human:${randomUUID()}`;
+        const accessToken = `arkhe-guest-${randomUUID()}-${randomBytes(12).toString('hex')}`;
+        const marked = store.markRoomInviteUsed(inv.id, participantId, displayName, t);
+        if (!marked) throw new HttpError(410, '该一次性入房链接已被使用');
+        const created = store.createRoomParticipant({
+          id: participantId,
+          sessionId: inv.sessionId,
+          displayName,
+          ...(roleTitle ? { roleTitle } : {}),
+          role: 'guest_human',
+          permission: inv.defaultPermission,
+          accessToken,
+          joinedAt: t,
+          lastSeenAt: t,
+          online: true,
+          kickedAt: null,
+        });
+        return { participant: created, sessionId: inv.sessionId };
+      });
+
+      const pubParticipant: RoomParticipant = {
+        id: result.participant.id,
+        sessionId: result.participant.sessionId,
+        displayName: result.participant.displayName,
+        ...(result.participant.roleTitle ? { roleTitle: result.participant.roleTitle } : {}),
+        role: result.participant.role,
+        permission: result.participant.permission,
+        joinedAt: result.participant.joinedAt,
+        lastSeenAt: result.participant.lastSeenAt,
+        online: true,
+      };
+      record(result.sessionId, { type: 'room.participant', participant: pubParticipant, action: 'joined' });
+      json(200, {
+        sessionId: result.sessionId,
+        participant: pubParticipant,
+        participantToken: result.participant.accessToken,
+      });
+      return true;
+    }
+
+    // 2) 3 分钟手机二选一情境问卷（合伙人本人局域网扫码填答，无需房主令牌）
+    let sm: RegExpExecArray | null;
+    if (req.method === 'GET' && (sm = /^\/api\/surveys\/([\w-]+)$/.exec(url.pathname))) {
+      const survey = store.getPartnerSurveyByToken(sm[1]);
+      if (!survey) throw new HttpError(404, '问卷链接不存在');
+      const t = now();
+      const status: PartnerMobileSurveyView['status'] = survey.submittedAt
+        ? 'submitted'
+        : t >= survey.expiresAt
+          ? 'expired'
+          : 'pending';
+      const persona = store.getPersona(survey.personaId) as (ServerStoredPersona & { negotiationProfile?: PartnerNegotiationProfile }) | undefined;
+      let divergenceCard = null;
+      if (survey.divergenceJson) {
+        try { divergenceCard = JSON.parse(survey.divergenceJson); } catch {}
+      }
+      const view: PartnerMobileSurveyView = {
+        personaId: survey.personaId,
+        personaName: survey.personaName,
+        ...(persona?.negotiationProfile?.roleTitle ? { roleTitle: persona.negotiationProfile.roleTitle } : {}),
+        status,
+        expiresAt: survey.expiresAt,
+        questions: [...PARTNER_MOBILE_SURVEY_QUESTIONS],
+        ...(divergenceCard ? { divergenceCard } : {}),
+      };
+      json(200, view);
+      return true;
+    }
+
+    if (req.method === 'POST' && (sm = /^\/api\/surveys\/([\w-]+)\/submit$/.exec(url.pathname))) {
+      const survey = store.getPartnerSurveyByToken(sm[1]);
+      if (!survey) throw new HttpError(404, '问卷链接不存在');
+      const t = now();
+      if (survey.submittedAt) throw new HttpError(410, '这份问卷已提交过，感谢填写');
+      if (t >= survey.expiresAt) throw new HttpError(410, '问卷链接已过期，请联系发起人重新生成');
+      const b = await body(req);
+      if (!Array.isArray(b.answers) || b.answers.length === 0) {
+        throw new HttpError(400, 'answers must be a non-empty array');
+      }
+      const validIds = new Set(PARTNER_MOBILE_SURVEY_QUESTIONS.map((q) => q.id));
+      const answers: PartnerMobileSurveyAnswer[] = [];
+      for (const item of b.answers) {
+        if (!item || typeof item !== 'object') throw new HttpError(400, 'invalid answer');
+        const qid = typeof (item as any).questionId === 'string' ? (item as any).questionId.trim() : '';
+        const ch = (item as any).choice;
+        if (!validIds.has(qid) || (ch !== 0 && ch !== 1)) {
+          throw new HttpError(400, `invalid survey answer for ${qid}`);
+        }
+        answers.push({ questionId: qid, choice: ch });
+      }
+      const existing = store.getPersona(survey.personaId) as (ServerStoredPersona & { negotiationProfile?: PartnerNegotiationProfile }) | undefined;
+      if (!existing) throw new HttpError(404, 'partner persona not found');
+      const merged = mergeMobileSurveyIntoPartner({
+        partnerName: existing.name,
+        card: existing.card,
+        profile: existing.negotiationProfile,
+        answers,
+        teamChoices: survey.teamChoices,
+        now: t,
+      });
+      const ok = store.submitPartnerSurvey(survey.token, JSON.stringify(answers), JSON.stringify(merged.divergenceCard), t);
+      if (!ok) throw new HttpError(410, '这份问卷已提交过');
+      const updated = store.updatePersonaProfile(
+        existing.id,
+        {
+          card: merged.card,
+          negotiationProfile: merged.negotiationProfile,
+          ...(existing.verified ? {} : { fidelityPct: merged.estimatedFidelityPct }),
+        },
+        t,
+      )!;
+      json(200, {
+        persona: sanitizePersonaResponse(updated),
+        divergenceCard: merged.divergenceCard,
+        estimatedFidelityPct: merged.estimatedFidelityPct,
+      });
+      return true;
+    }
+
+    return false;
+  }
+
   const server = createServer(async (req, res) => {
     const port = (server.address() as AddressInfo).port;
     const origin = req.headers.origin;
-    const selfOrigins = new Set([`http://127.0.0.1:${port}`, `http://localhost:${port}`]);
+    const allowLanActive = Boolean(o.allowLan) || store.hasAnyActiveLanInviteOrSurvey(now());
     try {
-      // 防 DNS rebinding：Host 只认本机；防跨站：Origin 只认白名单（含本服务同源）。
-      if (req.headers.host !== `127.0.0.1:${port}` && req.headers.host !== `localhost:${port}`) throw new HttpError(403, 'bad host');
+      // 防 DNS rebinding：只认本机与受控局域网私有 IPv4，严禁 0.0.0.0 与公网域名
+      if (!isAllowedHostHeader(req.headers.host, port, allowLanActive)) throw new HttpError(403, 'bad host');
       if (origin !== undefined) {
-        if (!origins.has(origin) && !selfOrigins.has(origin)) throw new HttpError(403, 'bad origin');
+        if (!isAllowedOriginHeader(origin, port, origins, allowLanActive)) throw new HttpError(403, 'bad origin');
         res.setHeader('access-control-allow-origin', origin);
         res.setHeader('vary', 'origin');
       }
       if (req.method === 'OPTIONS') {
-        res.writeHead(204, { 'access-control-allow-methods': 'GET, POST, PUT', 'access-control-allow-headers': 'content-type, x-arkhe-token, x-arkhe-viewer-id, last-event-id', 'access-control-max-age': '600' });
+        res.writeHead(204, {
+          'access-control-allow-methods': 'GET, POST, PUT, DELETE',
+          'access-control-allow-headers': 'content-type, x-arkhe-token, x-arkhe-viewer-id, x-arkhe-filename, last-event-id',
+          'access-control-max-age': '600',
+        });
         return res.end();
       }
       const url = new URL(req.url ?? '/', 'http://127.0.0.1');
@@ -2036,10 +3143,19 @@ export function createApp(o: AppOptions): Server {
         serveStatic(req, res, url.pathname, o.staticDir);
         return;
       }
+      if (await handlePublicCollabRoute(req, res, url)) return;
       // EventSource 不能带自定义头，SSE 允许用 ?token=
       const given = req.headers['x-arkhe-token'] ?? (url.pathname.endsWith('/events') ? url.searchParams.get('token') : null);
-      if (typeof given !== 'string' || !safeEqual(given, token)) throw new HttpError(401, 'bad token');
-      await route(req, res, url);
+      if (typeof given !== 'string' || !given) throw new HttpError(401, 'bad token');
+      let auth: AuthContext;
+      if (safeEqual(given, token)) {
+        auth = { kind: 'host' };
+      } else {
+        const participant = store.getParticipantByAccessToken(given);
+        if (!participant) throw new HttpError(401, 'bad token');
+        auth = { kind: 'guest', sessionId: participant.sessionId, participant };
+      }
+      await route(req, res, url, auth, port);
     } catch (e: any) {
       const status = e instanceof HttpError ? e.status : 500;
       if (status === 500) console.error(e);
@@ -2424,10 +3540,14 @@ function text(v: unknown, name: string, max = MAX_TEXT): string {
 }
 
 async function body(req: IncomingMessage): Promise<any> {
+  return bodyWithLimit(req, 64 * 1024);
+}
+
+async function bodyWithLimit(req: IncomingMessage, maxBytes: number): Promise<any> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const c of req as AsyncIterable<Buffer>) {
-    if ((size += c.length) > 64 * 1024) throw new HttpError(413, 'body too large');
+    if ((size += c.length) > maxBytes) throw new HttpError(413, 'body too large');
     chunks.push(c);
   }
   if (!chunks.length) return {};
@@ -2436,6 +3556,16 @@ async function body(req: IncomingMessage): Promise<any> {
     if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error();
     return v;
   } catch { throw new HttpError(400, 'body must be a JSON object'); }
+}
+
+async function rawBodyWithLimit(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const c of req as AsyncIterable<Buffer>) {
+    if ((size += c.length) > maxBytes) throw new HttpError(413, 'file too large');
+    chunks.push(c);
+  }
+  return Buffer.concat(chunks);
 }
 
 function serveStatic(req: IncomingMessage, res: ServerResponse, pathname: string, staticDir: string) {
@@ -2514,7 +3644,9 @@ export function resolveOrCreateServerToken(
 
 /** 入口：`ARKHE_CASSETTE=fixtures/golden/golden-01-go.json` 用录制回放，否则走真实 claude-cli + DSH。 */
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const port = Number(process.env.ARKHE_PORT ?? 8787);
+  const port = Number(process.env.ARKHE_PORT ?? process.env.PORT ?? 8787);
+  const lanEnabled = process.env.ARKHE_LAN === '1';
+  const bindHost = resolveSafeBindHost(process.env.ARKHE_BIND_HOST, lanEnabled);
   mkdirSync('.arkhe', { recursive: true, mode: 0o700 });
   const channels = new Map<ChannelId, SeatChannel>();
   if (process.env.ARKHE_CASSETTE) {
@@ -2543,12 +3675,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const app = createApp({
     store: new Store('.arkhe/arkhe.db'), router: new Router(channels, DEFAULT_BINDINGS), token,
     rsiDataDir: '.arkhe/rsi',
+    allowLan: lanEnabled || bindHost !== '127.0.0.1',
+    ...(bindHost !== '127.0.0.1' ? { lanIp: bindHost } : {}),
     ...(orcadClient ? { orcadClient } : {}),
     ...(staticDir ? { staticDir } : {}),
     ...(process.env.ARKHE_ORIGINS ? { origins: process.env.ARKHE_ORIGINS.split(',') } : {}),
   });
-  app.listen(port, '127.0.0.1', () => {
-    const url = `http://127.0.0.1:${port}/#t=${token}`;
+  app.listen(port, bindHost, () => {
+    const url = `http://${bindHost}:${port}/#t=${token}`;
     console.log(`arkhe server ${url}  token → .arkhe/token`);
     if (process.env.ARKHE_NO_OPEN !== '1') openBrowser(url);
   });

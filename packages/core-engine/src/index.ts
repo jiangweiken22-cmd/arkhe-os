@@ -17,3 +17,9 @@ export * from './openInquiry.js';
 export * from './rsi.js';
 export * from './advisorTemplates.js';
 export * from './coach.js';
+/* ==== M3.3 ==== */
+export * from './dataFeed.js';
+export * from './partnerTwin.js';
+export * from './blindVote.js';
+export * from './qrCode.js';
+/* ==== /M3.3 ==== */

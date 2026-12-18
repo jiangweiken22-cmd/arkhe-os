@@ -10,10 +10,11 @@ import {
 import type { Orchestration } from '@arkhe/core-engine/orchestrator';
 import {
   defaultCoreSeats,
-  type AudienceDraft, type BusinessTemplateId, type ChatRoomReplyRecord, type CoachNote, type CoachPreference, type Edition, type ForkPremise, type GuideTurn, type HumanOpinion, type Locale,
-  type MidRunNote, type OrcadSessionLink, type PersonaCard, type PersonaSeatTier, type Prediction, type SeatId, type SeatRebuttalRecord,
+  type AudienceDraft, type BlindVoteBallot, type BusinessTemplateId, type ChatRoomReplyRecord, type CoachNote, type CoachPreference, type DataFeedAttachment, type Edition, type ForkPremise, type GuideTurn, type HumanOpinion, type Locale,
+  type M33ServerEvent, type MidRunNote, type NegotiationRehearsal, type OrcadSessionLink, type PartnerNegotiationProfile, type PersonaCard, type PersonaSeatTier, type Prediction, type RoomChatMessage, type RoomParticipant, type RoomParticipantPermission, type SeatId, type SeatRebuttalRecord,
   type SeatSpec, type ServerEvent, type SessionMode, type SessionSource, type SessionState, type Verdict,
 } from '@arkhe/shared-contracts';
+import type { StoredBlindVoteRound } from '@arkhe/core-engine';
 import type { SeatModelChoice } from '@arkhe/seat-runtime';
 import type {
   HoldoutVerificationResult,
@@ -23,7 +24,41 @@ import type {
 
 export type ExtendedServerEvent =
   | ServerEvent<SeatId>
+  | M33ServerEvent
   | { type: 'session.grounded'; groundingBrief: GroundingBrief };
+
+export interface RoomInviteRow {
+  id: string;
+  sessionId: string;
+  token: string;
+  shortCode: string;
+  label?: string;
+  defaultPermission: RoomParticipantPermission;
+  createdAt: number;
+  expiresAt: number;
+  usedAt: number | null;
+  usedById: string | null;
+  usedByName: string | null;
+  revokedAt: number | null;
+}
+
+export interface RoomParticipantRow extends RoomParticipant {
+  accessToken: string;
+  kickedAt: number | null;
+}
+
+export interface PartnerSurveyRow {
+  id: string;
+  personaId: string;
+  personaName: string;
+  token: string;
+  teamChoices?: Record<string, 0 | 1>;
+  answersJson?: string | null;
+  divergenceJson?: string | null;
+  createdAt: number;
+  expiresAt: number;
+  submittedAt: number | null;
+}
 
 export interface PromotedRsiPatchRecord extends RsiCandidatePatch {
   promotedAt: number;
@@ -140,6 +175,34 @@ CREATE TABLE IF NOT EXISTS session_coach_notes(
   data_json TEXT NOT NULL, dismissed INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS user_preferences(
   key TEXT PRIMARY KEY, value_json TEXT NOT NULL, updated_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS room_invites(
+  id TEXT PRIMARY KEY, session_id TEXT NOT NULL, token TEXT UNIQUE NOT NULL, short_code TEXT NOT NULL,
+  label TEXT, default_permission TEXT NOT NULL DEFAULT 'read_only',
+  created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
+  used_at INTEGER, used_by_id TEXT, used_by_name TEXT, revoked_at INTEGER);
+CREATE TABLE IF NOT EXISTS room_participants(
+  id TEXT PRIMARY KEY, session_id TEXT NOT NULL, display_name TEXT NOT NULL, role_title TEXT,
+  role TEXT NOT NULL DEFAULT 'guest_human', permission TEXT NOT NULL DEFAULT 'read_only',
+  access_token TEXT UNIQUE NOT NULL, joined_at INTEGER NOT NULL, last_seen_at INTEGER NOT NULL, kicked_at INTEGER);
+CREATE TABLE IF NOT EXISTS room_messages(
+  id TEXT PRIMARY KEY, session_id TEXT NOT NULL, data_json TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS blind_vote_rounds(
+  id TEXT PRIMARY KEY, session_id TEXT NOT NULL, question TEXT NOT NULL, duration_sec INTEGER NOT NULL,
+  anonymous INTEGER NOT NULL DEFAULT 1, status TEXT NOT NULL DEFAULT 'open',
+  started_at INTEGER NOT NULL, ends_at INTEGER NOT NULL, revealed_at INTEGER, created_by TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS blind_vote_ballots(
+  round_id TEXT NOT NULL, voter_id TEXT NOT NULL, voter_name TEXT NOT NULL, role_title TEXT,
+  stance TEXT NOT NULL, reason TEXT NOT NULL, confidence INTEGER NOT NULL DEFAULT 3, submitted_at INTEGER NOT NULL,
+  PRIMARY KEY(round_id, voter_id));
+CREATE TABLE IF NOT EXISTS session_data_feeds(
+  id TEXT PRIMARY KEY, session_id TEXT NOT NULL, data_json TEXT NOT NULL, uploaded_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS partner_surveys(
+  id TEXT PRIMARY KEY, persona_id TEXT NOT NULL, persona_name TEXT NOT NULL, token TEXT UNIQUE NOT NULL,
+  team_choices_json TEXT, answers_json TEXT, divergence_json TEXT,
+  created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, submitted_at INTEGER);
+CREATE TABLE IF NOT EXISTS negotiation_rehearsals(
+  id TEXT PRIMARY KEY, session_id TEXT, persona_id TEXT NOT NULL, data_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
 `;
 
 export class Store {
@@ -166,6 +229,7 @@ export class Store {
     try { this.db.exec("ALTER TABLE audience_calibration ADD COLUMN history TEXT NOT NULL DEFAULT '[]'"); } catch {}
     try { this.db.exec("ALTER TABLE personas ADD COLUMN option_swap_json TEXT NOT NULL DEFAULT '{}'"); } catch {}
     try { this.db.exec('ALTER TABLE personas ADD COLUMN verification_meta_json TEXT'); } catch {}
+    try { this.db.exec('ALTER TABLE personas ADD COLUMN negotiation_profile_json TEXT'); } catch {}
   }
 
   tx<T>(fn: () => T): T {
@@ -436,6 +500,12 @@ export class Store {
     const verified = Boolean(meta.verified);
     const seatTier: PersonaSeatTier = meta.seatTier === 'core_eligible' && verified ? 'core_eligible' : 'guest';
     const coreSeatEligible = Boolean(meta.coreSeatEligible && verified);
+    let negotiationProfile: PartnerNegotiationProfile | undefined;
+    if (row.negotiation_profile_json) {
+      try {
+        negotiationProfile = JSON.parse(row.negotiation_profile_json) as PartnerNegotiationProfile;
+      } catch {}
+    }
     return {
       id: row.id,
       name: row.name,
@@ -455,9 +525,10 @@ export class Store {
       coreSeatEligible,
       ...(typeof meta.verificationSummary === 'string' ? { verificationSummary: meta.verificationSummary } : {}),
       consentConfirmed: Boolean(row.consent_confirmed),
+      ...(negotiationProfile ? { negotiationProfile } : {}),
       createdAt: Number(row.created_at),
       updatedAt: Number(row.updated_at),
-    };
+    } as ServerStoredPersona & { negotiationProfile?: PartnerNegotiationProfile };
   }
 
   savePersona(p: ServerStoredPersona, optionSwapMap: Record<string, boolean> = {}): void {
@@ -741,5 +812,354 @@ export class Store {
       } catch {}
     }
     return count;
+  }
+
+  /* ---------- M3.3 局域网一次性邀请 / 真人房间 / 30 秒盲投 / 本地喂数 / 三源分身与谈判预演 ---------- */
+
+  updatePersonaProfile(
+    id: string,
+    patch: { card?: PersonaCard; negotiationProfile?: PartnerNegotiationProfile; fidelityPct?: number },
+    updatedAt = Date.now(),
+  ): (ServerStoredPersona & { negotiationProfile?: PartnerNegotiationProfile }) | undefined {
+    const cur = this.getPersona(id);
+    if (!cur) return undefined;
+    const nextCard = patch.card ?? cur.card;
+    const nextProfile = patch.negotiationProfile ?? (cur as ServerStoredPersona & { negotiationProfile?: PartnerNegotiationProfile }).negotiationProfile;
+    const nextFidelity = patch.fidelityPct !== undefined ? patch.fidelityPct : cur.fidelityPct ?? null;
+    this.db.prepare(
+      'UPDATE personas SET card_json = ?, negotiation_profile_json = ?, fidelity_pct = ?, updated_at = ? WHERE id = ?',
+    ).run(
+      JSON.stringify(nextCard),
+      nextProfile ? JSON.stringify(nextProfile) : null,
+      nextFidelity,
+      updatedAt,
+      id,
+    );
+    return this.getPersona(id) as (ServerStoredPersona & { negotiationProfile?: PartnerNegotiationProfile }) | undefined;
+  }
+
+  createRoomInvite(inv: RoomInviteRow): RoomInviteRow {
+    this.db.prepare(
+      'INSERT INTO room_invites(id, session_id, token, short_code, label, default_permission, created_at, expires_at, used_at, used_by_id, used_by_name, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    ).run(
+      inv.id, inv.sessionId, inv.token, inv.shortCode, inv.label ?? null, inv.defaultPermission,
+      inv.createdAt, inv.expiresAt, inv.usedAt, inv.usedById, inv.usedByName, inv.revokedAt,
+    );
+    return inv;
+  }
+
+  listRoomInvites(sessionId: string): RoomInviteRow[] {
+    const rows = this.db.prepare(
+      'SELECT * FROM room_invites WHERE session_id = ? ORDER BY created_at DESC, rowid DESC',
+    ).all(sessionId) as Record<string, any>[];
+    return rows.map((r) => ({
+      id: r.id,
+      sessionId: r.session_id,
+      token: r.token,
+      shortCode: r.short_code,
+      ...(r.label ? { label: r.label } : {}),
+      defaultPermission: r.default_permission === 'speak' ? 'speak' : 'read_only',
+      createdAt: Number(r.created_at),
+      expiresAt: Number(r.expires_at),
+      usedAt: r.used_at !== null && r.used_at !== undefined ? Number(r.used_at) : null,
+      usedById: r.used_by_id ?? null,
+      usedByName: r.used_by_name ?? null,
+      revokedAt: r.revoked_at !== null && r.revoked_at !== undefined ? Number(r.revoked_at) : null,
+    }));
+  }
+
+  hasAnyActiveLanInviteOrSurvey(now: number): boolean {
+    const inv = this.db.prepare(
+      'SELECT 1 FROM room_invites WHERE revoked_at IS NULL AND expires_at > ? LIMIT 1',
+    ).get(now);
+    if (inv) return true;
+    const part = this.db.prepare(
+      'SELECT 1 FROM room_participants WHERE kicked_at IS NULL LIMIT 1',
+    ).get();
+    if (part) return true;
+    const surv = this.db.prepare(
+      'SELECT 1 FROM partner_surveys WHERE expires_at > ? LIMIT 1',
+    ).get(now);
+    return Boolean(surv);
+  }
+
+  getRoomInviteByToken(token: string): RoomInviteRow | undefined {
+    const r = this.db.prepare('SELECT * FROM room_invites WHERE token = ? OR short_code = ?').get(token, token) as Record<string, any> | undefined;
+    if (!r) return undefined;
+    return {
+      id: r.id,
+      sessionId: r.session_id,
+      token: r.token,
+      shortCode: r.short_code,
+      ...(r.label ? { label: r.label } : {}),
+      defaultPermission: r.default_permission === 'speak' ? 'speak' : 'read_only',
+      createdAt: Number(r.created_at),
+      expiresAt: Number(r.expires_at),
+      usedAt: r.used_at !== null && r.used_at !== undefined ? Number(r.used_at) : null,
+      usedById: r.used_by_id ?? null,
+      usedByName: r.used_by_name ?? null,
+      revokedAt: r.revoked_at !== null && r.revoked_at !== undefined ? Number(r.revoked_at) : null,
+    };
+  }
+
+  markRoomInviteUsed(inviteId: string, usedById: string, usedByName: string, usedAt: number): boolean {
+    const r = this.db.prepare(
+      'UPDATE room_invites SET used_at = ?, used_by_id = ?, used_by_name = ? WHERE id = ? AND used_at IS NULL AND revoked_at IS NULL',
+    ).run(usedAt, usedById, usedByName, inviteId);
+    return r.changes > 0;
+  }
+
+  revokeRoomInvite(sessionId: string, inviteId: string, revokedAt: number): boolean {
+    const r = this.db.prepare(
+      'UPDATE room_invites SET revoked_at = ? WHERE id = ? AND session_id = ? AND used_at IS NULL AND revoked_at IS NULL',
+    ).run(revokedAt, inviteId, sessionId);
+    return r.changes > 0;
+  }
+
+  createRoomParticipant(p: RoomParticipantRow): RoomParticipantRow {
+    this.db.prepare(
+      'INSERT INTO room_participants(id, session_id, display_name, role_title, role, permission, access_token, joined_at, last_seen_at, kicked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    ).run(
+      p.id, p.sessionId, p.displayName, p.roleTitle ?? null, p.role, p.permission,
+      p.accessToken, p.joinedAt, p.lastSeenAt, p.kickedAt,
+    );
+    return p;
+  }
+
+  private mapParticipantRow(r: Record<string, any>): RoomParticipantRow {
+    return {
+      id: r.id,
+      sessionId: r.session_id,
+      displayName: r.display_name,
+      ...(r.role_title ? { roleTitle: r.role_title } : {}),
+      role: r.role === 'host' ? 'host' : 'guest_human',
+      permission: r.permission === 'speak' ? 'speak' : 'read_only',
+      accessToken: r.access_token,
+      joinedAt: Number(r.joined_at),
+      lastSeenAt: Number(r.last_seen_at),
+      online: r.kicked_at === null || r.kicked_at === undefined,
+      kickedAt: r.kicked_at !== null && r.kicked_at !== undefined ? Number(r.kicked_at) : null,
+    };
+  }
+
+  getParticipantByAccessToken(accessToken: string): RoomParticipantRow | undefined {
+    const r = this.db.prepare(
+      'SELECT * FROM room_participants WHERE access_token = ? AND kicked_at IS NULL',
+    ).get(accessToken) as Record<string, any> | undefined;
+    return r ? this.mapParticipantRow(r) : undefined;
+  }
+
+  listRoomParticipants(sessionId: string): RoomParticipant[] {
+    const rows = this.db.prepare(
+      'SELECT * FROM room_participants WHERE session_id = ? AND kicked_at IS NULL ORDER BY joined_at ASC, rowid ASC',
+    ).all(sessionId) as Record<string, any>[];
+    return rows.map((r) => {
+      const p = this.mapParticipantRow(r);
+      return {
+        id: p.id,
+        sessionId: p.sessionId,
+        displayName: p.displayName,
+        ...(p.roleTitle ? { roleTitle: p.roleTitle } : {}),
+        role: p.role,
+        permission: p.permission,
+        joinedAt: p.joinedAt,
+        lastSeenAt: p.lastSeenAt,
+        online: p.online,
+      };
+    });
+  }
+
+  updateParticipantPermission(
+    sessionId: string,
+    participantId: string,
+    permission: RoomParticipantPermission,
+    nowMs: number,
+  ): RoomParticipant | undefined {
+    const r = this.db.prepare(
+      'UPDATE room_participants SET permission = ?, last_seen_at = ? WHERE id = ? AND session_id = ? AND kicked_at IS NULL',
+    ).run(permission, nowMs, participantId, sessionId);
+    if (r.changes === 0) return undefined;
+    return this.listRoomParticipants(sessionId).find((p) => p.id === participantId);
+  }
+
+  kickRoomParticipant(sessionId: string, participantId: string, kickedAt: number): RoomParticipant | undefined {
+    const existing = this.listRoomParticipants(sessionId).find((p) => p.id === participantId);
+    if (!existing) return undefined;
+    this.db.prepare(
+      'UPDATE room_participants SET kicked_at = ? WHERE id = ? AND session_id = ? AND kicked_at IS NULL',
+    ).run(kickedAt, participantId, sessionId);
+    return { ...existing, online: false };
+  }
+
+  insertRoomMessage(msg: RoomChatMessage): void {
+    this.db.prepare(
+      'INSERT INTO room_messages(id, session_id, data_json, created_at) VALUES (?, ?, ?, ?)',
+    ).run(msg.id, msg.sessionId, JSON.stringify(msg), msg.createdAt);
+  }
+
+  listRoomMessages(sessionId: string): RoomChatMessage[] {
+    const rows = this.db.prepare(
+      'SELECT data_json FROM room_messages WHERE session_id = ? ORDER BY created_at ASC, rowid ASC',
+    ).all(sessionId) as { data_json: string }[];
+    return rows.map((r) => JSON.parse(r.data_json) as RoomChatMessage);
+  }
+
+  createBlindVoteRound(round: StoredBlindVoteRound): StoredBlindVoteRound {
+    this.db.prepare(
+      'INSERT INTO blind_vote_rounds(id, session_id, question, duration_sec, anonymous, status, started_at, ends_at, revealed_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    ).run(
+      round.id, round.sessionId, round.question, round.durationSec, round.anonymous ? 1 : 0,
+      round.status, round.startedAt, round.endsAt, round.revealedAt, round.createdBy,
+    );
+    return round;
+  }
+
+  private mapBlindVoteRound(r: Record<string, any>): StoredBlindVoteRound {
+    return {
+      id: r.id,
+      sessionId: r.session_id,
+      question: r.question,
+      durationSec: Number(r.duration_sec),
+      anonymous: Boolean(r.anonymous),
+      status: r.status === 'revealed' ? 'revealed' : 'open',
+      startedAt: Number(r.started_at),
+      endsAt: Number(r.ends_at),
+      revealedAt: r.revealed_at !== null && r.revealed_at !== undefined ? Number(r.revealed_at) : null,
+      createdBy: r.created_by,
+    };
+  }
+
+  getBlindVoteRound(roundId: string): StoredBlindVoteRound | undefined {
+    const r = this.db.prepare('SELECT * FROM blind_vote_rounds WHERE id = ?').get(roundId) as Record<string, any> | undefined;
+    return r ? this.mapBlindVoteRound(r) : undefined;
+  }
+
+  listBlindVoteRounds(sessionId: string): StoredBlindVoteRound[] {
+    const rows = this.db.prepare(
+      'SELECT * FROM blind_vote_rounds WHERE session_id = ? ORDER BY started_at DESC, rowid DESC',
+    ).all(sessionId) as Record<string, any>[];
+    return rows.map((r) => this.mapBlindVoteRound(r));
+  }
+
+  markBlindVoteRevealed(roundId: string, revealedAt: number): StoredBlindVoteRound | undefined {
+    this.db.prepare(
+      "UPDATE blind_vote_rounds SET status = 'revealed', revealed_at = COALESCE(revealed_at, ?) WHERE id = ?",
+    ).run(revealedAt, roundId);
+    return this.getBlindVoteRound(roundId);
+  }
+
+  upsertBlindVoteBallot(roundId: string, ballot: BlindVoteBallot): BlindVoteBallot[] {
+    this.db.prepare(
+      'INSERT INTO blind_vote_ballots(round_id, voter_id, voter_name, role_title, stance, reason, confidence, submitted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(round_id, voter_id) DO UPDATE SET voter_name = excluded.voter_name, role_title = excluded.role_title, stance = excluded.stance, reason = excluded.reason, confidence = excluded.confidence, submitted_at = excluded.submitted_at',
+    ).run(
+      roundId, ballot.voterId, ballot.voterName, ballot.roleTitle ?? null,
+      ballot.stance, ballot.reason, ballot.confidence, ballot.submittedAt,
+    );
+    return this.listBlindVoteBallots(roundId);
+  }
+
+  listBlindVoteBallots(roundId: string): BlindVoteBallot[] {
+    const rows = this.db.prepare(
+      'SELECT * FROM blind_vote_ballots WHERE round_id = ? ORDER BY submitted_at ASC, rowid ASC',
+    ).all(roundId) as Record<string, any>[];
+    return rows.map((r) => ({
+      voterId: r.voter_id,
+      voterName: r.voter_name,
+      ...(r.role_title ? { roleTitle: r.role_title } : {}),
+      stance: r.stance as BlindVoteBallot['stance'],
+      reason: r.reason,
+      confidence: Number(r.confidence),
+      submittedAt: Number(r.submitted_at),
+    }));
+  }
+
+  insertDataFeed(feed: DataFeedAttachment): DataFeedAttachment[] {
+    this.db.prepare(
+      'INSERT INTO session_data_feeds(id, session_id, data_json, uploaded_at) VALUES (?, ?, ?, ?)',
+    ).run(feed.id, feed.sessionId, JSON.stringify(feed), feed.uploadedAt);
+    return this.listDataFeeds(feed.sessionId);
+  }
+
+  listDataFeeds(sessionId: string): DataFeedAttachment[] {
+    const rows = this.db.prepare(
+      'SELECT data_json FROM session_data_feeds WHERE session_id = ? ORDER BY uploaded_at ASC, rowid ASC',
+    ).all(sessionId) as { data_json: string }[];
+    return rows.map((r) => JSON.parse(r.data_json) as DataFeedAttachment);
+  }
+
+  deleteDataFeed(sessionId: string, fileId: string): boolean {
+    const r = this.db.prepare('DELETE FROM session_data_feeds WHERE id = ? AND session_id = ?').run(fileId, sessionId);
+    return r.changes > 0;
+  }
+
+  createPartnerSurvey(s: PartnerSurveyRow): PartnerSurveyRow {
+    this.db.prepare(
+      'INSERT INTO partner_surveys(id, persona_id, persona_name, token, team_choices_json, answers_json, divergence_json, created_at, expires_at, submitted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    ).run(
+      s.id, s.personaId, s.personaName, s.token,
+      s.teamChoices ? JSON.stringify(s.teamChoices) : null,
+      s.answersJson ?? null, s.divergenceJson ?? null,
+      s.createdAt, s.expiresAt, s.submittedAt,
+    );
+    return s;
+  }
+
+  getPartnerSurveyByToken(token: string): PartnerSurveyRow | undefined {
+    const r = this.db.prepare('SELECT * FROM partner_surveys WHERE token = ?').get(token) as Record<string, any> | undefined;
+    if (!r) return undefined;
+    let teamChoices: Record<string, 0 | 1> | undefined;
+    if (r.team_choices_json) {
+      try { teamChoices = JSON.parse(r.team_choices_json) as Record<string, 0 | 1>; } catch {}
+    }
+    return {
+      id: r.id,
+      personaId: r.persona_id,
+      personaName: r.persona_name,
+      token: r.token,
+      ...(teamChoices ? { teamChoices } : {}),
+      answersJson: r.answers_json ?? null,
+      divergenceJson: r.divergence_json ?? null,
+      createdAt: Number(r.created_at),
+      expiresAt: Number(r.expires_at),
+      submittedAt: r.submitted_at !== null && r.submitted_at !== undefined ? Number(r.submitted_at) : null,
+    };
+  }
+
+  submitPartnerSurvey(token: string, answersJson: string, divergenceJson: string, submittedAt: number): boolean {
+    const r = this.db.prepare(
+      'UPDATE partner_surveys SET answers_json = ?, divergence_json = ?, submitted_at = ? WHERE token = ? AND submitted_at IS NULL',
+    ).run(answersJson, divergenceJson, submittedAt, token);
+    return r.changes > 0;
+  }
+
+  saveNegotiationRehearsal(reh: NegotiationRehearsal): NegotiationRehearsal {
+    this.db.prepare(
+      'INSERT OR REPLACE INTO negotiation_rehearsals(id, session_id, persona_id, data_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+    ).run(reh.id, reh.sessionId ?? null, reh.personaId, JSON.stringify(reh), reh.createdAt, reh.updatedAt);
+    return reh;
+  }
+
+  getNegotiationRehearsal(id: string): NegotiationRehearsal | undefined {
+    const r = this.db.prepare('SELECT data_json FROM negotiation_rehearsals WHERE id = ?').get(id) as { data_json: string } | undefined;
+    return r ? (JSON.parse(r.data_json) as NegotiationRehearsal) : undefined;
+  }
+
+  listNegotiationRehearsals(filter: { sessionId?: string; personaId?: string } = {}): NegotiationRehearsal[] {
+    if (filter.sessionId) {
+      const rows = this.db.prepare(
+        'SELECT data_json FROM negotiation_rehearsals WHERE session_id = ? ORDER BY updated_at DESC, rowid DESC',
+      ).all(filter.sessionId) as { data_json: string }[];
+      return rows.map((r) => JSON.parse(r.data_json) as NegotiationRehearsal);
+    }
+    if (filter.personaId) {
+      const rows = this.db.prepare(
+        'SELECT data_json FROM negotiation_rehearsals WHERE persona_id = ? ORDER BY updated_at DESC, rowid DESC',
+      ).all(filter.personaId) as { data_json: string }[];
+      return rows.map((r) => JSON.parse(r.data_json) as NegotiationRehearsal);
+    }
+    const rows = this.db.prepare(
+      'SELECT data_json FROM negotiation_rehearsals ORDER BY updated_at DESC, rowid DESC LIMIT 50',
+    ).all() as { data_json: string }[];
+    return rows.map((r) => JSON.parse(r.data_json) as NegotiationRehearsal);
   }
 }

@@ -1,18 +1,34 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
-import type { ModelChannelBinding, SeatSpec } from '@arkhe/shared-contracts';
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type DragEvent,
+  type KeyboardEvent,
+  type RefObject,
+} from 'react';
+import type {
+  DataFeedAttachment,
+  ModelChannelBinding,
+  RoomParticipant,
+  SeatSpec,
+} from '@arkhe/shared-contracts';
 import { copy } from './shellCopy';
 import { ArrowUpIcon } from './icons';
 import {
   applyMentionCompletion,
-  buildMentionCandidates,
   detectActiveMention,
   detectActiveSlash,
-  filterMentionCandidates,
   filterSlashCommands,
   parseSlashCommand,
   type ParsedSlashCommand,
   type SlashCommandDef,
 } from './orcaWorkbench';
+import { buildMixedMentionCandidates, filterMixedMentionCandidates } from './mixedMention';
+
+const ACCEPTED_FILE_TYPES = '.pdf,.xlsx,.xls,.csv,.tsv,.txt';
 
 export interface ComposerProps {
   value: string;
@@ -26,6 +42,16 @@ export interface ComposerProps {
   seats?: readonly SeatSpec[];
   bindings?: readonly ModelChannelBinding[];
   onSlashCommand?(cmd: ParsedSlashCommand): void;
+  /** M3.3 同房真人参与者：传入后 `@` 菜单自动支持真人和顾问混编点名 */
+  participants?: readonly RoomParticipant[];
+  /** M3.3 已喂入本场讨论的本地文件列表（PDF / Excel / CSV） */
+  attachments?: readonly DataFeedAttachment[];
+  /** M3.3 本地回形针/拖入文件回调：解析失败时抛错或返回错误信息，界面直接明示给用户 */
+  onUploadFile?(file: File): Promise<void>;
+  /** M3.3 移除已喂入文件 */
+  onRemoveAttachment?(fileId: string): void;
+  /** M3.3 正在本机解析文件 */
+  uploadingFile?: boolean;
 }
 
 export function Composer({
@@ -40,18 +66,29 @@ export function Composer({
   seats,
   bindings,
   onSlashCommand,
+  participants,
+  attachments = [],
+  onUploadFile,
+  onRemoveAttachment,
+  uploadingFile = false,
 }: ComposerProps) {
   const composing = useRef(false);
   const localRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const ref = inputRef ?? localRef;
   const [cursorPos, setCursorPos] = useState(0);
   const [activeIndex, setActiveIndex] = useState(0);
   const [userNavigated, setUserNavigated] = useState(false);
   const [dismissedKey, setDismissedKey] = useState<string | null>(null);
+  const [dragOver, setDragOver] = useState(false);
+  const [fileError, setFileError] = useState<string | null>(null);
 
   const canSend = value.trim().length > 0 && !disabled && !busy;
 
-  const candidates = useMemo(() => buildMentionCandidates(seats, bindings), [seats, bindings]);
+  const candidates = useMemo(
+    () => buildMixedMentionCandidates(seats, bindings, participants),
+    [seats, bindings, participants],
+  );
   const mentionMatch = useMemo(
     () => (inSession && !disabled ? detectActiveMention(value, cursorPos) : null),
     [inSession, disabled, value, cursorPos],
@@ -62,7 +99,7 @@ export function Composer({
   );
 
   const mentionList = useMemo(
-    () => (mentionMatch ? filterMentionCandidates(candidates, mentionMatch.query) : []),
+    () => (mentionMatch ? filterMixedMentionCandidates(candidates, mentionMatch.query) : []),
     [candidates, mentionMatch],
   );
   const slashList = useMemo(
@@ -98,6 +135,50 @@ export function Composer({
     const el = ref.current;
     if (!el) return;
     setCursorPos(el.selectionStart ?? value.length);
+  };
+
+  const handleFiles = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    if (!onUploadFile) {
+      setFileError('当前页面尚未开启本地文件读取，请先进入一场讨论后再拖入文件');
+      return;
+    }
+    setFileError(null);
+    for (const file of Array.from(fileList)) {
+      try {
+        await onUploadFile(file);
+      } catch (e: unknown) {
+        const msg = e instanceof Error ? e.message : String(e);
+        setFileError(`「${file.name}」读取失败：${msg}`);
+        break;
+      }
+    }
+  };
+
+  const onFileInputChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    void handleFiles(files).finally(() => {
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    });
+  };
+
+  const onDragOver = (e: DragEvent<HTMLDivElement>) => {
+    if (!inSession || disabled || !onUploadFile) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+    if (!dragOver) setDragOver(true);
+  };
+
+  const onDragLeave = (e: DragEvent<HTMLDivElement>) => {
+    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+    setDragOver(false);
+  };
+
+  const onDrop = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setDragOver(false);
+    if (!inSession || disabled) return;
+    void handleFiles(e.dataTransfer.files);
   };
 
   const selectMention = (label: string) => {
@@ -258,12 +339,19 @@ export function Composer({
     });
   };
 
+  const showAttachBtn = inSession && Boolean(onUploadFile);
+
   return (
-    <div className="composer-shell">
+    <div
+      className={`composer-shell${dragOver ? ' is-dragover' : ''}`}
+      onDragOver={onDragOver}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
+    >
       {showMentionMenu && (
-        <div className="orca-mention-menu" role="listbox" aria-label="点名群内专家">
+        <div className="orca-mention-menu" role="listbox" aria-label="点名在场真人或顾问">
           <div className="orca-menu-head">
-            <span>点名专家实时回应</span>
+            <span>点名真人队友或顾问回应</span>
             <span className="meta">↑↓ 选择 · Tab/回车补全</span>
           </div>
           {mentionList.map((item, idx) => {
@@ -273,7 +361,7 @@ export function Composer({
                 type="button"
                 role="option"
                 aria-selected={selected}
-                key={item.id}
+                key={`${item.kind}:${item.id}`}
                 className={`orca-menu-item${selected ? ' on' : ''}`}
                 onMouseDown={(e) => {
                   e.preventDefault();
@@ -281,7 +369,7 @@ export function Composer({
                 }}
               >
                 <span className="orca-menu-primary">@{item.label}</span>
-                <span className="orca-menu-badge">{item.badge}</span>
+                <span className={`orca-menu-badge kind-${item.kind}`}>{item.badge}</span>
               </button>
             );
           })}
@@ -316,7 +404,70 @@ export function Composer({
         </div>
       )}
 
+      {attachments.length > 0 && (
+        <div className="m33-feed-strip" aria-label="已喂入的本地数据文件">
+          {attachments.map((att) => (
+            <div className="m33-feed-chip" key={att.id} title={att.summary}>
+              <span className="m33-feed-type">{att.fileType.toUpperCase()}</span>
+              <span className="m33-feed-name">{att.fileName}</span>
+              <span className="m33-feed-meta">{att.summary}</span>
+              {onRemoveAttachment && (
+                <button
+                  type="button"
+                  className="m33-feed-del"
+                  aria-label={`移除文件 ${att.fileName}`}
+                  onClick={() => onRemoveAttachment(att.id)}
+                >
+                  ×
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {fileError && (
+        <div className="m33-feed-error" role="alert">
+          <span>{fileError}</span>
+          <button type="button" className="rp-link-btn" onClick={() => setFileError(null)}>
+            知道了
+          </button>
+        </div>
+      )}
+
+      {dragOver && (
+        <div className="m33-drop-banner">松手即可在本机读取 PDF / Excel / CSV 里的真实数字（文件不出本机）</div>
+      )}
+
       <div className={`composer${disabled ? ' busy' : ''}`}>
+        {showAttachBtn && (
+          <>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept={ACCEPTED_FILE_TYPES}
+              multiple
+              hidden
+              onChange={onFileInputChange}
+            />
+            <button
+              type="button"
+              className="m33-clip-btn"
+              disabled={disabled || uploadingFile}
+              aria-label="喂入本地 PDF、Excel 或 CSV 文件"
+              title="点这里或把本地 PDF / Excel / CSV 拖进来，只在本机读取数字，绝不外发"
+              onClick={() => fileInputRef.current?.click()}
+            >
+              {uploadingFile ? (
+                <span className="spin" aria-hidden="true" />
+              ) : (
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+                </svg>
+              )}
+            </button>
+          </>
+        )}
         <textarea
           ref={ref}
           rows={1}
@@ -352,7 +503,7 @@ export function Composer({
               className="composer-hint-pill"
               onClick={() => triggerPrefix('@')}
             >
-              @点名专家
+              @点名真人或顾问
             </button>
             <button
               type="button"
@@ -361,6 +512,16 @@ export function Composer({
             >
               /斜杠指令
             </button>
+            {showAttachBtn && (
+              <button
+                type="button"
+                className="composer-hint-pill"
+                disabled={uploadingFile}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                {uploadingFile ? '本机读取中…' : '喂本地表格 / PDF'}
+              </button>
+            )}
           </div>
           <span className="composer-shortcut-tip">⌘K 快速跳转 · Enter 发送</span>
         </div>
