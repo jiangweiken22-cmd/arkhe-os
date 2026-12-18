@@ -15,8 +15,10 @@
     "@arkhe/core-engine": "*",
     "@arkhe/i18n-locales": "*",
     "@arkhe/shared-contracts": "*",
+    "@excalidraw/excalidraw": "^0.18.1",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+    "react-dom": "^18.3.1",
+    "yjs": "^13.6.33"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

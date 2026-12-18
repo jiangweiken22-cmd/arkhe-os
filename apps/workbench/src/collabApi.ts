@@ -305,3 +305,33 @@ export function deleteSessionFile(
     { method: 'DELETE' },
   );
 }
+
+/* ---------- 5. M4.0 协同白板一键送交顾问团点评 ---------- */
+
+export interface WhiteboardAnalyzeRequest {
+  textNotes: string[];
+  snapshotPngBase64?: string | null;
+  elementCount: number;
+  templateUsed?: string | null;
+  prompt?: string;
+}
+
+export interface WhiteboardAnalyzeResponse {
+  ok?: boolean;
+  summary?: string;
+  reply?: unknown;
+  replies?: unknown[];
+  roomMessage?: RoomChatMessage;
+  message?: string;
+}
+
+export function analyzeWhiteboard(
+  sessionId: string,
+  body: WhiteboardAnalyzeRequest,
+): Promise<WhiteboardAnalyzeResponse> {
+  return collabRequest<WhiteboardAnalyzeResponse>(`${sess(sessionId)}/whiteboard/analyze`, {
+    ...body,
+    locale: getActiveLocale(),
+    clientHour: getClientHour(),
+  });
+}

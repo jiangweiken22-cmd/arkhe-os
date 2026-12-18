@@ -7,6 +7,7 @@ import {
 import type { ErrorItem } from './thread';
 import { AudienceCalibrationForm } from './AudienceCalibrationForm';
 import { BlindVotePanel, isAsyncManualVote } from './BlindVotePanel';
+import { CollabWhiteboardPanel } from './CollabWhiteboardPanel';
 import { Composer } from './Composer';
 import { CloseIcon, MenuIcon, MoonIcon, PanelRightIcon, SlidersIcon, SunIcon } from './icons';
 import { InvitePanel } from './InvitePanel';
@@ -17,6 +18,7 @@ import { SeatsConfigPanel, type GuestDraft } from './SeatsConfigPanel';
 import { Settings } from './Settings';
 import { Sidebar } from './Sidebar';
 import { ThreadView } from './ThreadView';
+import { VoiceMeetingBar } from './VoiceMeetingBar';
 import { getCopy } from './shellCopy';
 import {
   appendUndecidedPremise,
@@ -92,6 +94,8 @@ export function Shell({ wb }: { wb: Workbench }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [collabOpen, setCollabOpen] = useState(false);
   const [collabTab, setCollabTab] = useState<'invite' | 'vote'>('invite');
+  const [whiteboardOpen, setWhiteboardOpen] = useState(false);
+  const [whiteboardWide, setWhiteboardWide] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [enginePopoverOpen, setEnginePopoverOpen] = useState(false);
   const [titleExpanded, setTitleExpanded] = useState(false);
@@ -152,6 +156,8 @@ export function Shell({ wb }: { wb: Workbench }) {
     setEnginePopoverOpen(false);
     setMoreMenuOpen(false);
     setCollabOpen(false);
+    setWhiteboardOpen(false);
+    setWhiteboardWide(false);
     setPanelTab('tools');
     setPanelOpen(wb.currentId !== null && !drawerOverlay);
     prevHasProcessRef.current = false;
@@ -480,6 +486,7 @@ export function Shell({ wb }: { wb: Workbench }) {
       const current = wbRef.current;
       if (e.key === 'Escape') {
         if (jumpOpen) setJumpOpen(false);
+        else if (whiteboardOpen) setWhiteboardOpen(false);
         else if (collabOpen) setCollabOpen(false);
         else if (settingsOpen) setSettingsOpen(false);
         else if (moreMenuOpen) setMoreMenuOpen(false);
@@ -510,7 +517,7 @@ export function Shell({ wb }: { wb: Workbench }) {
     };
     addEventListener('keydown', onKey);
     return () => removeEventListener('keydown', onKey);
-  }, [jumpOpen, collabOpen, settingsOpen, moreMenuOpen, enginePopoverOpen, narrow, sidebarOpen, drawerOverlay, panelOpen]);
+  }, [jumpOpen, whiteboardOpen, collabOpen, settingsOpen, moreMenuOpen, enginePopoverOpen, narrow, sidebarOpen, drawerOverlay, panelOpen]);
 
   const dismissError = useCallback((id: string) => {
     setDismissed((prev) => new Set(prev).add(id));
@@ -672,6 +679,16 @@ export function Shell({ wb }: { wb: Workbench }) {
                       role="menuitem"
                       onClick={() => {
                         setMoreMenuOpen(false);
+                        setWhiteboardOpen((v) => !v);
+                      }}
+                    >
+                      <span>{whiteboardOpen ? t('收起协同白板', 'Close whiteboard') : t('打开协同白板', 'Open whiteboard')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
                         handleOpenCompare();
                       }}
                     >
@@ -804,6 +821,55 @@ export function Shell({ wb }: { wb: Workbench }) {
             </div>
           )}
         </div>
+
+        {/* M4.0 Session Live Collaboration Sub-bar: Voice Call + Shared Whiteboard */}
+        {!isEmpty && wb.currentId && (
+          <div className="collab-subbar" role="region" aria-label={t('实时协同工具条', 'Live collaboration bar')}>
+            <VoiceMeetingBar
+              sessionId={wb.currentId}
+              collabClient={wb.collabClient}
+              peers={wb.collabPeers}
+              selfPeer={wb.selfPeer}
+            />
+            <div className="collab-subbar-right">
+              <button
+                type="button"
+                className={`wb-entry-btn${whiteboardOpen ? ' active' : ''}`}
+                aria-pressed={whiteboardOpen}
+                data-whiteboard-trigger="true"
+                onClick={() => setWhiteboardOpen((v) => !v)}
+              >
+                <span className={`wb-entry-dot${wb.collabPeers.some((p) => p.onWhiteboard) ? ' live' : ''}`} aria-hidden="true" />
+                <span>{t('协同白板', 'Whiteboard')}</span>
+                {wb.collabPeers.filter((p) => p.onWhiteboard).length > 0 && (
+                  <span className="wb-entry-cnt num">· {wb.collabPeers.filter((p) => p.onWhiteboard).length}</span>
+                )}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* M4.0 Lazy-loaded Collaborative Whiteboard Workspace */}
+        {!isEmpty && wb.currentId && whiteboardOpen && (
+          <CollabWhiteboardPanel
+            open={whiteboardOpen}
+            sessionId={wb.currentId}
+            collabClient={wb.collabClient}
+            collabStatus={wb.collabStatus}
+            peers={wb.collabPeers}
+            readOnly={wb.isReadOnlyGuest}
+            theme={theme}
+            wide={whiteboardWide}
+            onToggleWide={() => setWhiteboardWide((v) => !v)}
+            onClose={() => setWhiteboardOpen(false)}
+            onAnalyzed={() => void wb.refreshCurrentSession()}
+            onFallbackDiscuss={(promptText) => {
+              setWhiteboardOpen(false);
+              handleSupplementToComposer(promptText);
+            }}
+            onNotify={wb.notify}
+          />
+        )}
 
         {/* Live Blind Vote Banner right below topbar so guests can vote in one click */}
         {liveVoteOpen && liveVote && (
@@ -1104,6 +1170,10 @@ export function Shell({ wb }: { wb: Workbench }) {
           calibrationHistory={wb.calibrationHistory}
           onApplyBusinessTemplate={wb.applyBusinessTemplate}
           savingSeats={wb.savingSeats}
+          isReadOnlyGuest={wb.isReadOnlyGuest}
+          collabConnected={wb.collabStatus === 'connected'}
+          remoteLedgerPatch={wb.remoteLedgerPatch}
+          onBroadcastLedgerPatch={wb.broadcastLedgerPatch}
           partnerAutoOpenTick={partnerOpenTick}
           onOpenNegotiationPractice={handleOpenNegotiationPractice}
           seatsConfigSlot={
