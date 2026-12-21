@@ -1,0 +1,41 @@
+name: Feature Request
+description: Propose a practical decision tool, advisor pack, collaboration workflow, or export capability
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What Real Business Decision Problem Does This Solve?
+      description: Explain the real-world scenario (founder bet, solo OPC check, remote teaching room, or cross-border advisory) in plain language.
+      placeholder: "When running a remote cross-border pricing review with an overseas partner..."
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Feature Category
+      options:
+        - Business Advisor Templates & Hard-Veto Rules
+        - Multiplayer Room (Whiteboard, Voice/Screen Share, Blind Votes, Invites)
+        - Multi-Currency Calculators & Cashflow Stress Testing
+        - Partner Twin, Negotiation Rehearsal & Buyer Simulation
+        - Reports, Redacted Briefs, Docker Self-Hosting & MCP Integration
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Workflow (In Plain Language)
+      description: How should a non-technical founder, student, or advisor experience this feature?
+      placeholder: "Add a one-click option inside the comparison panel to..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: boundaries
+    attributes:
+      label: Privacy, Guardrail & License Considerations (Optional)
+      description: Note any privacy masking, guest visibility, or permissive-license requirements.

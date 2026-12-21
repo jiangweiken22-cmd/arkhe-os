@@ -1,0 +1,39 @@
+# Local one-command container setup (binds strictly to host loopback 127.0.0.1:8787)
+# Quick start:
+#   docker compose up -d --build
+#   docker compose logs arkhe-os
+# For public HTTPS remote deployment with Caddy, use `docker-compose.remote.yml`.
+
+services:
+  arkhe-os:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: arkhe-os-local
+    restart: unless-stopped
+    environment:
+      ARKHE_PORT: "8787"
+      ARKHE_BIND_HOST: "0.0.0.0"
+      ARKHE_PUBLIC_ORIGIN: "${ARKHE_PUBLIC_ORIGIN:-http://127.0.0.1:8787}"
+      ARKHE_ACCESS_SECRET: "${ARKHE_ACCESS_SECRET:-}"
+      ARKHE_NO_OPEN: "1"
+      ARKHE_CASSETTE: "${ARKHE_CASSETTE:-}"
+      ARKHE_OFFLINE_GROUNDING: "${ARKHE_OFFLINE_GROUNDING:-0}"
+      ARKHE_OPENAI_BASE_URL: "${ARKHE_OPENAI_BASE_URL:-http://host.docker.internal:8326/v1}"
+      ARKHE_OPENAI_API_KEY: "${ARKHE_OPENAI_API_KEY:-}"
+      DSH_OPENAI_GATEWAY_API_KEY: "${DSH_OPENAI_GATEWAY_API_KEY:-}"
+      ARKHE_OLLAMA_HOST: "${ARKHE_OLLAMA_HOST:-http://host.docker.internal:11434}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - arkhe_local_data:/app/.arkhe
+    ports:
+      - "127.0.0.1:8787:8787"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  arkhe_local_data:

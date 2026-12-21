@@ -1,0 +1,71 @@
+name: Bug Report
+description: Report a reproducible bug in the decision engine, collaboration room, calculators, Docker setup, or MCP tools
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! **Privacy reminder:** Please use synthetic example numbers and never paste real tokens (`.arkhe/token`), API keys, or confidential business contracts.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected Area
+      options:
+        - Advisor Panel, 5-Question Gate, Hard Vetoes & Anti-Sycophancy Lock
+        - Shared Whiteboard (Excalidraw + Yjs), WebRTC Voice & Blind Votes
+        - 12 Synced Multi-Currency Calculators & 12-Month Cashflow Chart
+        - Partner Twin, Negotiation Practice & 60-Buyer Check
+        - Local Privacy, Offline Mode, Docker Self-Hosting & Workspace Auth
+        - Local Stdio MCP Server (apps/mcp)
+    validations:
+      required: true
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What Happened?
+      description: Describe the actual behavior vs. what you expected in plain language.
+      placeholder: "When switching currency from CNY to USD while two teammates are in the room..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      description: Minimal steps so maintainers can reproduce the issue locally.
+      placeholder: |
+        1. Start server with `PORT=8790 ARKHE_CASSETTE=fixtures/golden/golden-01-go.json npm start`
+        2. Open discussion room and click...
+        3. Observe error...
+    validations:
+      required: true
+
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: How Are You Running ArkheOS?
+      options:
+        - Local Node.js (127.0.0.1)
+        - Local Docker Compose (docker-compose.yml)
+        - Remote Self-Hosted Docker + HTTPS (docker-compose.remote.yml)
+        - Local Stdio MCP Client (Claude Code / Codex / Orca)
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: OS, Browser & Node.js Info
+      placeholder: "macOS 15 / Ubuntu 24.04 · Node.js 22.14.0 · Chrome 131"
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized Terminal or Browser Console Output (Optional)
+      description: Strip any tokens or private paths before pasting.
+      render: shell

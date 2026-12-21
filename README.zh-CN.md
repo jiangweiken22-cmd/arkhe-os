@@ -10,12 +10,39 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/jiangweiken22-cmd/arkhe-os/actions/workflows/ci.yml"><img src="https://github.com/jiangweiken22-cmd/arkhe-os/actions/workflows/ci.yml/badge.svg" alt="CI 状态" /></a>
+  <a href="https://github.com/jiangweiken22-cmd/arkhe-os/releases/tag/v1.0.0"><img src="https://img.shields.io/badge/Release-v1.0.0-2563eb.svg" alt="Release v1.0.0" /></a>
+  <a href="https://jiangweiken22-cmd.github.io/arkhe-os/?lang=zh"><img src="https://img.shields.io/badge/在线视频展映-中文_%7C_EN_1080p-0f766e.svg" alt="在线双语视频展映" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-3355e0.svg" alt="License: MIT" /></a>
   <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13-339933.svg?logo=nodedotjs&logoColor=white" alt="Node.js >= 22.13" />
   <img src="https://img.shields.io/badge/TypeScript-5.7-3178c6.svg?logo=typescript&logoColor=white" alt="TypeScript 5.7" />
   <img src="https://img.shields.io/badge/MCP-7%20个本地%20Stdio%20工具-7c3aed.svg" alt="本地 MCP 服务" />
   <img src="https://img.shields.io/badge/语言-简体中文%20%7C%20繁體中文%20%7C%20English-0ea5e9.svg" alt="多语言" />
 </p>
+
+---
+
+## 中英双语实机介绍视频（在线流式秒播）
+
+点击下方任意封面图，即可在浏览器中通过 HTTP Range 在线流式观看（无需等待整片下载，自带可点击跳转的章节时间点按钮），或直接从 [GitHub Release `v1.0.0`](https://github.com/jiangweiken22-cmd/arkhe-os/releases/tag/v1.0.0) 下载 `1920×1080` 高清原片：
+
+| English Full Walkthrough (`06:59` · `1080p HD` · `76 MB`) | 中文完整功能介绍 (`10:13` · `1080p 高清有声` · `84 MB`) |
+| :--- | :--- |
+| [![Watch ArkheOS English Walkthrough](./docs/media/video-cover-en.jpg)](https://jiangweiken22-cmd.github.io/arkhe-os/?lang=en) | [![观看源策 ArkheOS 中文完整介绍](./docs/media/video-cover-zh.jpg)](https://jiangweiken22-cmd.github.io/arkhe-os/?lang=zh) |
+| **[▶ Watch Online](https://jiangweiken22-cmd.github.io/arkhe-os/?lang=en)** · **[⬇ Download 1080p MP4](https://github.com/jiangweiken22-cmd/arkhe-os/releases/download/v1.0.0/ArkheOS-Overview-EN.mp4)** | **[▶ 在线流式观看](https://jiangweiken22-cmd.github.io/arkhe-os/?lang=zh)** · **[⬇ 下载高清原片](https://github.com/jiangweiken22-cmd/arkhe-os/releases/download/v1.0.0/ArkheOS-Overview-ZH.mp4)** |
+| **Chapters:** `00:00` Why yes-man chatbots fold · `00:51` Bilingual entry & 7 templates · `01:33` 5-question stop-loss & SQLite privacy · `02:14` 9 seats, 5 hard vetoes & anti-sycophancy lock · `03:07` Partner twin & rewindable rehearsal · `03:27` Excalidraw+Yjs whiteboard, WebRTC voice & blind votes · `04:20` 12 synced 5-currency calculators & cashflow breach · `04:53` 60-buyer test & redacted briefs · `05:31` Remote adult scenarios & paid human mentors | **核心章节：** `00:00` 为什么普通聊天 AI 会滑跪 · `00:44` 白话双入口与守好老本行 · `01:29` 立项五问硬止损与本机断网 · `02:24` 9 席顾问、5 席代码级硬否决与反滑跪锁 · `03:16` 合伙人分身 10 题盲测与可倒带谈判 · `03:56` 多人实时白板一键送审 · `04:36` WebRTC 语音共享屏与盲投脑图 · `05:25` 五币种 12 项同步算账与止损沙盘 · `06:17` 60 人防客套测价与脱敏简报 · `07:13` 远程成人四大场景与收费真人导师 |
+
+---
+
+## 核心功能实机界面一览
+
+| 9 席顾问团、立项五问硬止损与五币种联动工具 | 5 席代码级红线否决与服务端反滑跪拦截 |
+| :--- | :--- |
+| ![9 席顾问团与立项五问止损门禁](./docs/media/shot-zh-01.jpg) | ![5 席代码级红线否决与反滑跪锁](./docs/media/shot-zh-02.jpg) |
+| 正式立项前强制写清最多亏多少钱就停手与唯一全职负责人，含糊填写当场拦截；右侧五币种（`CNY / USD / EUR / GBP / SGD`）算账小工具全房同步。 | 法务、行业合规、跨境贸易、财税与技术 5 位底线专家握有代码级硬否决权；拿不出新合同、批文或真实收款数据，反驳施压绝不改口放水。 |
+| **Excalidraw + Yjs 共享白板、WebRTC 语音条与合伙人谈判练手** | **60 人防客套买家测价、价格曲线与房主私密定心教练** |
+| ![共享协作白板、WebRTC 语音条与谈判练手](./docs/media/shot-zh-03.jpg) | ![60 人防客套买家测价与私密定心教练](./docs/media/shot-zh-04.jpg) |
+| 同屏共创九宫格生意画布、一键脱敏送顾问挑刺，顶栏自带 2–8 人 WebRTC 语音与共享屏，右侧内置三源合伙人分身与可倒带一对一谈判演练。 | 自动把“听着不错、我先收藏”折算为拒买，压回诚实购买意愿区间并醒目标注「模拟，非实证」；房主专属私密定心提醒对来宾与导出报告自动剥离。 |
 
 ---
 
@@ -185,9 +212,16 @@ npm run mcp
 
 内置 7 个 MCP 工具：`start_decision`、`answer`、`get_result`、`ask_advisor`、`ground_decision`、`get_rsi_status`、`orcad_status`。
 
-### 3. 远程 Docker 自托管（带自动 HTTPS）
+### 3. Docker 一键体验（本机回环容器 / 远程 HTTPS 自托管）
 
-完整步骤见 [`deploy/REMOTE_DEPLOY.md`](./deploy/REMOTE_DEPLOY.md) 与 [`deploy/Caddyfile.example`](./deploy/Caddyfile.example)：
+本机一键容器启动（通过根目录 [`docker-compose.yml`](./docker-compose.yml) 严格仅映射本机 `127.0.0.1:8787` 并挂载 `.arkhe` 持久化数据卷）：
+
+```bash
+docker compose up -d --build
+docker compose logs arkhe-os   # 查看输出的 http://127.0.0.1:8787/#t=... 本机访问链接
+```
+
+远程多工作区隔离部署（带 Caddy 自动 HTTPS）完整步骤见 [`deploy/REMOTE_DEPLOY.md`](./deploy/REMOTE_DEPLOY.md) 与 [`deploy/Caddyfile.example`](./deploy/Caddyfile.example)：
 
 ```bash
 ARKHE_ACCESS_SECRET="$(openssl rand -hex 32)" \
@@ -237,12 +271,13 @@ npm test                 # 运行单测、白话门禁、白板/语音协作与�
 
 ---
 
-## 中英文实机介绍视频
+## 中英文实机视频与社区协作规范
 
-| 语言 | 成片文件与说明 |
-| :--- | :--- |
-| **中文完整介绍视频** | `ArkheOS_项目详细介绍.mp4`（时长 `10:13`，`1920×1080` 实机演示，将在 GitHub Releases 挂载） |
-| **英文完整介绍视频** | `ArkheOS_Project_Overview_EN.mp4`（时长 `06:59`，`1920×1080` 实机演示，将在 GitHub Releases 挂载） |
+- **在线双语流式展映页（GitHub Pages）**：<https://jiangweiken22-cmd.github.io/arkhe-os/>（[中文直达 `?lang=zh`](https://jiangweiken22-cmd.github.io/arkhe-os/?lang=zh) · [English `?lang=en`](https://jiangweiken22-cmd.github.io/arkhe-os/?lang=en)）
+- **Release `v1.0.0` 发布页**：<https://github.com/jiangweiken22-cmd/arkhe-os/releases/tag/v1.0.0>
+  - 中文 `1080p` 原片（`10:13`，`84 MB`）：[`ArkheOS-Overview-ZH.mp4`](https://github.com/jiangweiken22-cmd/arkhe-os/releases/download/v1.0.0/ArkheOS-Overview-ZH.mp4)
+  - 英文 `1080p` 原片（`06:59`，`76 MB`）：[`ArkheOS-Overview-EN.mp4`](https://github.com/jiangweiken22-cmd/arkhe-os/releases/download/v1.0.0/ArkheOS-Overview-EN.mp4)
+- **贡献与安全披露指南**：详见 [`CONTRIBUTING.md`](./CONTRIBUTING.md) 与 [`SECURITY.md`](./SECURITY.md)。
 
 ---
 

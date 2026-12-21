@@ -2,8 +2,10 @@
 
 > **Audience & Writing Standard**: Plain human language for founders, solo builders (OPCs), teams, educators, and cross-border advisors worldwide. Every claim matches real working code and honest boundaries.
 >
-> **Official Trilogy Repositories**:
+> **Official Trilogy Repositories & Live Showcase**:
 > - **ArkheOS (源策)**: https://github.com/jiangweiken22-cmd/arkhe-os
+> - **Online Bilingual Video Showcase**: https://jiangweiken22-cmd.github.io/arkhe-os/ ([English `?lang=en`](https://jiangweiken22-cmd.github.io/arkhe-os/?lang=en) · [中文 `?lang=zh`](https://jiangweiken22-cmd.github.io/arkhe-os/?lang=zh))
+> - **Release `v1.0.0` & 1080p Videos**: https://github.com/jiangweiken22-cmd/arkhe-os/releases/tag/v1.0.0
 > - **ArkheCamp (源点少年)**: https://github.com/jiangweiken22-cmd/arkhe-camp
 > - **ArkheCoplay (源创)**: https://github.com/jiangweiken22-cmd/arkhe-coplay
 
@@ -31,7 +33,7 @@ ai-agents, decision-support, multi-agent, local-first, privacy-first, business-s
 
 ---
 
-## 3. Social Preview Card Copy (1280×640 OG Image Text)
+## 3. Social Preview Card Copy (1280×640 OG Image Text — `docs/media/social-preview.png`)
 
 ### English
 - **Eyebrow**: `ARKHE ECOSYSTEM TRILOGY · PART 1 · MIT OPEN SOURCE`
@@ -65,7 +67,9 @@ ai-agents, decision-support, multi-agent, local-first, privacy-first, business-s
 >
 > **Honest boundaries**: Remote deployment is self-hosted Docker with isolated workspaces (not a hosted public multi-tenant SaaS); built-in WebRTC voice/screen sharing targets 2–8 person rooms (no cloud recording or transcripts); Markdown reports and amount-hidden read-only web briefs work today while Word/PowerPoint exports remain on the roadmap. The software is 100% MIT open source; separately, we offer paid access to a real human business & AI mentor team for remote AI teaching, global AI education, OPC coaching, and cross-border advisory.
 >
-> Try a full recorded session offline with zero API keys (requires Node.js `>= 22.13`): `cp .env.example .env && npm install && PORT=8790 ARKHE_CASSETTE=fixtures/golden/golden-01-go.json npm start`. Repo: https://github.com/jiangweiken22-cmd/arkhe-os — feedback welcome!
+> Try a full recorded session offline with zero API keys (requires Node.js `>= 22.13`): `cp .env.example .env && npm install && PORT=8790 ARKHE_CASSETTE=fixtures/golden/golden-01-go.json npm start`.
+> - Repo: https://github.com/jiangweiken22-cmd/arkhe-os
+> - Live 1080p Walkthrough Player (EN / 中文): https://jiangweiken22-cmd.github.io/arkhe-os/?lang=en — feedback welcome!
 
 ### 4.2 Reddit (`r/selfhosted`, `r/LocalLLaMA`, `r/Entrepreneur`)
 **Title:** `[Open Source / MIT] ArkheOS: A local-first multiplayer business decision room with 5 hard vetoes, Excalidraw+Yjs whiteboard, WebRTC voice & 12 synced cashflow calculators`
@@ -100,6 +104,7 @@ ai-agents, decision-support, multi-agent, local-first, privacy-first, business-s
   5. 默认本机 `127.0.0.1` + SQLite 零云端追踪，支持纯本机断网模式（Ollama）与本机 AI 帮手扫描、本地 PDF/Excel/CSV 解析、远程 Docker 多工作区隔离部署与 7 工具本地 MCP。
 - **远程成人场景、生态互补与坦诚边界**：支持远程 AI 教学与实战演练、AI 教育出海、OPC 个人公司商业辅导与跨境商业咨询；与专注学习 AI 与基础商业知识并动手完善项目 idea 的 ArkheCamp（在线教学 + 博士团队真人后台老师，服务线上线下结合的 Arkhe Youth 孵化营与远程成人）无缝衔接。软件 MIT 开源免费，平台背后提供**收费的高规格真人商业导师与 AI 导师团队**（随时咨询、留言、连线或会议）。坦诚交代当前边界：自托管 Docker 非公有云 SaaS、语音面向 2–8 人小房间、目前支持 Markdown 与隐藏金额的公开只读简报（Word/PPT 导出在路线图中）。
 - **零密钥试跑（需 Node.js `>= 22.13`）**：`cp .env.example .env && npm install && PORT=8790 ARKHE_CASSETTE=fixtures/golden/golden-01-go.json npm start`
+- **在线中文 1080p 实机演示（流式秒播）**：https://jiangweiken22-cmd.github.io/arkhe-os/?lang=zh
 - **生态仓库**：ArkheOS（https://github.com/jiangweiken22-cmd/arkhe-os）｜ArkheCamp（https://github.com/jiangweiken22-cmd/arkhe-camp）｜ArkheCoplay（https://github.com/jiangweiken22-cmd/arkhe-coplay）。
 
 ### 4.5 微信公众号首发长文大纲
@@ -125,9 +130,10 @@ ai-agents, decision-support, multi-agent, local-first, privacy-first, business-s
 - **12 Room-Synced Multi-Currency Calculators**: `CNY / USD / EUR / GBP / SGD` single saved session ledger synced live across permitted teammates and connected to a 12-month after-tax cashflow stop-loss chart.
 - **Partner Twin, Buyer Check & Privacy**: 3-source partner twin verified by a 10-question blind accuracy check, rewindable 1-on-1 negotiation rehearsal, 60-buyer polite-rejection check, 5-column parallel branch comparison, 42-case holdout quality self-check, local PDF/Excel/CSV parsing, local-only offline Ollama mode, local AI helper radar, 7-tool local stdio MCP server, and self-hosted Docker + `WorkspaceAuthGate`.
 
-### Walkthrough Videos
-- English: `ArkheOS_Project_Overview_EN.mp4` (`06:59`, `1920×1080`)
-- Chinese: `ArkheOS_项目详细介绍.mp4` (`10:13`, `1920×1080`)
+### Walkthrough Videos (`v1.0.0`)
+- Online Bilingual Streaming Showcase: https://jiangweiken22-cmd.github.io/arkhe-os/
+- English (`06:59`, `1920×1080`, `76 MB`): [Watch Online](https://jiangweiken22-cmd.github.io/arkhe-os/?lang=en) · [Download `ArkheOS-Overview-EN.mp4`](https://github.com/jiangweiken22-cmd/arkhe-os/releases/download/v1.0.0/ArkheOS-Overview-EN.mp4)
+- 中文 (`10:13`, `1920×1080`, `84 MB`): [在线流式观看](https://jiangweiken22-cmd.github.io/arkhe-os/?lang=zh) · [下载 `ArkheOS-Overview-ZH.mp4`](https://github.com/jiangweiken22-cmd/arkhe-os/releases/download/v1.0.0/ArkheOS-Overview-ZH.mp4)
 
 ### Honest Scope & Roadmap
 - Self-hosted Docker + `WorkspaceAuthGate` (not a hosted public multi-tenant cloud SaaS).

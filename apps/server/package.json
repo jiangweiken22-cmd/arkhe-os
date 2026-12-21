@@ -7,6 +7,28 @@
   "engines": {
     "node": ">=22.13.0"
   },
+  "exports": {
+    "./dist/server.js": {
+      "types": "./src/server.ts",
+      "node": "./dist/server.js",
+      "default": "./dist/server.js"
+    },
+    "./dist/store.js": {
+      "types": "./src/store.ts",
+      "node": "./dist/store.js",
+      "default": "./dist/store.js"
+    },
+    "./server": {
+      "types": "./src/server.ts",
+      "node": "./dist/server.js",
+      "default": "./dist/server.js"
+    },
+    "./store": {
+      "types": "./src/store.ts",
+      "node": "./dist/store.js",
+      "default": "./dist/store.js"
+    }
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",

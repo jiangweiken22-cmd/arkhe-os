@@ -10,12 +10,39 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/jiangweiken22-cmd/arkhe-os/actions/workflows/ci.yml"><img src="https://github.com/jiangweiken22-cmd/arkhe-os/actions/workflows/ci.yml/badge.svg" alt="CI Status" /></a>
+  <a href="https://github.com/jiangweiken22-cmd/arkhe-os/releases/tag/v1.0.0"><img src="https://img.shields.io/badge/Release-v1.0.0-2563eb.svg" alt="Release v1.0.0" /></a>
+  <a href="https://jiangweiken22-cmd.github.io/arkhe-os/"><img src="https://img.shields.io/badge/Video_Showcase-EN_%7C_中文_1080p-0f766e.svg" alt="Online Bilingual Video Showcase" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-3355e0.svg" alt="License: MIT" /></a>
   <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13-339933.svg?logo=nodedotjs&logoColor=white" alt="Node.js >= 22.13" />
   <img src="https://img.shields.io/badge/TypeScript-5.7-3178c6.svg?logo=typescript&logoColor=white" alt="TypeScript 5.7" />
   <img src="https://img.shields.io/badge/MCP-7%20Local%20Stdio%20Tools-7c3aed.svg" alt="Local MCP Server" />
   <img src="https://img.shields.io/badge/Languages-English%20%7C%20简体中文%20%7C%20繁體中文-0ea5e9.svg" alt="Languages" />
 </p>
+
+---
+
+## Bilingual Product Walkthrough Videos
+
+Click either cover below to stream instantly in your browser via HTTP Range (zero waiting for full download, with interactive chapter timestamps), or download the full `1920×1080` MP4 directly from [GitHub Release `v1.0.0`](https://github.com/jiangweiken22-cmd/arkhe-os/releases/tag/v1.0.0):
+
+| English Full Walkthrough (`06:59` · `1080p HD` · `76 MB`) | 中文完整功能介绍 (`10:13` · `1080p 高清有声` · `84 MB`) |
+| :--- | :--- |
+| [![Watch ArkheOS English Walkthrough](./docs/media/video-cover-en.jpg)](https://jiangweiken22-cmd.github.io/arkhe-os/?lang=en) | [![观看源策 ArkheOS 中文完整介绍](./docs/media/video-cover-zh.jpg)](https://jiangweiken22-cmd.github.io/arkhe-os/?lang=zh) |
+| **[▶ Watch Online](https://jiangweiken22-cmd.github.io/arkhe-os/?lang=en)** · **[⬇ Download 1080p MP4](https://github.com/jiangweiken22-cmd/arkhe-os/releases/download/v1.0.0/ArkheOS-Overview-EN.mp4)** | **[▶ 在线流式观看](https://jiangweiken22-cmd.github.io/arkhe-os/?lang=zh)** · **[⬇ 下载高清原片](https://github.com/jiangweiken22-cmd/arkhe-os/releases/download/v1.0.0/ArkheOS-Overview-ZH.mp4)** |
+| **Chapters:** `00:00` Why yes-man chatbots fold · `00:51` Bilingual entry & 7 templates · `01:33` 5-question stop-loss & SQLite privacy · `02:14` 9 seats, 5 hard vetoes & anti-sycophancy lock · `03:07` Partner twin & rewindable rehearsal · `03:27` Excalidraw+Yjs whiteboard, WebRTC voice & blind votes · `04:20` 12 synced 5-currency calculators & cashflow breach · `04:53` 60-buyer test & redacted briefs · `05:31` Remote adult scenarios & paid human mentors | **核心章节：** `00:00` 为什么普通聊天 AI 会滑跪 · `00:44` 白话双入口与守好老本行 · `01:29` 立项五问硬止损与本机断网 · `02:24` 9 席顾问、5 席代码级硬否决与反滑跪锁 · `03:16` 合伙人分身 10 题盲测与可倒带谈判 · `03:56` 多人实时白板一键送审 · `04:36` WebRTC 语音共享屏与盲投脑图 · `05:25` 五币种 12 项同步算账与止损沙盘 · `06:17` 60 人防客套测价与脱敏简报 · `07:13` 远程成人四大场景与收费真人导师 |
+
+---
+
+## Live Workspace Gallery
+
+| 9-Seat Panel & 5-Question Stop-Loss Gate | 5 Code-Level Hard Vetoes & Anti-Sycophancy Lock |
+| :--- | :--- |
+| ![9-Seat Panel and 5-Question Stop-Loss Gate](./docs/media/shot-en-01.jpg) | ![5 Code-Level Hard Vetoes and Anti-Sycophancy Lock](./docs/media/shot-en-02.jpg) |
+| Requires an exact walk-away loss cap and one dedicated full-time owner before formal review, paired with live 5-currency math tools (`CNY / USD / EUR / GBP / SGD`). | Legal, tax, compliance, cross-border trade, and tech seats enforce real code-level blocks; advisors refuse to soften their verdict without verifiable new facts. |
+| **Excalidraw + Yjs Live Whiteboard, WebRTC Voice & 60-Buyer Check** | **3-Source Partner Twin, 10-Question Blind Check & Private Coach** |
+| ![Live Whiteboard, WebRTC Voice Bar and 60-Buyer Check](./docs/media/shot-en-03.jpg) | ![Partner Twin, 10-Question Blind Check and Private Coach](./docs/media/shot-en-04.jpg) |
+| Sketch business grids together in real time, talk on built-in 2–8 person WebRTC voice, send masked boards to advisors, and discount polite buyer compliments into honest intent ranges. | Distill a co-founder's real stance from chat logs and a 6-question mobile quiz (`Verified match 80%`) before rewindable 1-on-1 practice, while host coaching stays strictly private. |
 
 ---
 
@@ -184,9 +211,16 @@ npm run mcp
 
 Available MCP tools: `start_decision`, `answer`, `get_result`, `ask_advisor`, `ground_decision`, `get_rsi_status`, `orcad_status`.
 
-### 3. Self-Host Remotely with Docker & Automatic HTTPS
+### 3. Run in Docker (Local Loopback OR Remote HTTPS Self-Hosting)
 
-See [`deploy/REMOTE_DEPLOY.md`](./deploy/REMOTE_DEPLOY.md) and [`deploy/Caddyfile.example`](./deploy/Caddyfile.example):
+Run locally in one container command (bound strictly to `127.0.0.1:8787` with a persistent `.arkhe` volume via [`docker-compose.yml`](./docker-compose.yml)):
+
+```bash
+docker compose up -d --build
+docker compose logs arkhe-os   # Prints your local http://127.0.0.1:8787/#t=... boot link
+```
+
+Or self-host remotely with workspace isolation and automatic HTTPS — see [`deploy/REMOTE_DEPLOY.md`](./deploy/REMOTE_DEPLOY.md) and [`deploy/Caddyfile.example`](./deploy/Caddyfile.example):
 
 ```bash
 ARKHE_ACCESS_SECRET="$(openssl rand -hex 32)" \
@@ -236,12 +270,13 @@ npm test                 # Run unit, plain-language, collaboration, whiteboard &
 
 ---
 
-## Walkthrough Videos
+## Walkthrough Videos & Community Governance
 
-| Language | File / Details |
-| :--- | :--- |
-| **English Overview** | `ArkheOS_Project_Overview_EN.mp4` (`06:59`, `1920×1080` live workspace walkthrough — published on GitHub Releases) |
-| **Chinese Overview (中文完整介绍)** | `ArkheOS_项目详细介绍.mp4` (`10:13`, `1920×1080` live workspace walkthrough — published on GitHub Releases) |
+- **Online Bilingual Streaming Player (GitHub Pages)**: <https://jiangweiken22-cmd.github.io/arkhe-os/> ([English `?lang=en`](https://jiangweiken22-cmd.github.io/arkhe-os/?lang=en) · [简体中文 `?lang=zh`](https://jiangweiken22-cmd.github.io/arkhe-os/?lang=zh))
+- **Release `v1.0.0` Page**: <https://github.com/jiangweiken22-cmd/arkhe-os/releases/tag/v1.0.0>
+  - English `1080p` MP4 (`06:59`, `76 MB`): [`ArkheOS-Overview-EN.mp4`](https://github.com/jiangweiken22-cmd/arkhe-os/releases/download/v1.0.0/ArkheOS-Overview-EN.mp4)
+  - Chinese `1080p` MP4 (`10:13`, `84 MB`): [`ArkheOS-Overview-ZH.mp4`](https://github.com/jiangweiken22-cmd/arkhe-os/releases/download/v1.0.0/ArkheOS-Overview-ZH.mp4)
+- **Contributing & Security**: See [`CONTRIBUTING.md`](./CONTRIBUTING.md) and [`SECURITY.md`](./SECURITY.md).
 
 ---
 
