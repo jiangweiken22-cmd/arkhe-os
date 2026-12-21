@@ -1,22 +1,22 @@
 # Contributing to ArkheOS · 源策
 
-Thank you for helping improve **ArkheOS (源策)**! Whether you are fixing a bug, refining plain-language business copy, improving multi-currency cashflow math, or tightening collaboration guardrails, we welcome clear and practical contributions.
+Thank you for contributing to ArkheOS (`源策`). Pull requests for bug fixes, copy clarity, multi-currency financial calculations, and collaboration tests are welcome.
 
 ---
 
-## 1. Core Principles
+## 1. Core Design Rules
 
-1. **Speak Plain Human Language (全站说人话)**:
-   - User-facing copy in English, Simplified Chinese, and Traditional Chinese must read like an experienced, straight-talking business partner — never academic consulting jargon or opaque engineering acronyms.
-   - Our automated plain-language test suite verifies that forbidden buzzwords do not leak into rendered UI surfaces.
-2. **Deterministic Guardrails Over Flattery**:
-   - The 5 code-level hard veto seats (`legal_ip`, `cpa`, `industry_compliance`, `intl_trade_legal`, `cto`) and the server-side anti-sycophancy evidence lock must never be weakened to let optimistic majority votes override hard legal, tax, compliance, trade, or technical blockers.
-   - Simulations (such as the 60-buyer polite-rejection check and partner twin) must always stay explicitly labeled as simulations rather than real market proof.
-3. **Local-First Privacy & Workspace Isolation**:
+1. **Clear Interface Copy**:
+   - User-facing copy in English, Simplified Chinese, and Traditional Chinese should state risks, numbers, and conditions directly without consulting buzzwords or unexplained internal acronyms.
+   - The repository test suite checks rendered UI strings against disallowed terminology.
+2. **Code-Enforced Vetoes and Evidence Lock**:
+   - The 5 code-level veto seats (`legal_ip`, `cpa`, `industry_compliance`, `intl_trade_legal`, `cto`) and the server-side evidence lock must never be weakened to let majority votes override unresolved legal, tax, compliance, trade, or technical blockers.
+   - Simulations (such as the 60-buyer purchase-intent simulation and partner stance model) must remain explicitly labeled as simulations rather than real market validation.
+3. **Local-First Privacy and Workspace Isolation**:
    - Default binding stays `127.0.0.1` with zero cloud telemetry.
-   - Outbound model requests must pass through local PII and amount masking, and host-only private coaching notes must never leak to guests, shared briefs, or Markdown exports.
+   - Outbound model requests must pass through local PII and amount masking, and host-only private notes must never leak to guests, shared briefs, or Markdown exports.
 4. **Permissive Licenses Only**:
-   - Every dependency in the workspace must use a permissive, commercial-friendly license (`MIT`, `Apache-2.0`, `BSD`, `ISC`, `0BSD`, `CC0-1.0`, `CC-BY-4.0`, `Unlicense`). Copyleft or restricted packages (`GPL`, `LGPL`, `AGPL`, `SSPL`, `FSL`, `EUPL`, `CPAL`) are blocked by `npm run check:licenses`.
+   - Every dependency in the workspace must use a permissive license (`MIT`, `Apache-2.0`, `BSD`, `ISC`, `0BSD`, `CC0-1.0`, `CC-BY-4.0`, `Unlicense`). Copyleft or restricted packages (`GPL`, `LGPL`, `AGPL`, `SSPL`, `FSL`, `EUPL`, `CPAL`) are rejected by `npm run check:licenses`.
 
 ---
 
@@ -63,10 +63,10 @@ npm test
 ```
 
 What each step checks:
-- `npm run check:licenses` — Audits all installed packages for permissive licensing.
-- `npm run typecheck` — Runs strict TypeScript checks across all 7 workspaces (`packages/*` and `apps/*`).
-- `npm run build` — Builds shared contracts, locales, core engine, seat runtime, server, MCP server, and Vite workbench bundle.
-- `npm test` — Runs unit tests, veto/anti-sycophancy checks, plain-language copy checks, Yjs whiteboard & collaboration sync tests, multi-currency ledger tests, and MCP integration tests without requiring external API keys.
+- `npm run check:licenses`: Audits all installed packages for permissive licensing.
+- `npm run typecheck`: Runs strict TypeScript checks across all 7 workspaces (`packages/*` and `apps/*`).
+- `npm run build`: Builds shared contracts, locales, core engine, seat runtime, server, MCP server, and Vite workbench bundle.
+- `npm test`: Runs unit tests, veto and evidence-lock checks, UI copy checks, Yjs whiteboard and collaboration sync tests, multi-currency ledger tests, and MCP integration tests without requiring external API keys.
 
 ---
 
@@ -74,11 +74,11 @@ What each step checks:
 
 1. Create a focused branch from `main` for one logical fix or feature.
 2. Add or update unit tests alongside behavior changes in the corresponding workspace (`packages/core-engine`, `packages/seat-runtime`, `apps/server`, `apps/mcp`, or `apps/workbench`).
-3. Never commit `.env`, `.arkhe/` runtime databases/tokens, real business financial sheets, or personal machine paths.
-4. Open a Pull Request using the repository template with a plain-language summary of what problem is solved and how you verified it.
+3. Never commit `.env`, `.arkhe/` runtime databases or tokens, real business financial sheets, or personal machine paths.
+4. Open a Pull Request using the repository template summarizing what changed and how you verified it.
 
 ---
 
 ## License
 
-By contributing to ArkheOS, you agree that your contributions will be licensed under the [**MIT License**](./LICENSE).
+By contributing to ArkheOS, you agree that your contributions will be licensed under the [MIT License](./LICENSE).
