@@ -27,4 +27,4 @@ node --disable-warning=ExperimentalWarning --test apps/workbench/e2e/m2-shell.e2
 
 - `PLAYWRIGHT_MODULE`：指定 `playwright` / `playwright-core` 模块路径（未设置时自动尝试本地依赖与 `~/.npm/_npx` 缓存）
 - `CHROME_PATH`：指定 Chrome / Chromium 可执行文件路径（macOS 默认回退到 `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`）
-- `E2E_SCREENSHOT_DIR`：失败截图输出目录（默认 `docs/m2-shell/screenshots`）
+- `E2E_SCREENSHOT_DIR`：失败截图输出目录（默认写入系统临时目录 `arkhe-e2e-screenshots`）

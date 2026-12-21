@@ -12,7 +12,7 @@ import {
 } from './ssr.js';
 import { computeNmsPriceCurve, simulateAudience, willingness } from './audience.js';
 
-const fixturePath = fileURLToPath(new URL('../../../docs/m1.8/ref/tokenizer-fixture.json', import.meta.url));
+const fixturePath = fileURLToPath(new URL('../../../fixtures/ssr/tokenizer-fixture.json', import.meta.url));
 const tokenizerFixtures: Array<{ text: string; ids: number[] }> = JSON.parse(readFileSync(fixturePath, 'utf8'));
 
 interface SsrCalibrationCase {
@@ -32,12 +32,12 @@ interface SsrCalibrationCase {
   notes: string;
 }
 
-const ssrCorpusPath = fileURLToPath(new URL('../../../docs/m1.8/ssr-calibration-cases.json', import.meta.url));
+const ssrCorpusPath = fileURLToPath(new URL('../../../fixtures/ssr/ssr-calibration-cases.json', import.meta.url));
 const ssrCalibrationCorpus: { version: string; cases: SsrCalibrationCase[] } = JSON.parse(
   readFileSync(ssrCorpusPath, 'utf8'),
 );
 
-/** 构造覆盖 docs/m1.8/ref/tokenizer-fixture.json 6 条样本的最小 bge-small-zh-v1.5 词表，逐 ID 严格对齐。 */
+/** 构造覆盖 fixtures/ssr/tokenizer-fixture.json 6 条样本的最小 bge-small-zh-v1.5 词表，逐 ID 严格对齐。 */
 function buildFixtureVocab(): Map<string, number> {
   return new Map<string, number>([
     ['[UNK]', 100], ['[CLS]', 101], ['[SEP]', 102],
@@ -93,7 +93,7 @@ function spearman(xs: readonly number[], ys: readonly number[]): number {
   return num / Math.sqrt(denX * denY);
 }
 
-test('wordPieceTokenize：逐样本严格对齐 docs/m1.8/ref/tokenizer-fixture.json 的 6 条规范化/CJK/标点夹具', () => {
+test('wordPieceTokenize：逐样本严格对齐 fixtures/ssr/tokenizer-fixture.json 的 6 条规范化/CJK/标点夹具', () => {
   assert.equal(tokenizerFixtures.length, 6);
   const vocab = buildFixtureVocab();
   for (const sample of tokenizerFixtures) {

@@ -172,6 +172,7 @@ export function Shell({ wb }: { wb: Workbench }) {
 
   const handleInviteTwinToSession = useCallback(
     (payload: { name: string; slug: string; personaId: string; card: PersonaCard }) => {
+      if (hasProcess) return;
       const coreFocus: Partial<Record<CoreSeat, string>> = {};
       const guests: GuestDraft[] = [];
       for (const s of wb.seats) {
@@ -1195,7 +1196,7 @@ export function Shell({ wb }: { wb: Workbench }) {
               sessionId={wb.currentId}
               initialTab={partnerInitialTab}
               initialTabTick={partnerTabTick}
-              onInviteTwinToSession={handleInviteTwinToSession}
+              onInviteTwinToSession={!hasProcess && wb.currentId ? handleInviteTwinToSession : undefined}
               onExcerptSummary={wb.excerptToNote}
             />
           }

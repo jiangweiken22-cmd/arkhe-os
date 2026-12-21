@@ -137,9 +137,12 @@ async function probeDshModels(port: number, fetchImpl: typeof fetch, timeoutMs: 
   }
 }
 
-async function probeOllamaModels(port: number, fetchImpl: typeof fetch, timeoutMs: number): Promise<{ reachable: boolean; models: string[] }> {
+async function probeOllamaModels(portOrHost: number | string, fetchImpl: typeof fetch, timeoutMs: number): Promise<{ reachable: boolean; models: string[] }> {
   try {
-    const res = await fetchImpl(`http://127.0.0.1:${port}/api/tags`, {
+    const base = typeof portOrHost === 'number'
+      ? `http://127.0.0.1:${portOrHost}`
+      : (/^https?:\/\//i.test(portOrHost) ? portOrHost : `http://${portOrHost}`).replace(/\/+$/, '');
+    const res = await fetchImpl(`${base}/api/tags`, {
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (!res.ok) return { reachable: false, models: [] };
@@ -286,7 +289,8 @@ export async function scanLocalAgentEcosystem(opts: LocalRadarScanOptions = {}):
   const fetchImpl = opts.fetchImpl ?? fetch;
   const timeoutMs = opts.timeoutMs ?? 1500;
   const dshPort = opts.dshPort ?? 8326;
-  const ollamaPort = opts.ollamaPort ?? 11434;
+  const envOllamaHost = (process.env.ARKHE_OLLAMA_HOST ?? process.env.OLLAMA_HOST)?.trim();
+  const ollamaTarget: number | string = opts.ollamaPort ?? (envOllamaHost || 11434);
   const claudeDir = opts.claudeAgentsDir ?? join(homedir(), '.claude', 'agents');
   const probeBin = opts.probeBinary ?? ((bin: string) => defaultProbeBinary(bin, timeoutMs));
   const checkPath = opts.pathExists ?? existsSync;
@@ -296,7 +300,7 @@ export async function scanLocalAgentEcosystem(opts: LocalRadarScanOptions = {}):
     probeBin('codex'),
     probeBin('mmx'),
     probeDshModels(dshPort, fetchImpl, timeoutMs),
-    probeOllamaModels(ollamaPort, fetchImpl, timeoutMs),
+    probeOllamaModels(ollamaTarget, fetchImpl, timeoutMs),
   ]);
 
   const agents: DiscoveredLocalAgent[] = [];

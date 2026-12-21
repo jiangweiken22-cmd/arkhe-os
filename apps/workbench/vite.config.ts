@@ -1,6 +1,11 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
+const backendOrigin = (
+  process.env.ARKHE_URL?.trim()
+  || `http://127.0.0.1:${process.env.ARKHE_PORT ?? process.env.PORT ?? 8787}`
+).replace(/\/+$/, '');
+
 export default defineConfig({
   plugins: [react()],
   define: {
@@ -11,8 +16,8 @@ export default defineConfig({
     host: '127.0.0.1',
     // 开发时把 /api（含 /events 的 SSE）和 /ws（多人实时协同通道）转发到本地服务；正式由服务端自己托管 dist
     proxy: {
-      '/api': { target: 'http://127.0.0.1:8787', changeOrigin: false },
-      '/ws': { target: 'http://127.0.0.1:8787', ws: true, changeOrigin: false },
+      '/api': { target: backendOrigin, changeOrigin: false },
+      '/ws': { target: backendOrigin, ws: true, changeOrigin: false },
     },
   },
 });

@@ -1,4 +1,4 @@
-// 真实端到端驱动：对已启动的 apps/server（不设 ARKHE_CASSETTE）走 Grill Me → 裁决令，把 SSE 事件流和裁决令写到 docs/m1-e2e/。
+// 真实端到端驱动：对已启动的 apps/server（不设 ARKHE_CASSETTE）走立项五问 → 结论汇总，把 SSE 事件流和结论写到 fixtures/recordings/。
 // 用法：node scripts/e2e-real.mjs <name> [--resume <sessionId>]
 // 服务端从 apps/server 目录启动，token 在 apps/server/.arkhe/token。
 import { readFileSync, writeFileSync, mkdirSync, appendFileSync } from 'node:fs';
@@ -6,7 +6,7 @@ import { readFileSync, writeFileSync, mkdirSync, appendFileSync } from 'node:fs'
 const base = process.env.ARKHE_URL ?? 'http://127.0.0.1:8787';
 const token = readFileSync(process.env.ARKHE_TOKEN_FILE ?? 'apps/server/.arkhe/token', 'utf8').trim();
 const [name = 'run', flag, resumeId] = process.argv.slice(2);
-const dir = 'docs/m1-e2e';
+const dir = 'fixtures/recordings';
 mkdirSync(dir, { recursive: true });
 const eventsFile = `${dir}/${name}.events.ndjson`;
 

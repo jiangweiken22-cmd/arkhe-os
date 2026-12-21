@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { extractStopLoss } from './stopLoss.js';
 
-const e2eDir = fileURLToPath(new URL('../../../docs/m1-e2e/', import.meta.url));
+const e2eDir = fileURLToPath(new URL('../../../fixtures/recordings/', import.meta.url));
 const realGrill = JSON.parse(readFileSync(`${e2eDir}real-01.grill.json`, 'utf8')) as { answers: string[] };
 const faultGrill = JSON.parse(readFileSync(`${e2eDir}fault-01.grill.json`, 'utf8')) as { answers: string[] };
 

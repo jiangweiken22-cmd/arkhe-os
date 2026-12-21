@@ -17,7 +17,7 @@ import {
   type VerdictItem,
 } from './thread.js';
 
-const e2eDir = fileURLToPath(new URL('../../../docs/m1-e2e/', import.meta.url));
+const e2eDir = fileURLToPath(new URL('../../../fixtures/recordings/', import.meta.url));
 const QUESTIONS = [
   '谁会为它付钱？已经有过真实付款或试单吗？',
   '现在靠哪些人、设备或产能来交付？',

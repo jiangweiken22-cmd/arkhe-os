@@ -1,5 +1,5 @@
 // SSR（Semantic Similarity Rating，arXiv:2510.08338）消费者购买意愿评分器
-// 1. 纯 TS WordPiece 分词器（与 docs/m1.8/ref/embed-reference.mjs / bge-small-zh-v1.5 保持一致）
+// 1. 纯 TS WordPiece 分词器（与 bge-small-zh-v1.5 / fixtures/ssr/tokenizer-fixture.json 保持一致）
 // 2. 三语 5 档参照锚点句簇（强化中文客套式拒绝锚定）
 // 3. 可插拔向量 embedder（ssr-embedding）与离线确定性字符 N-gram + 极性/客套短语 TF-IDF 余弦（ssr-lexical）
 import type { Locale, PurchaseIntent } from '@arkhe/shared-contracts';
@@ -185,7 +185,7 @@ function arrayToResult(
   };
 }
 
-/** 供 embedding 路径复用的单组锚点 PMF 计算（与 docs/m1.8/ref/ssr-smoke.mjs 公式一致）。 */
+/** 供 embedding 路径复用的单组锚点 PMF 计算。 */
 function embeddingSetPmf(v: readonly number[], anchors: readonly (readonly number[])[], temperature: number): number[] {
   const g = anchors.map((a) => (1 + dot(v, a)) / 2);
   const m = Math.min(...g);

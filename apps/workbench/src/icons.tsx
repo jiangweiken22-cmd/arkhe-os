@@ -1,4 +1,4 @@
-/** 界面用到的几个线性图标，路径取自 docs/m2-shell/mock.html。 */
+/** 界面用到的通用线性图标组件。 */
 import type { SVGProps } from 'react';
 
 type IconProps = SVGProps<SVGSVGElement>;

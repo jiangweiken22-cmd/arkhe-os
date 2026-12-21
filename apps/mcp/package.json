@@ -11,7 +11,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "start": "node --disable-warning=ExperimentalWarning dist/index.js",
+    "start": "node --disable-warning=ExperimentalWarning --env-file-if-exists=../../.env --env-file-if-exists=.env dist/index.js",
     "pretest": "npm run build",
     "test": "node --disable-warning=ExperimentalWarning --test dist/*.test.js"
   },

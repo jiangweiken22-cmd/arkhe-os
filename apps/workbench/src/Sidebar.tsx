@@ -130,7 +130,7 @@ export function Sidebar({
   }
 
   const advisorList: Array<{ id: SeatId; label: string; modelTag: string }> = (
-    seats.length > 0 ? seats.map((s) => s.id) : (['steward', ...CORE_SEATS] as SeatId[])
+    seats.length > 0 ? seats.map((s) => s.id) : ([...new Set<SeatId>(['steward', ...CORE_SEATS])])
   ).map((id) => ({
     id,
     label: seatName(id, seats, locale),

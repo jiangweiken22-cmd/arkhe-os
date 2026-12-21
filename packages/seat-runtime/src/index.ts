@@ -16,7 +16,7 @@ export * from './ollama.js';
 export * from './radar.js';
 import { resolveChannelIdForAnyModel } from './radar.js';
 
-/** docs/M1_SEAT_REPLY.md §3 */
+/** Case fixture schema for offline replay and regression testing. */
 export interface CaseFixture {
   id: string; title: string; edition: Edition; locale: Locale;
   idea: string; grillAnswers: string[]; stopLossCny: number; owner: string;
@@ -89,6 +89,7 @@ export class ClaudeCliChannel implements SeatChannel {
 }
 
 function defaultDshKey(): string | undefined {
+  if (process.env.ARKHE_OPENAI_API_KEY?.trim()) return process.env.ARKHE_OPENAI_API_KEY.trim();
   if (process.env.DSH_OPENAI_GATEWAY_API_KEY) return process.env.DSH_OPENAI_GATEWAY_API_KEY;
   try { return readFileSync(join(homedir(), '.dsh/openai-gateway/api-key'), 'utf8').trim() || undefined; } catch { return undefined; }
 }
@@ -96,10 +97,12 @@ function defaultDshKey(): string | undefined {
 export class DshChannel implements SeatChannel {
   readonly id = 'dsh' as const;
   private key: string | undefined;
-  private port: number;
+  private baseUrl: string;
   private timeoutMs: number;
-  constructor(opts: { port?: number; key?: string; timeoutMs?: number } = {}) {
-    this.port = opts.port ?? 8326;
+  constructor(opts: { port?: number; baseUrl?: string; key?: string; timeoutMs?: number } = {}) {
+    const port = opts.port ?? 8326;
+    const rawBase = opts.baseUrl ?? process.env.ARKHE_OPENAI_BASE_URL?.trim() ?? `http://127.0.0.1:${port}/v1`;
+    this.baseUrl = rawBase.replace(/\/+$/, '');
     this.key = opts.key ?? defaultDshKey();
     this.timeoutMs = opts.timeoutMs ?? 120_000;
   }
@@ -107,8 +110,9 @@ export class DshChannel implements SeatChannel {
   async call(req: SeatCallRequest, model: string, signal: AbortSignal): Promise<SeatCallResult> {
     const t0 = performance.now();
     let data: any;
+    const endpoint = this.baseUrl.endsWith('/chat/completions') ? this.baseUrl : `${this.baseUrl}/chat/completions`;
     try {
-      const res = await fetch(`http://127.0.0.1:${this.port}/v1/chat/completions`, {
+      const res = await fetch(endpoint, {
         method: 'POST',
         signal: AbortSignal.any([signal, AbortSignal.timeout(this.timeoutMs)]),
         headers: { 'content-type': 'application/json', ...(this.key ? { authorization: `Bearer ${this.key}` } : {}) },

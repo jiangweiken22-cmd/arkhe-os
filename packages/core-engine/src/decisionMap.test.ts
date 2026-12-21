@@ -154,7 +154,7 @@ test('buildDecisionMap：三方分歧着色（AI 内部 split、真人与 AI/人
   }
 });
 
-const e2eDir = fileURLToPath(new URL('../../../docs/m1-e2e/', import.meta.url));
+const e2eDir = fileURLToPath(new URL('../../../fixtures/recordings/', import.meta.url));
 
 function loadRealRecording(name: 'real-01' | 'fault-01'): { idea: string; utterances: SeatUtterance<SeatId>[] } {
   const grill = JSON.parse(readFileSync(`${e2eDir}${name}.grill.json`, 'utf8')) as { idea: string };

@@ -20,6 +20,6 @@
     "mcp": "npm --workspace apps/mcp run build && npm --workspace apps/mcp start"
   },
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=22.13.0"
   }
 }

@@ -4414,9 +4414,11 @@ export function resolveOrCreateServerToken(
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const port = Number(process.env.ARKHE_PORT ?? process.env.PORT ?? 8787);
   const lanEnabled = process.env.ARKHE_LAN === '1';
-  mkdirSync('.arkhe', { recursive: true, mode: 0o700 });
+  const dataDir = process.env.ARKHE_DATA_DIR?.trim() || '.arkhe';
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  const tokenFile = join(dataDir, 'token');
   const envRemoteSecret = process.env.ARKHE_ACCESS_SECRET?.trim();
-  const token = resolveOrCreateServerToken('.arkhe/token', envRemoteSecret || process.env.ARKHE_TOKEN);
+  const token = resolveOrCreateServerToken(tokenFile, envRemoteSecret || process.env.ARKHE_TOKEN);
   const rawBindHost = process.env.ARKHE_BIND_HOST?.trim();
   // 远程模式（ARKHE_BIND_HOST=0.0.0.0）：强制有 ≥16 位强密钥（优先 ARKHE_ACCESS_SECRET，否则自动生成强 64 位口令），绝不无鉴权暴露公网
   const bindHost = resolveSafeBindHost(
@@ -4449,8 +4451,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     void orcadClient.ensureServeRunning();
   }
   const app = createApp({
-    store: new Store('.arkhe/arkhe.db'), router: new Router(channels, DEFAULT_BINDINGS), token,
-    rsiDataDir: '.arkhe/rsi',
+    store: new Store(join(dataDir, 'arkhe.db')), router: new Router(channels, DEFAULT_BINDINGS), token,
+    audienceDir: join(dataDir, 'audience'),
+    rsiDataDir: join(dataDir, 'rsi'),
     allowLan: lanEnabled || bindHost !== '127.0.0.1',
     ...(bindHost !== '127.0.0.1' && bindHost !== '0.0.0.0' ? { lanIp: bindHost } : {}),
     ...(publicOrigin ? { publicOrigin } : {}),
@@ -4461,7 +4464,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   app.listen(port, bindHost, () => {
     const displayBase = publicOrigin ?? `http://${bindHost === '0.0.0.0' ? detectLanIpv4() : bindHost}:${port}`;
     const url = `${displayBase}/#t=${token}`;
-    console.log(`arkhe server listening on ${bindHost}:${port}  url=${url}  token → .arkhe/token`);
+    console.log(`arkhe server listening on ${bindHost}:${port}  url=${url}  token → ${tokenFile}`);
     if (process.env.ARKHE_NO_OPEN !== '1' && bindHost !== '0.0.0.0') openBrowser(url);
   });
 }

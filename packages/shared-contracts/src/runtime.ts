@@ -1,4 +1,4 @@
-// ArkheOS M1 runtime contract. Source: docs/M1_BLUEPRINT_OPUS.md §三[2]. Locked at tag contracts-m1; read-only afterwards.
+// ArkheOS core runtime contracts across server, MCP, core-engine, seat-runtime, and workbench.
 import type { EffortLevel, SeatModelId } from './index.js';
 export type Edition = 'executive' | 'spark';
 export type Locale = 'zh-CN' | 'zh-TW' | 'en-US';

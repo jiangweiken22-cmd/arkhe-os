@@ -14,6 +14,13 @@ export function stripOllamaModelPrefix(model: string): string {
  * 本机纯离线 Ollama 通道（仅连 127.0.0.1，零公网外发），
  * 支撑 M3.2「一键纯本机断网绝密模式」。
  */
+function normalizeOllamaHost(raw: string | undefined, fallbackPort: number): string {
+  const trimmed = raw?.trim();
+  if (!trimmed) return `http://127.0.0.1:${fallbackPort}`;
+  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
+  return withScheme.replace(/\/+$/, '');
+}
+
 export class OllamaChannel implements SeatChannel {
   readonly id = 'ollama' as const;
   private readonly host: string;
@@ -22,7 +29,8 @@ export class OllamaChannel implements SeatChannel {
 
   constructor(opts: { port?: number; host?: string; timeoutMs?: number; fetchImpl?: typeof fetch } = {}) {
     const port = opts.port ?? 11434;
-    this.host = (opts.host ?? `http://127.0.0.1:${port}`).replace(/\/+$/, '');
+    const envHost = opts.port === undefined ? (process.env.ARKHE_OLLAMA_HOST ?? process.env.OLLAMA_HOST) : undefined;
+    this.host = normalizeOllamaHost(opts.host ?? envHost, port);
     this.timeoutMs = opts.timeoutMs ?? 120_000;
     this.fetchImpl = opts.fetchImpl ?? fetch;
   }

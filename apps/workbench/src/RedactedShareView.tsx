@@ -109,7 +109,17 @@ export function RedactedShareView({ encodedBrief, shareToken }: RedactedShareVie
           <div className="share-view-body">
             <h1 className="share-view-title">{payload.idea}</h1>
             <div className="share-verdict-row">
-              <span className={`v-word v-${payload.verdict}`}>{payload.verdictLabel}</span>
+              <span className={`v-word v-${payload.verdict}`}>
+                {locale === 'en-US'
+                  ? ({
+                      go: 'Go ahead',
+                      pilot: 'Run a small test',
+                      watch: 'Hold & watch',
+                      graveyard: 'Hold off',
+                      blocked: 'Red-flag hold',
+                    }[payload.verdict] ?? payload.verdictLabel)
+                  : payload.verdictLabel}
+              </span>
               <span className="share-headline">{payload.headline}</span>
             </div>
 
@@ -120,7 +130,9 @@ export function RedactedShareView({ encodedBrief, shareToken }: RedactedShareVie
               </span>
               <span>
                 {t('止损上限：', 'Stop-loss: ')}
-                {payload.stopLossText}
+                {locale === 'en-US' && payload.stopLossText.includes('已脱敏')
+                  ? '[Amount hidden]'
+                  : payload.stopLossText}
               </span>
               {payload.hideAmounts && (
                 <span className="share-hidden-tag">{t('具体金额已隐藏', 'Amounts hidden')}</span>

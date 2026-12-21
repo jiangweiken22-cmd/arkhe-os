@@ -102,7 +102,7 @@ export function Settings({
         {/* Language, Edition & Currency */}
         <div className="setting-group">
           <div className="name">{t('语言、模式与币种', 'Language, Mode & Currency')}</div>
-          <div className="field wide">
+          <div className="field">
             <span>{t('界面语言', 'Language')}</span>
             <div className="row">
               <button
@@ -121,7 +121,7 @@ export function Settings({
               </button>
             </div>
           </div>
-          <div className="field wide">
+          <div className="field">
             <span>{t('思考入口', 'Mode')}</span>
             <div className="row">
               <button
@@ -140,7 +140,7 @@ export function Settings({
               </button>
             </div>
           </div>
-          <div className="field wide">
+          <div className="field">
             <span>{t('默认币种', 'Currency')}</span>
             <div className="tt-currency-pills">
               {CURRENCIES.map((cur) => (
@@ -160,7 +160,7 @@ export function Settings({
         {/* Privacy & Safety */}
         <div className="setting-group">
           <div className="name">{t('隐私与安全', 'Privacy & safety')}</div>
-          <div className="field wide">
+          <div className="row" style={{ flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
             <button
               type="button"
               className={`btn ${privacyMode === 'masked' ? 'primary' : 'ghost'}`}

@@ -84,6 +84,14 @@ export function getClientHour(): number {
   return new Date().getHours();
 }
 
+const BINDING_SEAT_ALIASES: Record<string, SeatId> = {
+  chief_of_staff: 'steward',
+  ceo_strategist: 'ceo',
+  cfo_cpa_auditor: 'cost_analyst',
+  cto_lead_eng: 'cto',
+  hr_procurement_social_swarm: 'hrd',
+};
+
 /** 统一返回纯白话顾问名（严格避开英文缩写与商学院黑话） */
 export function plainSeatName(
   seat: SeatId | string,
@@ -91,13 +99,20 @@ export function plainSeatName(
   locale: UiLocale = activeLocaleCache,
   edition: Edition = activeEditionCache,
 ): string {
+  if (seat === 'cfo_cpa_auditor') {
+    return locale === 'en-US' ? 'Numbers & Tax' : '管钱和税的人';
+  }
+  if (seat === 'hr_procurement_social_swarm') {
+    return locale === 'en-US' ? 'People & Buyers' : '管人与看买家的人';
+  }
+  const normalized = BINDING_SEAT_ALIASES[seat] ?? seat;
   const dict = PLAIN_ADVISOR_NAMES[edition]?.[locale] ?? PLAIN_ADVISOR_NAMES.executive['zh-CN'];
-  if (dict[seat]) return dict[seat];
-  if (isGuestSeat(seat)) {
-    const found = seats?.find((s) => s.id === seat);
+  if (dict[normalized]) return dict[normalized];
+  if (isGuestSeat(normalized)) {
+    const found = seats?.find((s) => s.id === normalized);
     if (found?.name?.trim()) return found.name.trim();
   }
-  return seatDisplayName(seat, locale, edition, seats);
+  return seatDisplayName(normalized, locale, edition, seats);
 }
 
 /** 获取纯白话一行自我介绍（支持中英文） */

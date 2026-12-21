@@ -322,7 +322,22 @@ export default function CollabWhiteboardInner({
       );
       const merged = [...existing, ...converted];
       currentApi.updateScene({ elements: merged });
-      currentApi.scrollToContent(converted, { fitToContent: true, animate: true });
+      currentApi.scrollToContent(converted, {
+        fitToViewport: true,
+        viewportZoomFactor: 0.72,
+        animate: false,
+      });
+      // Push content below the floating top Excalidraw toolbar after viewport settlement
+      setTimeout(() => {
+        const apiNow = apiRef.current;
+        if (!apiNow) return;
+        const st = apiNow.getAppState();
+        if (typeof st.scrollY === 'number') {
+          apiNow.updateScene({
+            appState: { scrollY: st.scrollY + 86 },
+          });
+        }
+      }, 60);
 
       const delta = syncElementsToYDoc(
         docRef.current,

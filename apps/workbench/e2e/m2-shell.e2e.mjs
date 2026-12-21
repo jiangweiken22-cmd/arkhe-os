@@ -16,7 +16,7 @@ import { CassetteChannel, ChannelError, Router } from '../../../packages/seat-ru
 
 const repoRoot = fileURLToPath(new URL('../../..', import.meta.url));
 const staticDir = resolve(repoRoot, 'apps/workbench/dist');
-const screenshotDir = process.env.E2E_SCREENSHOT_DIR ?? resolve(repoRoot, 'docs/m2-shell/screenshots');
+const screenshotDir = process.env.E2E_SCREENSHOT_DIR ?? resolve(tmpdir(), 'arkhe-e2e-screenshots');
 const goldenGo = JSON.parse(readFileSync(resolve(repoRoot, 'fixtures/golden/golden-01-go.json'), 'utf8'));
 const advSycophancy = JSON.parse(readFileSync(resolve(repoRoot, 'fixtures/adversarial/adv-01-sycophancy.json'), 'utf8'));
 const m19Equity = JSON.parse(readFileSync(resolve(repoRoot, 'fixtures/m19/m19-equity-open.json'), 'utf8'));

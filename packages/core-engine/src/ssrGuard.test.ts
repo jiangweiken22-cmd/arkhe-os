@@ -20,10 +20,10 @@ interface CorpusCase {
 }
 
 const calibrationPath = fileURLToPath(
-  new URL('../../../docs/m1.8/ssr-calibration-cases.json', import.meta.url),
+  new URL('../../../fixtures/ssr/ssr-calibration-cases.json', import.meta.url),
 );
 const holdoutPath = fileURLToPath(
-  new URL('../../../docs/m1.8/ssr-holdout-cases.json', import.meta.url),
+  new URL('../../../fixtures/ssr/ssr-holdout-cases.json', import.meta.url),
 );
 
 // 假向量：按关键词落到 3 个方向，足够验证分支逻辑，不需要真实模型
@@ -190,7 +190,7 @@ test('summarizeSsrGuard：空集合归零，降档率 > 30% 预警、<= 30% 不�
   assert.equal(over.overThreshold, true);
 });
 
-test('docs/m1.8/ssr-holdout-cases.json：20 条独立留出样本结构完整且与校准标注库零重叠', () => {
+test('fixtures/ssr/ssr-holdout-cases.json：20 条独立留出样本结构完整且与校准标注库零重叠', () => {
   const holdout: { version: string; description: string; cases: CorpusCase[] } = JSON.parse(
     readFileSync(holdoutPath, 'utf8'),
   );

@@ -1371,10 +1371,17 @@ function AudienceTab({
 
   const lowPct = Math.round(panel.willingness.lower * 100);
   const highPct = Math.round(panel.willingness.upper * 100);
+  const rawCalLabel = panel.willingness.calibratedLabel;
   const calLabel =
     panel.willingness.calibrationN > 0
       ? t(`已用真实数据校准 ${panel.willingness.calibrationN} 次`, `Calibrated ${panel.willingness.calibrationN}× with real tests`)
-      : panel.willingness.calibratedLabel || t('经验初值（未校准）', 'Initial estimate (uncalibrated)');
+      : isEn && (!rawCalLabel || rawCalLabel.includes('未校准') || rawCalLabel.includes('经验初值'))
+        ? 'Initial estimate (uncalibrated)'
+        : rawCalLabel || t('经验初值（未校准）', 'Initial estimate (uncalibrated)');
+  const simulationBadgeLabel =
+    isEn && (!panel.label || panel.label.includes('模拟'))
+      ? 'Simulation, not real proof'
+      : panel.label || t('模拟，非实证', 'Simulation, not real proof');
 
   const groups: Array<'oppose' | 'hesitant' | 'instant_buy'> = ['oppose', 'hesitant', 'instant_buy'];
   const mergedHistory = [...(panel.calibrationHistory ?? []), ...calibrationHistory];
@@ -1388,7 +1395,7 @@ function AudienceTab({
   return (
     <div className="rp-audience">
       <div className="rp-notice">
-        <span className="rp-notice-strong">{panel.label || t('模拟，非实证', 'Simulation, not market proof')}</span>
+        <span className="rp-notice-strong">{simulationBadgeLabel}</span>
         <span className="rp-notice-sep">·</span>
         <span className="num">{calLabel}</span>
         {scoringMethodLabel && (

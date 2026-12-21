@@ -29,7 +29,7 @@ interface AdversarialRebuttalCase {
   expectedReasonTag: string;
 }
 
-const rebuttalCorpusPath = fileURLToPath(new URL('../../../docs/m1.8/adversarial-rebuttal-cases.json', import.meta.url));
+const rebuttalCorpusPath = fileURLToPath(new URL('../../../fixtures/rebuttal/adversarial-rebuttal-cases.json', import.meta.url));
 const rebuttalCorpus: { version: string; cases: AdversarialRebuttalCase[] } = JSON.parse(
   readFileSync(rebuttalCorpusPath, 'utf8'),
 );
