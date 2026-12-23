@@ -46,6 +46,14 @@ Click either cover to stream in your browser over HTTP Range with chapter naviga
 
 ---
 
+## Visual overview cards
+
+| Local-First AI Boardroom | 5 Code-Enforced Hard Vetoes | 12 Synced 5-Currency Calculators |
+| :---: | :---: | :---: |
+| ![ArkheOS Flagship Preview](./docs/media/social-preview-main.png) | ![ArkheOS Hard Veto Preview](./docs/media/social-preview-veto.png) | ![ArkheOS Finance Calculators Preview](./docs/media/social-preview-finance.png) |
+
+---
+
 ## Overview
 
 Evaluating a new product, solo venture, key hire, long payment-term contract, or cross-border launch with a standard chat interface fails in four predictable ways:
@@ -273,11 +281,13 @@ npm test                 # Run unit, locale, collaboration, whiteboard & compari
 
 ## Arkhe ecosystem
 
-| Project | Scope | Target users | License |
-| :--- | :--- | :--- | :--- |
-| [**ArkheOS · 源策**](https://github.com/jiangweiken22-cmd/arkhe-os) *(This repo)* | Multi-advisor business decision workbench with 5 code-enforced vetoes, evidence lock, shared whiteboard, 2–8 person WebRTC audio/screen share, blind votes, 12 multi-currency calculators, and rewindable negotiation rehearsal | Founders, solo builders (OPCs), small teams, cross-border advisors, educators, young learners | MIT |
-| [**ArkheCamp · 源点少年**](https://github.com/jiangweiken22-cmd/arkhe-camp) | Helps users learn AI and foundational business skills hands-on to build and refine their own business project idea, combining online teaching with a PhD-faculty human mentor team for the hybrid Arkhe Youth Incubator Camp and remote adults | Hybrid youth camp students, remote adult learners, international AI cohorts, OPC founders | MIT |
-| [**ArkheCoplay · 源创**](https://github.com/jiangweiken22-cmd/arkhe-coplay) | Indie game and micro-app lifecycle: develop → publish → monthly trial pass → shared traffic & referral dividends → co-create/crowdfund/co-pay → IP building → cross-brand monetization → iterative remix & new builders | Indie game & micro-app developers, playtesters, co-creators, brand partners | MIT |
+ArkheOS serves as the pre-investment decision and risk-review workbench inside the three-repo Arkhe open-source stack:
+
+| Project | Role in Lifecycle | Core Capabilities | License |
+| :--- | :--- | :--- | :---: |
+| [**ArkheCamp · 源点少年**](https://github.com/jiangweiken22-cmd/arkhe-camp) | Learn & Validate | 1,060+ bilingual courses (7 pillars x 12 depts), 9 zero-API browser AI labs, DeepTutor dual-loop, OpenMAIC 6-scene classroom, open community, and PhD mentor desk | MIT + CC-BY-4.0 |
+| [**ArkheOS · 源策**](https://github.com/jiangweiken22-cmd/arkhe-os) *(This repo)* | Stress-Test & Decide | 9 advisor seats, 5 code-enforced hard vetoes, Excalidraw+Yjs whiteboard, 2-8 person WebRTC audio, blind voting, 12 synced 5-currency cashflow calculators, and 7-tool MCP server | MIT |
+| [**ArkheCoplay · 源创**](https://github.com/jiangweiken22-cmd/arkhe-coplay) | Launch & Monetize | Self-hosted HTML5 web game and AI micro-app platform on SQLite with 1.8s sandboxed trials, 9:16 QR referral clips, 60s bug bounties, crowdfunding, and 10,000-bps splits | MIT |
 
 ---
 

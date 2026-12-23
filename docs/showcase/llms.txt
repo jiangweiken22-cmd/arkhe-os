@@ -1,41 +1,41 @@
 # ArkheOS (源策)
 
-> Open-source, local-first multiplayer AI boardroom and business decision workbench with 9 advisor seats, 5 code-enforced vetoes, Excalidraw+Yjs whiteboard, 2-8 person WebRTC audio, blind voting, and 12 synced 5-currency cashflow calculators.
+> Open-source, local-first multiplayer AI boardroom and business decision workbench with 9 advisor seats, 5 code-enforced vetoes, evidence-locked verdicts, Excalidraw+Yjs whiteboard, 2-8 person WebRTC audio, blind voting, 12 synced 5-currency cashflow calculators, offline Ollama mode, and a 7-tool MCP server.
 
-ArkheOS helps founders, one-person companies (OPCs), small teams, and cross-border advisors stress-test commercial plans, pricing, hiring, and cashflow risk before committing capital. By default it binds to `127.0.0.1` with zero telemetry and stores sessions in Node's built-in SQLite (`.arkhe/arkhe.db`), or self-hosts remotely via Docker with passphrase-isolated workspaces. Optional paid human business and AI mentors are available separately from the MIT-licensed software.
+ArkheOS helps founders, one-person companies (OPCs), small teams, and cross-border advisors stress-test commercial plans, pricing, hiring, compliance, and cashflow risk before committing capital. By default it binds only to `127.0.0.1` with zero telemetry and persists rooms in Node's built-in SQLite (`.arkhe/arkhe.db`), or self-hosts remotely via Docker with passphrase-isolated workspaces. Paid human business and AI mentors are available separately from the MIT-licensed software.
 
 ## Canonical Links
 
-- [GitHub Repository](https://github.com/jiangweiken22-cmd/arkhe-os): Source code, architecture, tests, and MIT license
-- [English README](https://github.com/jiangweiken22-cmd/arkhe-os/blob/main/README.md): Complete documentation, quick start, MCP config, and limitations
-- [Chinese README (简体中文)](https://github.com/jiangweiken22-cmd/arkhe-os/blob/main/README.zh-CN.md): Full Chinese documentation
-- [Bilingual Walkthrough Video Player](https://jiangweiken22-cmd.github.io/arkhe-os/): Stream 1080p English (06:59) and Chinese (10:13) walkthroughs with chapters
-- [Release v1.0.0 Downloads](https://github.com/jiangweiken22-cmd/arkhe-os/releases/tag/v1.0.0): Direct 1080p MP4 downloads
+- [GitHub Repository](https://github.com/jiangweiken22-cmd/arkhe-os): Source code, architecture, golden fixtures, tests, and MIT license
+- [English README](https://github.com/jiangweiken22-cmd/arkhe-os/blob/main/README.md): Complete documentation, quick start, MCP config, and known limitations
+- [Chinese README (简体中文)](https://github.com/jiangweiken22-cmd/arkhe-os/blob/main/README.zh-CN.md): Full Simplified Chinese documentation
+- [Bilingual Walkthrough Video Player](https://jiangweiken22-cmd.github.io/arkhe-os/): Stream 1080p English and Chinese walkthroughs with chapters
+- [Release Downloads](https://github.com/jiangweiken22-cmd/arkhe-os/releases/tag/v1.0.0): Direct 1080p MP4 downloads
 - [MIT License](https://github.com/jiangweiken22-cmd/arkhe-os/blob/main/LICENSE): Commercial-compatible permissive license
 
 ## Core Capabilities
 
-- **9 Advisor Seats & 5 Code-Enforced Vetoes**: Legal/IP (`legal_ip`), CPA/Tax (`cpa`), Industry Compliance (`industry_compliance`), Cross-Border Trade (`intl_trade_legal`), and Tech Lead (`cto`) hold hard vetoes enforced in code; server-side evidence lock prevents reversals without verifiable new facts.
-- **5-Question Intake Gate & 7 Industry Presets**: Requires a numeric stop-loss cap and one dedicated full-time owner before formal review; benchmarks plans against a status-quo baseline.
-- **Multiplayer Collaboration**: Same-port Excalidraw + Yjs whiteboard, 2-8 person peer-to-peer WebRTC audio and screen sharing, expiring QR invites, and 30-second live or cross-timezone async blind voting.
-- **12 Room-Synced 5-Currency Calculators**: Shared ledger across CNY, USD, EUR, GBP, and SGD with 12-month after-tax cashflow stop-loss stress tests.
-- **Partner Model & 60-Buyer Simulation**: 3-source co-founder stance profile with 10-question holdout blind check (`>= 70%` threshold), rewindable 1-on-1 negotiation rehearsal, and conservative 60-buyer intent simulation paired with 48-hour test-sale calibration.
-- **Local Privacy, Offline Ollama & MCP Server**: Local PII masking, PDF/Excel/CSV parsing on disk, offline Ollama mode, and a 7-tool local stdio MCP server for Claude Code, Codex, and Orca.
-- **Remote Adult Use Cases & Paid Mentors**: Supports remote AI teaching, global AI education, OPC coaching, and cross-border advisory; separate paid human business and AI mentors available on request.
+- **9 Advisor Seats & 5 Code-Enforced Hard Vetoes**: Legal/IP (`legal_ip`), CPA/Tax (`cpa`), Industry Compliance (`industry_compliance`), Cross-Border Trade (`intl_trade_legal`), and Tech Lead (`cto`) enforce hard vetoes in application code; server-side evidence lock blocks verdict reversals until verifiable new facts are attached.
+- **5-Question Intake Gate & 7 Industry Presets**: Requires an explicit numeric stop-loss cap and one dedicated full-time owner before formal boardroom review, benchmarked against a status-quo baseline.
+- **Multiplayer Collaboration**: Same-port Excalidraw + Yjs shared whiteboard, 2-8 person peer-to-peer WebRTC audio and screen sharing, expiring QR invites, and 30-second live or cross-timezone async blind voting.
+- **12 Room-Synced 5-Currency Calculators**: Shared financial models across CNY, USD, EUR, GBP, and SGD with 12-month after-tax cashflow stop-loss stress tests.
+- **Co-Founder Partner Model & 60-Buyer Simulation**: 3-source partner stance profile validated via 10-question holdout blind check (`>= 70%` threshold), rewindable 1-on-1 negotiation rehearsal, and conservative 60-buyer intent simulation calibrated with 48-hour test sales.
+- **Local Privacy, Offline Ollama & 7-Tool MCP Server**: Local PII redaction before outbound calls, on-disk PDF/Excel/CSV parsing, zero-egress offline Ollama mode, and a 7-tool stdio MCP server for Claude Code, Codex, and Orca.
+- **Remote Adult Use Cases & Optional Paid Mentors**: Supports remote AI teaching, overseas AI education, OPC coaching, and cross-border commercial consulting; paid human business and AI mentors are available separately.
 
 ## Quick Start
 
-- Requires Node.js `>= 22.13` (built-in `node:sqlite`, no C++ toolchain) or Docker Compose.
-- Local run: `git clone https://github.com/jiangweiken22-cmd/arkhe-os.git && cd arkhe-os && npm install && npm start` (opens `http://127.0.0.1:8787`).
+- Requires Node.js `>= 22.13` (built-in `node:sqlite`, zero C++ toolchain) or Docker Compose.
+- Local run: `git clone https://github.com/jiangweiken22-cmd/arkhe-os.git && cd arkhe-os && npm install && npm start` (`http://127.0.0.1:8787`).
 - Zero-API-key offline replay: `PORT=8790 ARKHE_CASSETTE=fixtures/golden/golden-01-go.json npm start`.
 
-## Related Arkhe Repositories
+## Related Arkhe Trilogy Repositories
 
-- [ArkheCamp (源点少年)](https://github.com/jiangweiken22-cmd/arkhe-camp): Bilingual AI & business learning workbench paired with PhD-led human mentors
-- [ArkheCoplay (源创)](https://github.com/jiangweiken22-cmd/arkhe-coplay): Self-hosted web game & micro-app publishing, sandbox trial, crowdfunding, and 10000-bps revenue split platform
+- [ArkheCamp (源点少年)](https://github.com/jiangweiken22-cmd/arkhe-camp): Bilingual AI & business learning workbench with 1,060+ open courses, 9 zero-API browser AI labs, DeepTutor dual-loop, OpenMAIC 6-scene classroom, and PhD-led human mentors
+- [ArkheCoplay (源创)](https://github.com/jiangweiken22-cmd/arkhe-coplay): Self-hosted HTML5 web game and AI micro-app publishing platform with 1.8s sandboxed trials, 60s bug bounties, crowdfunding, and 10000-bps splits
 
 ## FAQ Highlights
 
-- **Difference from standard AI chat**: 5 hard vetoes are enforced in application code and locked by the server until verifiable new evidence is provided.
-- **Data privacy**: Defaults to `127.0.0.1` + local SQLite, masks PII before outbound LLM calls, and supports zero-egress offline Ollama mode.
-- **Licensing vs. human mentors**: All software is MIT-licensed and free to self-host; live human business and AI mentor consultations are separate paid services.
+- **Why not a standard AI chat or majority-vote council**: Five hard vetoes are enforced in server code and locked until verifiable new evidence (contracts, licenses, or receipts) is provided, blocking sycophancy.
+- **Data confidentiality**: Binds to `127.0.0.1` + local SQLite by default, redacts PII before outbound requests, and runs fully offline via Ollama when zero network egress is required.
+- **MIT software vs. human advisory**: All software is MIT-licensed and free to self-host; live human business and AI mentor sessions are separate paid services.

@@ -46,6 +46,14 @@
 
 ---
 
+## 核心能力预览卡片
+
+| 本地优先 AI 决策会议室 | 5 项代码级硬否决与证据锁定 | 12 项五币种同步财务测算 |
+| :---: | :---: | :---: |
+| ![ArkheOS 全景预览](./docs/media/social-preview-main.png) | ![ArkheOS 硬否决机制预览](./docs/media/social-preview-veto.png) | ![ArkheOS 财务测算与盲投预览](./docs/media/social-preview-finance.png) |
+
+---
+
 ## 项目背景与定位
 
 在投入资金启动新产品、新门店、关键招聘、长账期订单或跨境业务之前，直接用通用对话模型做评估通常会遇到四类问题：
@@ -274,11 +282,13 @@ npm test                 # 运行单元测试、文案检查、白板/语音协�
 
 ## Arkhe 生态项目
 
-| 项目 | 功能范围 | 适用对象 | 开源协议 |
-| :--- | :--- | :--- | :--- |
-| [**源策 · ArkheOS**](https://github.com/jiangweiken22-cmd/arkhe-os) *（本仓库）* | 多席位商业决策工作台：5 席代码级否决权、证据锁定、实时白板、2–8 人语音与共享屏、匿名盲投、12 项五币种同步测算与可倒带谈判演练 | 创业者、OPC 独立经营者、小团队、跨境商业顾问、教学讲师、青少年学习者 | MIT |
-| [**源点少年 · ArkheCamp**](https://github.com/jiangweiken22-cmd/arkhe-camp) | 帮助用户学习 AI 与基础商业知识并动手实践，用 AI 辅助构建与完善自己的商业项目 idea；在线教学结合博士团队真人后台老师，主力服务线上线下结合的 Arkhe Youth 孵化营并支持远程成人使用 | 线上线下孵化营学员、远程成人学习者、海外 AI 课程学员、OPC 创业者 | MIT |
-| [**源创 · ArkheCoplay**](https://github.com/jiangweiken22-cmd/arkhe-coplay) | 独立游戏与微应用商业周期：开发 → 上架 → 月度订阅试玩试用 → 流量共享与流量红利 → 众创众筹众付 → IP 打造 → 跨界联名变现 → 迭代裂变与新开发者 | 独立游戏与微应用开发者、试玩用户、共创参与者、跨界合作品牌 | MIT |
+ArkheOS 承担项目正式投入资金前的商业评审、合规硬否决与现金流止损测算，与另外两个开源仓库衔接形成完整实践链路：
+
+| 项目 | 所处环节 | 核心能力 | 开源协议 |
+| :--- | :--- | :--- | :---: |
+| [**源点少年 · ArkheCamp**](https://github.com/jiangweiken22-cmd/arkhe-camp) | 学习与初步验证 | 1,060+ 双语课程（7 大支柱 × 12 大学部）、9 个零 API 浏览器实验室、DeepTutor 双循环、OpenMAIC 六幕课堂、开源社区与博士导师台 | MIT + CC-BY-4.0 |
+| [**源策 · ArkheOS**](https://github.com/jiangweiken22-cmd/arkhe-os) *（本仓库）* | 决策评审与止损 | 9 席顾问、5 项代码级硬否决、Excalidraw+Yjs 白板、2-8 人 WebRTC 语音、盲投、12 项五币种现金流计算器与 7 工具 MCP 服务 | MIT |
+| [**源创 · ArkheCoplay**](https://github.com/jiangweiken22-cmd/arkhe-coplay) | 上架试玩与分账 | 单文件 SQLite 自托管 HTML5 游戏与 AI 微应用平台：1.8 秒沙盒试玩、9:16 二维码引流视频、60 秒测虫赏金、众筹与万分比整数分账 | MIT |
 
 ---
 
