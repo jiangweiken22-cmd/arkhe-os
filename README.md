@@ -281,6 +281,30 @@ npm test                 # Run unit, locale, collaboration, whiteboard & compari
 
 ---
 
+## Frequently Asked Questions
+
+### What is ArkheOS, and how does it differ from a standard AI chat or LLM council tool?
+
+ArkheOS is an open-source, local-first business decision workbench built for founders, solo operators, and advisory teams reviewing investments before spending money. Standard chat interfaces often concede when a user pushes back, and majority-vote LLM councils let optimistic business personas outvote a fatal compliance flaw. ArkheOS fixes both failure modes with 9 fixed advisor seats and 5 hard vetoes enforced in application code across legal, tax, industry compliance, cross-border trade, and technical architecture. Without verifiable new evidence such as a signed contract, license, or customer payment record, the server locks verdicts and blocks advisors from dropping a veto.
+
+### Is ArkheOS local-first and safe for confidential margins, quotes, and financial sheets?
+
+Yes. By default, ArkheOS binds only to `127.0.0.1` and stores sessions, Excalidraw whiteboards, and financial ledgers in Node's built-in SQLite database (`.arkhe/arkhe.db`) with zero telemetry. Before sending prompts to external models, the engine masks personal names, phone numbers, exact currency figures, and founder role tags locally, and parses uploaded PDF, Excel, and CSV files on disk. Teams that require zero outbound network traffic can enable local-only offline mode in Settings to route exclusively through local Ollama models. For remote multi-team deployments, self-hosted Docker mode enforces a passphrase of at least 16 characters and isolates workspaces via `WorkspaceAuthGate`.
+
+### What do I need to install and run ArkheOS locally or via Docker?
+
+Local execution requires Node.js 22.13 or newer and npm, with no C++ build toolchain because the server uses built-in `node:sqlite`. Clone the repository, run `npm install`, and execute `npm start` to launch the workbench on `http://127.0.0.1:8787`. You can connect Claude CLI, Codex CLI, a local OpenAI-compatible gateway, or local Ollama, or test every screen offline with zero API keys using a recorded cassette fixture (`ARKHE_CASSETTE=fixtures/golden/golden-01-go.json`). Docker Compose is included for both loopback hosting and remote HTTPS deployment via Caddy. ArkheOS also ships a 7-tool local stdio MCP server for Claude Code, Codex, and Orca.
+
+### How do multiplayer collaboration, blind voting, and the 12 multi-currency calculators work?
+
+Up to 8 participants can join a room through expiring invite links or QR codes, starting in view-only mode until the host enables editing. Rooms include a live Excalidraw and Yjs whiteboard persisted to local SQLite, built-in peer-to-peer WebRTC audio and screen sharing without external meeting apps, and blind voting in either 30-second live countdowns or cross-timezone async mode so teammates lock in choices before seeing the founder's stance. Twelve synchronized calculators share one persisted ledger across CNY, USD, EUR, GBP, and SGD, covering expected value, payout delays, equity splits, and 12-month after-tax cashflow stop-loss tests.
+
+### Is ArkheOS free to self-host, and how do remote adult use cases and human mentors work?
+
+The entire ArkheOS codebase is released under the MIT license and is free to download, audit, run locally, or self-host on your own Docker server, with all dependencies checked for permissive commercial-compatible terms. With instant English and Chinese switching, 5-currency ledgers, async blind votes, and isolated Docker workspaces, remote adult users apply it to remote AI teaching, global AI education, one-person company coaching, and cross-border business advisory. Separately from the open-source software, a paid team of human business and AI mentors is available on demand for written questions, 1-on-1 calls, and scheduled review meetings alongside your session data.
+
+---
+
 ## License
 
 Released under the [MIT License](./LICENSE). Dependency licenses are checked via `npm run check:licenses` to ensure permissive, commercial-compatible terms without copyleft packages. See [`NOTICE.md`](./NOTICE.md) for third-party attributions.
